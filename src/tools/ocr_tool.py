@@ -36,6 +36,7 @@ import logging
 import multiprocessing as mp
 import os
 import tempfile
+import threading
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
@@ -127,6 +128,11 @@ class _WorkerHandle:
     def __init__(self):
         self.proc: Optional[mp.process.BaseProcess] = None
         self.conn = None
+        # One Pipe, one reader: parallel image_ocr calls (read-only batch)
+        # must not send/recv concurrently — interleaved frames desync the
+        # protocol (UnpicklingError / assert left > 0). Serializing costs
+        # nothing: the worker processes images sequentially anyway.
+        self._lock = threading.Lock()
 
     def _cleanup(self):
         if self.proc is not None:
@@ -173,22 +179,23 @@ class _WorkerHandle:
         self.proc, self.conn = proc, parent_conn
 
     def run(self, img: str, timeout: int = 300) -> list[tuple[str, float]]:
-        self._ensure()
-        try:
-            self.conn.send(img)
-            if not self.conn.poll(timeout):
-                # Worker wedged mid-inference: kill (daemon=True already
-                # covers parent death; this covers a hung child). Next call
-                # restarts it via _ensure.
+        with self._lock:
+            self._ensure()
+            try:
+                self.conn.send(img)
+                if not self.conn.poll(timeout):
+                    # Worker wedged mid-inference: kill (daemon=True already
+                    # covers parent death; this covers a hung child). Next call
+                    # restarts it via _ensure.
+                    self._cleanup()
+                    raise TimeoutError(f"OCR timed out after {timeout}s")
+                status, payload = self.conn.recv()
+            except (BrokenPipeError, EOFError, OSError):
                 self._cleanup()
-                raise TimeoutError(f"OCR timed out after {timeout}s")
-            status, payload = self.conn.recv()
-        except (BrokenPipeError, EOFError, OSError):
-            self._cleanup()
-            raise RuntimeError("OCR worker died unexpectedly")
-        if status == "err":
-            raise RuntimeError(payload)
-        return payload
+                raise RuntimeError("OCR worker died unexpectedly")
+            if status == "err":
+                raise RuntimeError(payload)
+            return payload
 
 
 _worker = _WorkerHandle()
