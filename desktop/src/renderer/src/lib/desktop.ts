@@ -256,6 +256,8 @@ export interface DesktopAPI {
   onFindOpen: (cb: () => void) => () => void
   /** F3 / Shift+F3 push — jump to next (1) / previous (-1) match. */
   onFindNext: (cb: (dir: number) => void) => () => void
+  /** findInPage match count push ({ordinal, matches}) — the find bar shows n/m. */
+  onFindResult: (cb: (r: { ordinal: number; matches: number }) => void) => () => void
 }
 
 /** Shell-panel event pushed by main, per session id. `w` is the session's

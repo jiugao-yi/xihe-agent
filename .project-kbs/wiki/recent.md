@@ -2,6 +2,10 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+## 2026-10-22
+
+- **新增 Insight（三端会话打通定调，未实施）** [[0060_unified-session-hub-architecture]] — **hub-and-spoke：薄客户端 + 重 serve**（用户要求"企微/桌面/CLI 会话打通"评估，多轮质询后自"统一进程"演进为"桥进程分离"定稿）：serve 唯一 hub（agent 核心/会话/统一 per-session 回合队列/浏览器·OCR·MCP 单例），企微/飞书=**独立桥进程**（平台 WS ↔ serve WS 翻译器；`POST/DELETE /platforms` 起/停桥进程免重启热插拔；serve 重启期间桥持线自动重连——桥接相对 in-process 的核心运营收益），桌面/CLI=localhost WS 客户端（复用桌面已在用的 serve WS 协议，CLI 带嵌入式回退）。**备选否决**：in-process adapter 注册表（serve 重启即掉 bot、平台库崩溃全灭、远程网关无统一故事）与"维持独立进程 + DB 轮询 + 锁文件协调"（跨端实时/中断只能模拟）。**关键语义**：①session 绑定语义层独立于进程统一（scope=all / bind_session_key 从 origin_json 重建 SessionSource / CLI 放开 platform）；②会话级 workspace 亲和（cwd 解析：会话绑定 > turn 参数 > None——打通后企微发的 turn 也在绑定工作空间干活）；③同会话并发=排队串行不做正忙拒绝（收敛 serve per-conv lock / wecom _session_queues / CLI 同步三套串行化；LateSteer 归一）。分期 Phase 0-3 共约 1~1.5 周。前提已确认：gateway 与 serve 同机同 AGENT_HOME。total_pages 56→59（盘存对齐：index 概念 29 + 实体 1 + 变更 23 + 洞察 6 实数）。
+
 ## 2026-10-10
 
 - **新增候选 desktop-multi-instance-control**（桌面端接入多实例，待定未落地）：起于日志梳理——桌面端 serve.log 重复抄 Python 日志、且桌面控制面完全没接上服务端 `--config` 多实例。已知缺口：serve 由桌面拉起（晚于桌面端启动）→ 不能靠接口取 agent_home，须桌面端自解析；默认 config 无 `agent_home` 字段。方案：桌面 `xiheConfig`(config 路径) → spawn serve 带 `--config` → 数据归 `<agent_home>/desktop/`。**serve.log 收窄部分已落地 serve.ts**。concept [[0023_multi-instance-config]] 补缺口注记。

@@ -101,6 +101,13 @@ const desktop = {
     const handler = (_e: unknown, dir: number) => cb(dir)
     ipcRenderer.on('find:next', handler)
     return () => ipcRenderer.removeListener('find:next', handler)
+  },
+  // findInPage's async match count ({ordinal, matches}) — the find bar shows
+  // "n/m" (or 无匹配) from this.
+  onFindResult: (cb: (r: { ordinal: number; matches: number }) => void): (() => void) => {
+    const handler = (_e: unknown, r: unknown) => cb(r as { ordinal: number; matches: number })
+    ipcRenderer.on('find:result', handler)
+    return () => ipcRenderer.removeListener('find:result', handler)
   }
 }
 

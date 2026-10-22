@@ -2,6 +2,10 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-10-22
+
+- **新增 Insight**: [[0060_unified-session-hub-architecture]] — 三端会话打通 hub-and-spoke 架构定调（**未实施**，用户确认改造时再动手）。桥进程（免重启热插拔/serve 重启不掉 bot）+ 会话绑定语义层 + 统一 per-session 回合队列 + 会话级 workspace 亲和；否决 in-process adapter 与独立进程+轮询两备选；分期 Phase 0-3 约 1~1.5 周。同轮盘存 total_pages 校正 56→59（index 概念 29 + 实体 1 + 变更 23 + 洞察 6 磁盘实数）。同步 index/active/recent。
+
 ## 2026-10-10
 
 - **收录候选 desktop-multi-instance-control**（用户要求"记录到 wiki 后面再看是否需要支持"）：桌面端接入多实例——config 路径选择 + 数据目录归位。起点：日志梳理发现"桌面端 serve.log 重复抄 Python 日志" → 引申到桌面端完全不知多实例（spawn serve 不带 `--config`、写读 config 硬编码 `~/.xihe-agent/config.yaml`、`dataDir()` 独立于 agent_home）。已确认两条稳定事实：①serve 由桌面端拉起、晚于桌面端，桌面端**不能**靠 serve 接口取 agent_home，须自己解析；②默认 config.yaml 无 `agent_home` 字段（chicken-and-egg），仅实例文件才有。方案（未落地）：新增桌面 `xiheConfig`（config 路径，默认 `~/.xihe-agent/config.yaml`）→ spawn serve 带 `--config` → 数据目录改 `<agent_home>/desktop/`。**serve.log 日志收窄部分已同日落地在 `serve.ts`**（bootReady 控启动期 stderr + writeLine 前端自记 + 失败兜底；运行日志归 agent-serve.log）。关联：concept [[0023_multi-instance-config]] 加"桌面控制面未接入"缺口注记；候选并联 [[multi-instance-a2a]]（服务端协同，方向互补）。开放候选 3→4。

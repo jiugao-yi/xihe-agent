@@ -783,6 +783,15 @@ function createWindow(): void {
     }
   })
 
+  // Match count (findInPage's async result) back to the find bar — without it
+  // the user can't tell "no matches" from "matches exist but unrendered".
+  mainWin.webContents.on('found-in-page', (_e, result) => {
+    mainWin?.webContents.send('find:result', {
+      ordinal: result.activeMatchOrdinal,
+      matches: result.matches,
+    })
+  })
+
   // Search text in → webContents.findInPage; '' or missing → stopFindInPage
   // (clears Chromium's yellow highlights). findInPage highlights LIVE DOM
   // text only — collapsed trace cards / virtualized-off messages are not

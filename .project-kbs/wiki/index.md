@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 55 · 原始快照: 10
+- 页面数: 59 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -83,6 +83,7 @@ _暂无_
 - [0030 xihe+desktop 打包发行策略](insights/0030_packaging-distribution-strategy.md) — **设计参考（未实现）**：Windows 可行（Electron + 冻结 `xihe serve` 子进程，electron-builder 出 NSIS） / macOS 同框架但需 mac 构建机 + 签名公证（气隙做不了完整 notarization）+ ⚠️ paddle mac arm64 待验证 / **iOS（手机）不能同款**（Electron/Python 不上 iOS）→ 瘦客户端连远程 serve/gateway。**手机用 xihe 的现成路径 = gateway 模式**（企微/飞书跟 bot 说话）。打包本质=决定 Python 大脑跑哪（本地 bundle vs 远程），serve 协议是 enabler。2026-09-15 目录归类订正：concepts → insights（调研/方案对比/设计参考）
 - [0041 Server Tool（服务端内置工具）支持](insights/0041_server-tool-support.md) — **设计参考（未实施）**：非 function tools 条目由模型服务端执行（Anthropic/OpenAI Responses/智谱三形态 + inline vs 显式块两风格）；内部网关实测——`glm-5.2-zp` 组（litellm Anthropic 通道）上 `web_search_20250305` 形状**真执行**且产出信息性 tool_call `web_search_prime`（回合成 result 二轮协议已验证），现配 `-openai` 组声明层认识但执行层**静默空转**；方案=config `server_tools` 透传（非 ToolRegistry 成员）+ 序列化/判空两处改 + 命中名单的 tool_call 不 dispatch 直合成 result（dangling-repair/compressor 不变式全保留）+ 流式零协议改动；两车道方向判断（对话增强=server tool 终局 / agent 作业=结构性客户端）。2026-09-15 目录归类订正：concepts → insights（调研/方案对比/设计参考）
 - [0056 企微智能机器人长连接卡片协议实测](insights/0056_wecom-aibot-card-protocol.md) — 七轮 spike + 官方文档对照（2026-09-21）：**毒字段静默丢弃**（task_id 冒号/source 字段/错 schema 的 vote 卡——"卡型白名单"假设的真相是 schema 错误，二分变体实验是唯一定位手段）+ 卡型可用性（button/vote/multiple 官方 schema 全通；vote 选项在 checkbox 子对象+submit_button，multiple 在 select_list 三层嵌套）+ 事件结构（template_card_event 嵌套层，vote/multiple 选中项在 selected_items XML 风格数组）+ 更新机制（respond_update_msg 透传事件 req_id，5 秒窗，task_id 必须原样回传否则假成功）+ 连接（单 bot 单连接互顶/chat_type 不填按群聊解析/ack 可能缺失）。AI 生成协议代码"长得对"与"跑得通"的教训
+- [0060 三端会话打通——hub-and-spoke 架构定调](insights/0060_unified-session-hub-architecture.md) — **定调未实施（2026-10-22）**：serve 唯一 hub（agent 核心/回合队列/单例资源），企微/飞书=独立桥进程（平台 WS ↔ serve WS 翻译器，免重启热插拔、serve 重启不掉 bot），桌面/CLI=localhost WS 客户端（CLI 带嵌入式回退）；否决 in-process adapter 注册表与"独立进程+DB 轮询协调"两备选（理由表在页内）；session 绑定语义层（scope=all + bind_session_key + CLI 放开 platform）与运行时层缺一不可；会话级 workspace 亲和（cwd 解析：会话绑定 > turn 参数 > None）；同会话并发=统一 per-session 回合队列排队串行（不做正忙拒绝）；分期 Phase 0-3 共约 1~1.5 周
 
 ## Candidates (候选 / 待验证)
 

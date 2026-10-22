@@ -2,6 +2,10 @@
 
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
+## 已定调未实施：三端会话打通——hub-and-spoke 架构（2026-10-22）
+
+[[0060_unified-session-hub-architecture]] 承载完整定调（用户多轮质询锤炼：统一进程 → bot 免重启热插拔 → 桥进程分离 → workspace/并发/通信语义）。**目标形态**：serve 唯一 hub，企微/飞书=独立桥进程（平台 WS ↔ serve WS 翻译器），桌面/CLI=localhost WS 客户端（CLI 带嵌入式回退）。**两层缺一不可**：session 绑定语义层（scope=all + bind_session_key + CLI 放开 platform 过滤）+ 运行时层（桥进程/回合队列/workspace 亲和）。分期 Phase 0（会话语义层 1~1.5 天）→ Phase 1（桥进程+热插拔 3~4 天）→ Phase 2（CLI 客户端化 2~3 天）→ Phase 3（跨端实时 1~2 天）。**用户明确：方案先记录，确认改造时再动手。**
+
 ## 已完成：上下文压缩 v3.2 + 桌面滚动竞态修复 + 连通性探针改对话（2026-09-23，全量 pytest 绿 + tsc 0 错 + build 绿）
 
 [[0057]] [[0058]] [[0059]] 三页沉淀本批。核心：**压缩架构从"物理覆盖 DB"改为 append-only + compactions 视图**——messages 行零删改（rewrite_messages 改只增，hash 前缀缓存删除），压缩写 compactions 记录（head/tail message-id 锚点），模型看 `load_context_messages` 视图、桌面照常查 raw 全量历史（"压缩吞掉桌面历史"实测质询驱动的架构反转）；CJK tail 口径统一（修压缩震荡）、_align_head 语义回合保护、闭环校验、七段通用摘要+事实枚举（零元数据推导）、usage 校准触发跨实例化、微压缩入 API 边界、阈值 0.75、**零新增配置项**（4 个开关与归档表/后台压缩/L0.5/msg_type 全否决，决策链存档页内）。另：桌面流式滚动竞态（用户上滑被程序化 scrollIntoView 洗掉——意图事件立即解除 + programmaticScroll 一次性标记）、连通性探针弃 GET /models 改最小对话（POST /chat/completions，ok/error/note 分离）。存量损坏测试 test_stream_attribution 顺手修（TurnCallbacks 收敛漏改）。**注意：sessions 表加列 + compactions 新表，旧库不兼容（开发阶段约定）；serve/gateway/桌面需重启。桌面压缩折叠卡片 UI 待做（serve 数据已先行）。**
