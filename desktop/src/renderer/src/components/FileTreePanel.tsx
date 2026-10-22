@@ -217,8 +217,6 @@ export function FileTree({
   // or the selected file's parent — falling back to activeDir. Tree-internal
   // and Explorer-originated copies are the same path.
   const [selected, setSelected] = useState<{ path: string; dir: boolean } | null>(null)
-  // Mirror of the system-clipboard files (for the ✓ indicator + enable V).
-  const [clipFiles, setClipFiles] = useState<string[]>([])
   // Inline-rename input: which entry is being renamed.
   const [renaming, setRenaming] = useState<{ path: string; dir: boolean; name: string } | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -301,7 +299,6 @@ export function FileTree({
     setCreating(null)
     setRenaming(null)
     setSelected(null)
-    setClipFiles([])
     setFormError(null)
     setGit(null)
     void desktop.listDir(workspace.workdir).then((entries) => {
@@ -463,9 +460,7 @@ export function FileTree({
 
   async function onCopyClip(): Promise<boolean> {
     if (!selected) return false
-    const ok = await desktop.clipWriteFiles([selected.path])
-    if (ok) setClipFiles([selected.path])
-    return ok
+    return desktop.clipWriteFiles([selected.path])
   }
 
   async function onDragMove(src: string, targetDir: string): Promise<void> {
@@ -808,15 +803,6 @@ export function FileTree({
         >
           <RefreshCw className="h-3 w-3" />
         </button>
-        {clipFiles.length > 0 && (
-          <span
-            className="max-w-24 shrink-0 truncate text-[10px] text-accent"
-            title={`已复制 ${clipFiles.length} 项，Ctrl+V 粘贴到选中目录`}
-          >
-            ✓{baseName(clipFiles[0])}
-            {clipFiles.length > 1 ? ` +${clipFiles.length - 1}` : ''}
-          </span>
-        )}
         {onCollapse && (
           <button
             onClick={onCollapse}
