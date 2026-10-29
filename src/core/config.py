@@ -214,7 +214,8 @@ def _parse_config_file(config_path: str) -> dict:
             # Nested sections (replace — single source, nothing to merge against)
             for section in ("models", "platforms", "session", "auxiliary",
                             "delegation", "external_agents",
-                            "approvals", "clarify", "kbs", "specialists", "store"):
+                            "approvals", "clarify", "kbs", "specialists", "store",
+                            "memory"):
                 if section in cfg and isinstance(cfg[section], dict):
                     config[section] = cfg[section]
             if "mcp_servers" in cfg and isinstance(cfg["mcp_servers"], dict):
@@ -224,7 +225,8 @@ def _parse_config_file(config_path: str) -> dict:
 
     for section in ("models", "platforms", "session", "auxiliary",
                     "delegation", "external_agents",
-                    "mcp_servers", "approvals", "clarify", "kbs", "specialists", "store"):
+                    "mcp_servers", "approvals", "clarify", "kbs", "specialists", "store",
+                    "memory"):
         config.setdefault(section, {})
     return config
 

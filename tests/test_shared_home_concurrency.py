@@ -14,6 +14,7 @@ import pytest
 
 import tools.todo_tool as tt
 import tools.memory_tool as mt
+import core.services.memory_store as ms
 import core.services.external_agent as ea
 from core.support.process_lock import CrossProcessLock
 
@@ -27,8 +28,8 @@ def todo_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mem_home(tmp_path, monkeypatch):
-    monkeypatch.setattr(mt, "_MEMORIES_FILE", tmp_path / "memories.json")
-    monkeypatch.setattr(mt, "_MEMORY_CROSS_LOCK", tmp_path / "memories.lock")
+    monkeypatch.setattr(ms, "MEMORIES_FILE", tmp_path / "memories.json")
+    monkeypatch.setattr(ms, "_MEMORY_CROSS_LOCK", tmp_path / "memories.lock")
     return tmp_path
 
 
@@ -107,9 +108,9 @@ class TestMemoryCrossProcess:
         """两个"进程"各自 save 不同 key：后写者不得用旧快照抹掉先写者。"""
         def save_a():
             with CrossProcessLock(mem_home / "memories.lock"):
-                memories = mt._load_memories()
+                memories = ms.load_memories()
                 memories["a"] = "va"
-                mt._save_memories(memories)
+                ms.save_memories(memories)
 
         r = mt._memory_manage({"action": "save", "key": "b", "value": "vb"})
         assert '"success": true' in r

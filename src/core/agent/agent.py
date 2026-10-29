@@ -21,7 +21,7 @@ from core.agent.turn_layers import (
 )
 from core.config import load_config
 from core.agent import model_catalog
-from core.session import SessionDB, SessionSource
+from core.session import SessionDB, SessionSource, INTERNAL_USER_PREFIX
 from core.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,7 @@ _PRINTED_SYSTEM_PROMPT_ONCE = False
 # Internal empty-response recovery prompts. The "[系统提示]" prefix marks them
 # as agent-internal so the serve history fold can keep them out of display
 # (they stay in the model-facing history the model needs to see).
-_EMPTY_NUDGE = "[系统提示] 上一轮输出为空。请继续当前任务并给出实质回应。"
+_EMPTY_NUDGE = INTERNAL_USER_PREFIX + " 上一轮输出为空。请继续当前任务并给出实质回应。"
 _EMPTY_RESPONSE_WARNING = (
     "⚠️ 模型连续返回空响应（上下文可能过长），任务未完成。"
     "可发送任意消息让我继续，或考虑重置会话。"
@@ -755,12 +755,17 @@ class XiheAgent:
             saved_toolsets = self.enabled_toolsets
             self.enabled_toolsets = {"base"}
         try:
-            return self._chat_turn(
+            final = self._chat_turn(
                 source, user_message,
                 callbacks=callbacks or TurnCallbacks(),
                 max_iterations=max_iterations,
                 approval_key=approval_key,
                 attachments=attachments)
+            # Trigger automatic memory extraction (background, non-blocking).
+            # Sub-agents don't extract (they share the parent's session).
+            if not self.is_subagent and self._last_exit_reason == "completed":
+                self._maybe_extract_memory(source)
+            return final
         finally:
             self._turn_layer = None
             self._plan_mode_live = False
@@ -890,8 +895,8 @@ class XiheAgent:
         self._turn_memory_inject = None
         if not self.is_subagent:
             try:
-                import tools.memory_tool
-                self._turn_memory_inject = tools.memory_tool.build_memory_prompt() or None
+                from core.services.memory_store import build_memory_prompt
+                self._turn_memory_inject = build_memory_prompt() or None
             except Exception:
                 logger.debug("memory prompt inject skipped", exc_info=True)
         messages.append({"role": "user", "content": user_message,
@@ -1641,6 +1646,59 @@ class XiheAgent:
             self._last_prompt_tokens = p
         except Exception:
             pass
+
+    def _maybe_extract_memory(self, source: SessionSource) -> None:
+        """Trigger automatic memory extraction if this turn hits the interval
+        (or the user explicitly asked to remember something).
+
+        The turn thread pays only two indexed queries (turn count + last user
+        text); everything else — the full history read, semantic windowing,
+        the LLM call, the store write — runs in a background daemon thread,
+        never blocking the turn. Count derives from persisted rows, so the
+        interval behaves the same for CLI (long-lived agent) and gateway/
+        serve (fresh agent per message) and survives restarts.
+        """
+        cfg = (self.config.get("memory") or {}).get("extraction") or {}
+        if not cfg.get("enabled", True):  # 默认开启
+            return
+        interval = max(1, int(cfg.get("interval_turns", 5)))
+
+        try:
+            from core.services.memory_extract import EXPLICIT_KEYWORDS
+            session_id = self.db.get_or_create_session(source)
+            count = self.db.count_user_turns(session_id)
+            if count == 0:
+                return
+            last_user = self.db.last_user_text(session_id)
+            is_explicit = any(kw in last_user for kw in EXPLICIT_KEYWORDS)
+            if not is_explicit and count % interval != 0:
+                return
+        except Exception:
+            logger.warning("memory extraction trigger check failed", exc_info=True)
+            return
+
+        logger.info("memory extraction triggered (session=%s, turn=%d, explicit=%s)",
+                    source.chat_id, count, is_explicit)
+
+        def _bg():
+            try:
+                from core.services.memory_extract import extract_and_persist, semantic_turns
+                messages = self.db.load_context_messages(session_id)
+                extract_and_persist(semantic_turns(messages), self.aux)
+            except Exception:
+                logger.warning("memory extraction background flow failed", exc_info=True)
+
+        # Ref kept for wait_for_memory_extraction: one-shot CLI processes die
+        # right after chat() returns and would kill the daemon mid-LLM-call.
+        self._extract_thread = threading.Thread(target=_bg, daemon=True)
+        self._extract_thread.start()
+
+    def wait_for_memory_extraction(self, timeout: float = 40.0) -> None:
+        """Join a pending extraction daemon (one-shot CLI only — long-lived
+        processes never need it). No-op when nothing was triggered."""
+        t = getattr(self, "_extract_thread", None)
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
 
     def _log_turn_usage(self, model: str, session_key: str = "",
                         session_id: str | None = None) -> None:

@@ -1133,6 +1133,11 @@ def run_chat(args):
             if exit_reason != "completed" and result:
                 color = Ansi.RED if exit_reason in ("api_timeout", "api_error") else Ansi.YELLOW
                 cprint(result, color)
+            # One-shot processes die here — a just-triggered extraction daemon
+            # would be killed mid-LLM-call; wait it out (no-op when nothing
+            # triggered, i.e. every non-"记住" turn pays nothing).
+            if hasattr(agent, "wait_for_memory_extraction"):
+                agent.wait_for_memory_extraction()
             cprint()
             return 0
         except Exception as e:

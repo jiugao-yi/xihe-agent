@@ -2,6 +2,10 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+## 2026-10-29
+
+- **新增 Change** [[0064_memory-auto-extraction]] — **持久化记忆自动提炼**（用户方案评审 v2 起步、三轮实做修正、真实 E2E 定案）：turn 收尾后台 daemon 把偏好/习惯/约定提炼进 memories.json。**①输入只取语义层**——user 消息 + assistant 最终回复，tool 行全弃（执行痕迹 + 文件内容不进通道缩小暴露面）；**②多轮窗口**（32k 尾窗）而非当前轮——首版只传当轮被用户指认错误，E2E 实证触发轮"1+1"提取出的记忆全部来自早前轮次；**③轮计数从 DB 派生**（`count_user_turns` SQL，`[系统提示]` 行经 `INTERNAL_USER_PREFIX` 统一常量排除）——首版内存计数在 gateway/serve 每消息新建 agent 下永远到不了 interval（真踩），持久计数重启不丢、三端一致；轮=真实用户消息行（"继续"也计，用户定案保持现状）；**④全异步**——turn 线程仅两条索引查询，历史读+LLM+写盘全 daemon（SessionDB RLock 线程安全既有事实）；**⑤one-shot join**——`xihe chat -q` 退进程会杀 daemon，`wait_for_memory_extraction()` 补；**⑥置信度 ≥0.8 直接存无待确认档 + 默认开启**（两个用户定案）。分层：`core/services/memory_store.py`（底座：锁/扫描/事务原语 upsert_key 单锁站点）+ `memory_extract.py`（流程）+ memory_tool 瘦身纯 tool face + serve knowledge.py 改走 store（私有名转正）；TimeoutError 由 core 抛、各调用方映射自己错误面。真实 E2E：turn=20 触发（mid-round 生效首触=生效后第一个 5 的倍数，用户体感"不止 5 轮"即此，稳态每 N 条）、2 条提取 confidence 0.99/0.94、干扰项未提取、注入被闸拦。冒烟 12 项 + 契约测试 10 项 + 全量 pytest 绿。需重启 serve/gateway。
+
 ## 2026-10-22（续）
 
 - **新增 Change ×3** [[0061_ocr-worker-pipe-serialization]] [[0062_electron-44-upgrade-cf-hdrop]] [[0063_session-fts-delete-perf]] — **① OCR pipe 并行竞争修复**：并行 image_ocr 调用（read-only 批处理合并）竞争同一个常驻 worker 的 `multiprocessing.Pipe`，交织的 send/recv 帧导致协议不同步（`UnpicklingError: invalid load key` / `_get_more_data: assert left > 0`），两个调用在 ~90s 后同时失败，模型误诊为"路径错误"。加线程锁序列化 pipe 操作，worker 本身处理顺序不变，吞吐量不变。**② Electron 29→44 升级**：Electron 44 将 `text/uri-list` 映射为 OS CF_HDROP 格式，文件树剪贴板桥接从废弃的 `readBuffer('FileNameW')` 改为 `clipboard.read()/write()` + `ClipboardItem`，Tree Ctrl+C 现可粘贴到 Explorer/桌面/企微（之前无效），Explorer 复制粘贴到 Tree 保持。serve.ts shell spawn 改单字符串参数修复 Node 24 DEP0190 警告；node-pty 1.1.0 在 Electron 44 N-API 下无需重建；内网 npm 镜像需 ESM 加载参数。**③ FTS 删除 O(N²) 修复 + 气泡视图瘦身**：`messages_fts` 触发器按 `rowid` 匹配（O(1)）替代按 `UNINDEXED message_id` 扫描；`load_transcript_bubbles` SQL 直接截断 content/reasoning 字段（气泡从不显示 tool 行 content，只需"是否有 reasoning"），历史加载不再解析数十 MB 无关数据。变更：session.py +42/-9、conversations.py +1/-1；pytest 全绿；需重启 serve。

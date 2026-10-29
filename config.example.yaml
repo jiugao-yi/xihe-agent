@@ -241,3 +241,13 @@ cli:
 redact:
   enabled: true             # 是否在日志里脱敏 key/token/secret
 
+# 持久化记忆自动提炼 -----------------------------------------------------------
+# 将用户偏好、习惯、约定从对话中自动提炼并写入 memories.json（后台线程，
+# 不阻塞对话）。默认开启；不写 memory 段同样按开启处理。用户显式说
+# "记住 X" 时无视间隔立即触发。
+memory:
+  extraction:
+    enabled: true           # false = 关闭自动提炼
+    interval_turns: 5       # 每隔 N 轮自动触发一次（按会话持久历史计数，重启不丢）
+    # model: ""              # 留空则回退主模型 / auxiliary.memory_extraction.model
+

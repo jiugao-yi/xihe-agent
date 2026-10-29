@@ -12,7 +12,7 @@ import json
 import pytest
 
 from gateway.serve import knowledge
-from tools import memory_tool
+from core.services import memory_store
 
 
 class FakeRequest:
@@ -38,7 +38,7 @@ def _payload(resp):
 @pytest.fixture
 def mem_file(tmp_path, monkeypatch):
     f = tmp_path / "memories.json"
-    monkeypatch.setattr(memory_tool, "_MEMORIES_FILE", f)
+    monkeypatch.setattr(memory_store, "MEMORIES_FILE", f)
     return f
 
 

@@ -38,6 +38,7 @@ _DEFAULT_MODELS = {
     "title": "",        # cheap model is fine
     "image_gen": "dall-e-3",
     "tts": "tts-1",
+    "memory_extraction": "",  # fall back to main model
 }
 
 _DEFAULT_TIMEOUTS = {
@@ -47,6 +48,7 @@ _DEFAULT_TIMEOUTS = {
     "approval_judge": 10,
     "image_gen": 60,
     "tts": 30,
+    "memory_extraction": 30,
 }
 
 
@@ -255,6 +257,7 @@ class AuxiliaryClient:
         max_tokens: int = 4000,
         temperature: Optional[float] = None,
         timeout: float = 30.0,
+        json_object: bool = False,
     ) -> dict:
         """Build kwargs for chat.completions.create()."""
         kwargs: dict[str, Any] = {
@@ -265,6 +268,8 @@ class AuxiliaryClient:
         }
         if temperature is not None:
             kwargs["temperature"] = temperature
+        if json_object:
+            kwargs["response_format"] = {"type": "json_object"}
         return kwargs
 
     def call_llm(
@@ -275,6 +280,7 @@ class AuxiliaryClient:
         max_tokens: int = 4000,
         temperature: Optional[float] = None,
         timeout: Optional[float] = None,
+        json_object: bool = False,
     ) -> Optional[Any]:
         """Single-shot LLM completion. Returns the raw response object.
 
@@ -285,6 +291,7 @@ class AuxiliaryClient:
             max_tokens: Max output tokens.
             temperature: Sampling temperature.
             timeout: Request timeout in seconds.
+            json_object: If True, set response_format to json_object.
 
         Returns:
             Response object with .choices[0].message.content, or None on failure.
@@ -306,6 +313,7 @@ class AuxiliaryClient:
             max_tokens=max_tokens,
             temperature=temperature,
             timeout=effective_timeout,
+            json_object=json_object,
         )
 
         try:

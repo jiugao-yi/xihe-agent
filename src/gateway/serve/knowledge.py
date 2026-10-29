@@ -18,10 +18,10 @@ logger = logging.getLogger(__name__)
 
 
 async def get_memory(request):
-    from tools import memory_tool
+    from core.services import memory_store
 
     def work():
-        data, parse_err = memory_tool.load_memories_checked()
+        data, parse_err = memory_store.load_memories_checked()
         items = sorted(
             ({"key": k, "value": v if isinstance(v, str) else str(v)}
              for k, v in data.items()),
@@ -34,7 +34,7 @@ async def get_memory(request):
 
 async def put_memory(request):
     """Upsert one entry; ``previous_key`` performs a rename in the same write."""
-    from tools import memory_tool
+    from core.services import memory_store
 
     try:
         body = await request.json()
@@ -57,14 +57,14 @@ async def put_memory(request):
     # keys are injected into the system prompt verbatim next to values —
     # the tool surface never scanned them, this one does
     for label, content in (("key", key), ("value", value)):
-        scan_err = memory_tool._scan_memory_content(content)
+        scan_err = memory_store.scan_memory_content(content)
         if scan_err:
             return err(400, f"{label}: {scan_err}")
 
     renaming = bool(previous_key) and previous_key != key
 
     def work():
-        data, parse_err = memory_tool.load_memories_checked()
+        data, parse_err = memory_store.load_memories_checked()
         if parse_err and not body.get("overwrite_corrupt"):
             raise HttpError(
                 409, "memories.json 解析失败 — 已保留原文件(备份见 memories.json.bak);"
@@ -74,8 +74,8 @@ async def put_memory(request):
         if renaming:
             del data[previous_key]
         data[key] = value
-        memory_tool._backup_memories()
-        memory_tool._save_memories(data)
+        memory_store.backup_memories()
+        memory_store.save_memories(data)
         out = {"ok": True, "key": key}
         if renaming:
             out["renamed_from"] = previous_key
@@ -91,7 +91,7 @@ async def put_memory(request):
 
 
 async def delete_memory(request):
-    from tools import memory_tool
+    from core.services import memory_store
 
     key = request.query.get("key", "")
     if not key:
@@ -99,15 +99,15 @@ async def delete_memory(request):
     force = request.query.get("force") in ("1", "true")
 
     def work():
-        data, parse_err = memory_tool.load_memories_checked()
+        data, parse_err = memory_store.load_memories_checked()
         if parse_err and not force:
             raise HttpError(
                 409, "memories.json 解析失败 — 已保留原文件;确认丢弃后可强制删除(?force=1)")
         if key not in data:
             return {"ok": True, "deleted": False, "key": key}
         del data[key]
-        memory_tool._backup_memories()
-        memory_tool._save_memories(data)
+        memory_store.backup_memories()
+        memory_store.save_memories(data)
         return {"ok": True, "deleted": True, "key": key}
 
     try:

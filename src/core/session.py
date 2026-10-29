@@ -36,6 +36,9 @@ def _now_dt() -> datetime:
     return datetime.now()
 
 
+INTERNAL_USER_PREFIX = "[系统提示]"  # agent-internal user rows (loop nudges) — never user intent
+
+
 @dataclass
 class SessionSource:
     """Describes where a message originated from.
@@ -986,6 +989,25 @@ class SessionDB:
         summary = {"role": comp["summary_role"], "content": comp["summary"],
                    "_compaction": True}
         return rows[:head_end + 1] + [summary] + rows[tail_start:]
+
+    def count_user_turns(self, session_id: str) -> int:
+        """Real user messages in a session round (internal nudges and empty
+        rows excluded) — the memory-extraction interval's 'turn' unit."""
+        row = self._execute(
+            "SELECT COUNT(*) FROM messages WHERE session_id = ? AND role = 'user' "
+            "AND content IS NOT NULL AND TRIM(content) != '' "
+            "AND content NOT LIKE ?",
+            (session_id, INTERNAL_USER_PREFIX + "%")).fetchone()
+        return int(row[0]) if row else 0
+
+    def last_user_text(self, session_id: str) -> str:
+        """The latest real user text in a session round ('' when none)."""
+        row = self._execute(
+            "SELECT content FROM messages WHERE session_id = ? AND role = 'user' "
+            "AND content IS NOT NULL AND TRIM(content) != '' "
+            "AND content NOT LIKE ? ORDER BY ord DESC LIMIT 1",
+            (session_id, INTERNAL_USER_PREFIX + "%")).fetchone()
+        return (row[0] or "") if row else ""
 
     @staticmethod
     def _rows_to_display(rows: Sequence) -> list[dict]:

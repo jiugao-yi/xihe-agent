@@ -112,6 +112,10 @@ Comments transfer context the reader cannot get from the code itself. **Default 
 
 Forbidden (delete on sight, in existing code and in review): paraphrasing adjacent code · narrating removed/changed code ("used to…", "previously", "unchanged from before") · restating a condition the code already shows · cross-function line references · explaining another function's behavior · defensive notes aimed at reviewers · section-label banners (`# ---- Title ----`). Module / class / function docstrings follow the same rule — a one-line purpose statement is fine; a paragraph that paraphrases the body is not.
 
+## Logging
+
+核心逻辑（agent loop、后台/异步线程、静默降级路径）必须有日志，失败路径尤其如此——daemon 线程和 try/except 静默跳过的代码若不打日志，故障就完全不可见。级别约定：正常业务动作（触发了什么、写入了什么）`info`；失败/降级/丢弃 `warning`（带原因）；纯调试细节才用 `debug`。
+
 ## 项目知识库
 
 本项目使用 `.project-kbs/` 维护项目知识（架构决策、设计规范、踩坑经验）。**会话开始时请先阅读**：

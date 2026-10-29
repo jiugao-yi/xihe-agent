@@ -2,6 +2,10 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-10-29
+
+- **新增 Change**: [[0064_memory-auto-extraction]] — 持久化记忆自动提炼落地回写（用户明确"更新下记忆相关的wiki，然后提交代码"）。方案评审定案（语义层输入/置信度直接丢弃省待确认档/默认开启/轮计数含"继续"保持现状）+ 两次实做修正（多轮窗口替代当轮、DB 派生计数替代内存计数）+ 桌面 serve 真实 E2E（turn=20 触发、多轮窗口实证、干扰项与注入负路径验证）。同步 index.md（0064 行 + total_pages 62→63）、recent.md。total_pages 63。
+
 ## 2026-10-22
 
 - **新增 Insight**: [[0060_unified-session-hub-architecture]] — 三端会话打通 hub-and-spoke 架构定调（**未实施**，用户确认改造时再动手）。桥进程（免重启热插拔/serve 重启不掉 bot）+ 会话绑定语义层 + 统一 per-session 回合队列 + 会话级 workspace 亲和；否决 in-process adapter 与独立进程+轮询两备选；分期 Phase 0-3 约 1~1.5 周。同轮盘存 total_pages 校正 56→59（index 概念 29 + 实体 1 + 变更 23 + 洞察 6 磁盘实数）。同步 index/active/recent。
