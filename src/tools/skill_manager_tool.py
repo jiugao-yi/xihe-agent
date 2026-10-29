@@ -10,12 +10,9 @@ type of task* based on proven experience. General memory is broad and
 declarative. Skills are narrow and actionable.
 
 Actions:
-  create     — Create a new skill (SKILL.md + directory structure)
-  edit       — Replace the SKILL.md content of a skill (full rewrite)
-  patch      — Targeted find-and-replace within SKILL.md or any supporting file
-  delete     — Remove a skill entirely
-  write_file — Add/overwrite a supporting file (reference, template, script)
-  remove_file— Remove a supporting file from a skill
+  create  — Create a new skill (SKILL.md + directory structure)
+  edit    — Full rewrite (content=) or targeted patch (old_string + new_string, file_path optional)
+  delete  — Remove a skill entirely
 
 Directory layout for user skills (always one level — dir name = skill name,
 matching how discovery and the store ledger identify a skill):
@@ -36,14 +33,12 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from core.config import AGENT_HOME
+from core.support.skills_index import BUNDLED_SKILLS_DIR, USER_SKILLS_DIR
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
 
 # Skills directories: bundled (read-only) + user (writable)
-_BUNDLED_SKILLS_DIR = Path(__file__).parent.parent / "skills"
-_USER_SKILLS_DIR = AGENT_HOME / "skills"
 
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
@@ -212,33 +207,93 @@ def _create_skill(name: str, content: str) -> Dict[str, Any]:
     return result
 
 
-def _edit_skill(name: str, content: str) -> Dict[str, Any]:
-    """Replace the SKILL.md of any existing skill (full rewrite)."""
-    err = _validate_frontmatter(content)
-    if err:
-        return {"success": False, "error": err}
+def _edit_skill(
+    name: str,
+    content: str = None,
+    old_string: str = None,
+    new_string: str = None,
+    file_path: str = None,
+    replace_all: bool = False,
+) -> Dict[str, Any]:
+    """Edit a skill — full rewrite (no old_string) or targeted patch (old_string provided).
 
-    err = _validate_content_size(content)
-    if err:
-        return {"success": False, "error": err}
-
+    Without old_string: replace the SKILL.md of any existing skill (full rewrite).
+    With old_string: targeted find-and-replace within SKILL.md or any auxiliary file.
+    """
     existing = _find_skill(name)
     if not existing:
         return {"success": False, "error": f"Skill '{name}' not found. Use skills_list() to see available skills."}
 
-    skill_md = existing["path"] / "SKILL.md"
-    original_content = skill_md.read_text(encoding="utf-8") if skill_md.exists() else None
+    skill_dir = existing["path"]
 
+    # --- Targeted patch ---
+    if old_string is not None:
+        if new_string is None:
+            return {"success": False, "error": "new_string is required when old_string is provided. Use empty string to delete matched text."}
+
+        if file_path:
+            err = _validate_file_path(file_path)
+            if err:
+                return {"success": False, "error": err}
+            target = skill_dir / file_path
+        else:
+            target = skill_dir / "SKILL.md"
+
+        if not target.exists():
+            return {"success": False, "error": f"File not found: {target.relative_to(skill_dir)}"}
+
+        file_content = target.read_text(encoding="utf-8")
+        count = file_content.count(old_string)
+        if count == 0:
+            preview = file_content[:500] + ("..." if len(file_content) > 500 else "")
+            return {
+                "success": False,
+                "error": f"old_string not found in file. Make sure the text matches exactly.",
+                "file_preview": preview,
+            }
+        if count > 1 and not replace_all:
+            return {
+                "success": False,
+                "error": f"Found {count} matches. Use replace_all=true to replace all, or provide a more specific old_string.",
+            }
+
+        new_content = file_content.replace(old_string, new_string, 1 if not replace_all else -1)
+        target_label = "SKILL.md" if not file_path else file_path
+
+        if not file_path:
+            err = _validate_frontmatter(new_content)
+            if err:
+                return {"success": False, "error": f"Patch would break SKILL.md structure: {err}"}
+        err = _validate_content_size(new_content, label=target_label)
+        if err:
+            return {"success": False, "error": err}
+
+        _atomic_write_text(target, new_content)
+        return {
+            "success": True,
+            "message": f"Patched {target_label} in skill '{name}' ({count} replacement{'s' if count > 1 else ''}).",
+        }
+
+    # --- Full rewrite ---
+    if content is None:
+        return {"success": False, "error": "content is required for full rewrite (no old_string)."}
+
+    err = _validate_frontmatter(content)
+    if err:
+        return {"success": False, "error": err}
+    err = _validate_content_size(content)
+    if err:
+        return {"success": False, "error": err}
+
+    skill_md = skill_dir / "SKILL.md"
+    original_content = skill_md.read_text(encoding="utf-8") if skill_md.exists() else None
     try:
         _atomic_write_text(skill_md, content)
     except Exception as e:
-        # Roll back on write failure
         if original_content is not None:
             try:
                 _atomic_write_text(skill_md, original_content)
             except Exception:
-                # rollback failed — SKILL.md may now be corrupt; that must
-                # not be silent
                 logger.warning("skill rollback FAILED — %s may be corrupt",
                                skill_md, exc_info=True)
         return {"success": False, "error": f"Failed to write SKILL.md: {e}"}
@@ -247,73 +302,6 @@ def _edit_skill(name: str, content: str) -> Dict[str, Any]:
         "success": True,
         "message": f"Skill '{name}' updated.",
         "path": str(existing["path"]),
-    }
-
-
-def _patch_skill(
-    name: str,
-    old_string: str,
-    new_string: str,
-    file_path: str = None,
-    replace_all: bool = False,
-) -> Dict[str, Any]:
-    """Targeted find-and-replace within a skill file."""
-    if not old_string:
-        return {"success": False, "error": "old_string is required for 'patch'."}
-    if new_string is None:
-        return {"success": False, "error": "new_string is required for 'patch'. Use empty string to delete matched text."}
-
-    existing = _find_skill(name)
-    if not existing:
-        return {"success": False, "error": f"Skill '{name}' not found."}
-
-    skill_dir = existing["path"]
-
-    if file_path:
-        err = _validate_file_path(file_path)
-        if err:
-            return {"success": False, "error": err}
-        target = skill_dir / file_path
-    else:
-        target = skill_dir / "SKILL.md"
-
-    if not target.exists():
-        return {"success": False, "error": f"File not found: {target.relative_to(skill_dir)}"}
-
-    content = target.read_text(encoding="utf-8")
-
-    count = content.count(old_string)
-    if count == 0:
-        preview = content[:500] + ("..." if len(content) > 500 else "")
-        return {
-            "success": False,
-            "error": f"old_string not found in file. Make sure the text matches exactly.",
-            "file_preview": preview,
-        }
-    if count > 1 and not replace_all:
-        return {
-            "success": False,
-            "error": f"Found {count} matches. Use replace_all=true to replace all, or provide a more specific old_string.",
-        }
-
-    new_content = content.replace(old_string, new_string) if replace_all else content.replace(old_string, new_string, 1)
-
-    target_label = "SKILL.md" if not file_path else file_path
-    err = _validate_content_size(new_content, label=target_label)
-    if err:
-        return {"success": False, "error": err}
-
-    if not file_path:
-        err = _validate_frontmatter(new_content)
-        if err:
-            return {"success": False, "error": f"Patch would break SKILL.md structure: {err}"}
-
-    original_content = content
-    _atomic_write_text(target, new_content)
-
-    return {
-        "success": True,
-        "message": f"Patched {target_label} in skill '{name}' ({count} replacement{'s' if count > 1 else ''}).",
     }
 
 
@@ -334,82 +322,6 @@ def _delete_skill(name: str) -> Dict[str, Any]:
     return {"success": True, "message": f"Skill '{name}' deleted."}
 
 
-def _write_file(name: str, file_path: str, file_content: str) -> Dict[str, Any]:
-    """Add or overwrite a supporting file within a skill directory."""
-    err = _validate_file_path(file_path)
-    if err:
-        return {"success": False, "error": err}
-
-    if file_content is None:
-        return {"success": False, "error": "file_content is required."}
-
-    content_bytes = len(file_content.encode("utf-8"))
-    if content_bytes > MAX_SKILL_FILE_BYTES:
-        return {
-            "success": False,
-            "error": (
-                f"File content is {content_bytes:,} bytes "
-                f"(limit: {MAX_SKILL_FILE_BYTES:,} bytes / 1 MiB)."
-            ),
-        }
-    err = _validate_content_size(file_content, label=file_path)
-    if err:
-        return {"success": False, "error": err}
-
-    existing = _find_skill(name)
-    if not existing:
-        return {"success": False, "error": f"Skill '{name}' not found. Create it first with action='create'."}
-
-    target = existing["path"] / file_path
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    original_content = target.read_text(encoding="utf-8") if target.exists() else None
-    _atomic_write_text(target, file_content)
-
-    return {
-        "success": True,
-        "message": f"File '{file_path}' written to skill '{name}'.",
-        "path": str(target),
-    }
-
-
-def _remove_file(name: str, file_path: str) -> Dict[str, Any]:
-    """Remove a supporting file from a skill directory."""
-    err = _validate_file_path(file_path)
-    if err:
-        return {"success": False, "error": err}
-
-    existing = _find_skill(name)
-    if not existing:
-        return {"success": False, "error": f"Skill '{name}' not found."}
-
-    skill_dir = existing["path"]
-    target = skill_dir / file_path
-
-    if not target.exists():
-        available = []
-        for subdir in ALLOWED_SUBDIRS:
-            d = skill_dir / subdir
-            if d.exists():
-                for f in d.rglob("*"):
-                    if f.is_file():
-                        available.append(str(f.relative_to(skill_dir)))
-        return {
-            "success": False,
-            "error": f"File '{file_path}' not found in skill '{name}'.",
-            "available_files": available if available else None,
-        }
-
-    target.unlink()
-
-    # Clean up empty subdirectories
-    parent = target.parent
-    if parent != skill_dir and parent.exists() and not any(parent.iterdir()):
-        parent.rmdir()
-
-    return {"success": True, "message": f"File '{file_path}' removed from skill '{name}'."}
-
-
 def _skill_manage(args: dict, **kw) -> str:
     action = args.get("action", "")
     name = args.get("name", "")
@@ -421,46 +333,22 @@ def _skill_manage(args: dict, **kw) -> str:
         result = _create_skill(name, content)
 
     elif action == "edit":
-        content = args.get("content")
-        if not content:
-            return tool_error("content is required for 'edit'. Provide the full updated SKILL.md text.")
-        result = _edit_skill(name, content)
-
-    elif action == "patch":
-        old_string = args.get("old_string")
-        new_string = args.get("new_string")
-        if not old_string:
-            return tool_error("old_string is required for 'patch'.")
-        if new_string is None:
-            return tool_error("new_string is required for 'patch'. Use empty string to delete matched text.")
-        result = _patch_skill(
-            name, old_string, new_string,
-            args.get("file_path"),
-            args.get("replace_all", False),
+        result = _edit_skill(
+            name,
+            content=args.get("content"),
+            old_string=args.get("old_string"),
+            new_string=args.get("new_string"),
+            file_path=args.get("file_path"),
+            replace_all=args.get("replace_all", False),
         )
 
     elif action == "delete":
         result = _delete_skill(name)
 
-    elif action == "write_file":
-        file_path = args.get("file_path")
-        file_content = args.get("file_content")
-        if not file_path:
-            return tool_error("file_path is required for 'write_file'. Example: 'references/api-guide.md'")
-        if file_content is None:
-            return tool_error("file_content is required for 'write_file'.")
-        result = _write_file(name, file_path, file_content)
-
-    elif action == "remove_file":
-        file_path = args.get("file_path")
-        if not file_path:
-            return tool_error("file_path is required for 'remove_file'.")
-        result = _remove_file(name, file_path)
-
     else:
         result = {
             "success": False,
-            "error": f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file",
+            "error": f"Unknown action '{action}'. Use: create, edit, delete",
         }
 
     # Invalidate skills index cache on successful mutations
@@ -486,15 +374,16 @@ registry.register(
                 "Manage skills (create, update, delete). Skills are reusable "
                 "approaches for recurring task types. New skills go to "
                 "${AGENT_HOME}/skills/; existing skills can be modified.\n\n"
-                "Actions: create (full SKILL.md), "
-                "patch (old_string/new_string — preferred for fixes), "
-                "edit (full SKILL.md rewrite — major overhauls only), "
-                "delete, write_file, remove_file.\n\n"
+                "Actions: create (full SKILL.md), edit (full rewrite or targeted patch), delete.\n\n"
+                "edit: without old_string → full rewrite SKILL.md (major overhauls). "
+                "With old_string + new_string → targeted find-and-replace (small fixes, preferred). "
+                "file_path optional (defaults to SKILL.md, can target auxiliary files in "
+                "references/ templates/ scripts/ assets/).\n\n"
                 "Create when: complex task succeeded (5+ calls), errors overcome, "
                 "user-corrected approach worked, non-trivial workflow discovered, "
                 "or user asks you to remember a procedure.\n"
                 "Update when: instructions stale/wrong, missing steps or pitfalls "
-                "found during use. If you used a skill and hit issues, patch it.\n\n"
+                "found during use. Use edit with old_string for targeted patches.\n\n"
                 "After difficult/iterative tasks, offer to save as a skill. "
                 "Skip for simple one-offs.\n\n"
                 "Good skills: trigger conditions, numbered steps with exact commands, "
@@ -505,14 +394,14 @@ registry.register(
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "patch", "edit", "delete", "write_file", "remove_file"],
+                        "enum": ["create", "edit", "delete"],
                         "description": "The action to perform.",
                     },
                     "name": {
                         "type": "string",
                         "description": (
                             "Skill name (lowercase, hyphens/underscores, max 64 chars). "
-                            "Must match an existing skill for patch/edit/delete/write_file/remove_file."
+                            "Must match an existing skill for edit/delete."
                         ),
                     },
                     "content": {

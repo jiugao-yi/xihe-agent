@@ -2,6 +2,10 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+## 2026-10-22（续）
+
+- **新增 Change ×3** [[0061_ocr-worker-pipe-serialization]] [[0062_electron-44-upgrade-cf-hdrop]] [[0063_session-fts-delete-perf]] — **① OCR pipe 并行竞争修复**：并行 image_ocr 调用（read-only 批处理合并）竞争同一个常驻 worker 的 `multiprocessing.Pipe`，交织的 send/recv 帧导致协议不同步（`UnpicklingError: invalid load key` / `_get_more_data: assert left > 0`），两个调用在 ~90s 后同时失败，模型误诊为"路径错误"。加线程锁序列化 pipe 操作，worker 本身处理顺序不变，吞吐量不变。**② Electron 29→44 升级**：Electron 44 将 `text/uri-list` 映射为 OS CF_HDROP 格式，文件树剪贴板桥接从废弃的 `readBuffer('FileNameW')` 改为 `clipboard.read()/write()` + `ClipboardItem`，Tree Ctrl+C 现可粘贴到 Explorer/桌面/企微（之前无效），Explorer 复制粘贴到 Tree 保持。serve.ts shell spawn 改单字符串参数修复 Node 24 DEP0190 警告；node-pty 1.1.0 在 Electron 44 N-API 下无需重建；内网 npm 镜像需 ESM 加载参数。**③ FTS 删除 O(N²) 修复 + 气泡视图瘦身**：`messages_fts` 触发器按 `rowid` 匹配（O(1)）替代按 `UNINDEXED message_id` 扫描；`load_transcript_bubbles` SQL 直接截断 content/reasoning 字段（气泡从不显示 tool 行 content，只需"是否有 reasoning"），历史加载不再解析数十 MB 无关数据。变更：session.py +42/-9、conversations.py +1/-1；pytest 全绿；需重启 serve。
+
 ## 2026-10-22
 
 - **新增 Insight（三端会话打通定调，未实施）** [[0060_unified-session-hub-architecture]] — **hub-and-spoke：薄客户端 + 重 serve**（用户要求"企微/桌面/CLI 会话打通"评估，多轮质询后自"统一进程"演进为"桥进程分离"定稿）：serve 唯一 hub（agent 核心/会话/统一 per-session 回合队列/浏览器·OCR·MCP 单例），企微/飞书=**独立桥进程**（平台 WS ↔ serve WS 翻译器；`POST/DELETE /platforms` 起/停桥进程免重启热插拔；serve 重启期间桥持线自动重连——桥接相对 in-process 的核心运营收益），桌面/CLI=localhost WS 客户端（复用桌面已在用的 serve WS 协议，CLI 带嵌入式回退）。**备选否决**：in-process adapter 注册表（serve 重启即掉 bot、平台库崩溃全灭、远程网关无统一故事）与"维持独立进程 + DB 轮询 + 锁文件协调"（跨端实时/中断只能模拟）。**关键语义**：①session 绑定语义层独立于进程统一（scope=all / bind_session_key 从 origin_json 重建 SessionSource / CLI 放开 platform）；②会话级 workspace 亲和（cwd 解析：会话绑定 > turn 参数 > None——打通后企微发的 turn 也在绑定工作空间干活）；③同会话并发=排队串行不做正忙拒绝（收敛 serve per-conv lock / wecom _session_queues / CLI 同步三套串行化；LateSteer 归一）。分期 Phase 0-3 共约 1~1.5 周。前提已确认：gateway 与 serve 同机同 AGENT_HOME。total_pages 56→59（盘存对齐：index 概念 29 + 实体 1 + 变更 23 + 洞察 6 实数）。

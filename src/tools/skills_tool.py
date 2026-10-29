@@ -22,19 +22,18 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from core.config import AGENT_HOME, expand_agent_vars
+from core.config import expand_agent_vars
+from core.support.skills_index import (
+    BUNDLED_SKILLS_DIR,
+    USER_SKILLS_DIR,
+    parse_skill_frontmatter,
+)
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
 
-# Skills directory: bundled skills/ + user skills in ~/.xihe-agent/skills/
-_BUNDLED_SKILLS_DIR = Path(__file__).parent.parent / "skills"
-_USER_SKILLS_DIR = AGENT_HOME / "skills"
-
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
-
-_EXCLUDED_DIRS = frozenset((".git", "__pycache__"))
 
 # Platform map for frontmatter filtering
 _PLATFORM_MAP = {
@@ -68,21 +67,6 @@ def _parse_frontmatter(content: str) -> tuple[dict, str]:
     return frontmatter, body
 
 
-def _skill_matches_platform(frontmatter: dict) -> bool:
-    """Check if a skill is compatible with the current OS."""
-    platforms = frontmatter.get("platforms")
-    if not platforms:
-        return True
-    if isinstance(platforms, str):
-        platforms = [platforms]
-    current = platform.system().lower()
-    for p in platforms:
-        mapped = _PLATFORM_MAP.get(p.lower(), p.lower())
-        if mapped == current or mapped in current:
-            return True
-    return False
-
-
 def _get_category(skill_md: Path, skills_dir: Path) -> Optional[str]:
     """Extract category from skill path (e.g., 'software-development')."""
     try:
@@ -101,7 +85,7 @@ def _scan_skills() -> list[dict]:
     seen_names: set = set()
 
     # Bundled first, then user (user overrides bundled)
-    for skills_dir in (_BUNDLED_SKILLS_DIR, _USER_SKILLS_DIR):
+    for skills_dir in (BUNDLED_SKILLS_DIR, USER_SKILLS_DIR):
         if not skills_dir.exists():
             continue
         for skill_md in skills_dir.rglob("SKILL.md"):
@@ -109,18 +93,17 @@ def _scan_skills() -> list[dict]:
                 continue
             try:
                 content = skill_md.read_text(encoding="utf-8")[:4000]
-                fm, body = _parse_frontmatter(content)
+                name, description = parse_skill_frontmatter(content)
 
-                if not _skill_matches_platform(fm):
-                    continue
-
-                name = fm.get("name", skill_md.parent.name)[:MAX_NAME_LENGTH]
+                if not name:
+                    name = skill_md.parent.name
+                name = name[:MAX_NAME_LENGTH]
                 if name in seen_names:
                     continue
 
-                description = fm.get("description", "")
                 if not description:
-                    for line in body.strip().split("\n"):
+                    body_start = content.find("\n---", 3) + 4 if content.startswith("---") else 0
+                    for line in content[body_start:].strip().split("\n"):
                         line = line.strip()
                         if line and not line.startswith("#"):
                             description = line
@@ -181,7 +164,7 @@ def _skills_list(args: dict, **kw) -> str:
         if cat and cat not in categories:
             categories[cat] = None
 
-    for skills_dir in (_BUNDLED_SKILLS_DIR, _USER_SKILLS_DIR):
+    for skills_dir in (BUNDLED_SKILLS_DIR, USER_SKILLS_DIR):
         if not skills_dir.exists():
             continue
         for cat_dir in skills_dir.iterdir():
@@ -222,7 +205,7 @@ def _skill_view(args: dict, **kw) -> str:
     skill_md = None
     skill_category = None
 
-    for skills_dir in (_BUNDLED_SKILLS_DIR, _USER_SKILLS_DIR):
+    for skills_dir in (BUNDLED_SKILLS_DIR, USER_SKILLS_DIR):
         if not skills_dir.exists():
             continue
 

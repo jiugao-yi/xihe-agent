@@ -26,8 +26,10 @@ Skills 是 xihe-agent 的**过程记忆**——把反复验证的任务方法论
 
 ## 核心要点
 
-- **三个工具**: `skills_list`（只读，列出名称/描述/分类）/ `skill_view`（只读，加载 SKILL.md 或关联文件）/ `skill_manage`（读写，6 action）。
-- **`skill_manage` 6 action**: `create`（建 SKILL.md+目录）/ `edit`（全量替换，大改）/ `patch`（find-and-replace，小改）/ `delete` / `write_file`（supporting file）/ `remove_file`。
+- **三个工具**: `skills_list`（只读，列出名称/描述/分类）/ `skill_view`（只读，加载 SKILL.md 或关联文件）/ `skill_manage`（读写，3 action）。
+- **`skill_manage` 3 action**: `create`（建 SKILL.md+目录）/ `edit`（全量替换或定向 patch）/ `delete`。
+  - `edit` 不传 `old_string` → 全量重写 SKILL.md（大改）
+  - `edit` 传 `old_string` + `new_string` → 定向 find-and-replace（小改，patch 逻辑），`file_path` 可选（默认 SKILL.md，可改辅助文件）
 - **目录结构**:
   - bundled: `skills/[category/]<skill>/SKILL.md`，分类目录可放 `DESCRIPTION.md`。
   - user: `~/.xihe-agent/skills/...`，**优先于** bundled（同名以 user 版本为准）。
@@ -42,16 +44,17 @@ Skills 是 xihe-agent 的**过程记忆**——把反复验证的任务方法论
 - **原子写入** `_atomic_write_text`: 写临时文件 `.filename.tmp.xxxx` → `os.replace()` 原子替换，崩溃也不会部分写入。
 - **内容限制**: SKILL.md ≤100k 字符（~36k tokens）；supporting file ≤1 MiB。
 - **何时建 skill**: 完成 5+ 工具调用的复杂任务 / 克服棘手错误 / 用户纠正过的方法确实有效 / 发现非显而易见的工作流 / 用户要求记住。**不建**: 简单一次性任务 / 通用 LLM 能力 / 已被覆盖的场景。
+- **维护**: 优先 `edit` 传 `old_string` 小改（定向 patch），大改才传 `content` 全量重写。
+- **引导文本**: `SKILLS_GUIDANCE` 在 system prompt 里提示「复杂任务后保存」「发现过时立即用 `edit(old_string/new_string)` 修复」
 
 ## 适用场景
 
 - 新增技能: 用 `skill_manage create` 或直接在 `skills/` 建目录 + SKILL.md。
 - 排查「skill 没被注入」: 确认 SKILL.md frontmatter 有 `name`+`description`、工具可用、缓存已清。
-- 维护: 指令过时优先 `patch`，大改才 `edit`。
 
 ## 涉及文件
 
-`tools/skills_tool.py`（`skills_list`/`skill_view`）/ `tools/skill_manager_tool.py`（`skill_manage` 6 action + `_atomic_write_text`）/ `core/agent/prompts.py`（`build_skills_prompt` / `clear_skills_cache` / `_scan_skills_index`）。
+`tools/skills_tool.py`（`skills_list`/`skill_view`）/ `tools/skill_manager_tool.py`（`skill_manage` 3 action + `_atomic_write_text`）/ `core/agent/prompts.py`（`build_skills_prompt` / `clear_skills_cache` / `_scan_skills_index`）。
 
 ## 相关页面
 

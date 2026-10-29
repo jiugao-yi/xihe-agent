@@ -657,6 +657,77 @@ class SessionDB:
             return None
         return self._create_session(session_key, entry.origin)
 
+    def switch_session_for_rollback(self, session_key: str, from_id: str) -> int:
+        """Switch to the session containing from_id and truncate from there.
+
+        Used by resend/regenerate: if the target message is in a previous round
+        (after a reset), we switch back to that round and clean up newer rounds.
+
+        Returns the number of deleted rows.
+        """
+        entry = self._entries.get(session_key)
+        if not entry:
+            return 0
+
+        # Find which session the target message belongs to
+        row = self._execute(
+            "SELECT session_id FROM messages WHERE id = ?",
+            (from_id,),
+        ).fetchone()
+        if not row:
+            logger.warning("switch_session_for_rollback: message %s not found", from_id)
+            return 0
+        target_session_id = row[0]
+
+        # If already in the target session, just truncate
+        if target_session_id == entry.session_id:
+            return self.truncate_messages_from(session_key, entry.session_id, from_id)
+
+        # Find all rounds newer than target (to delete)
+        newer_rounds = self._execute(
+            "SELECT session_id FROM reset_marks "
+            "WHERE session_key = ? AND created_at > ("
+            "  SELECT created_at FROM reset_marks WHERE session_id = ?"
+            ") ORDER BY created_at DESC",
+            (session_key, target_session_id),
+        ).fetchall()
+        newer_session_ids = [r[0] for r in newer_rounds]
+
+        # Delete messages from newer rounds
+        deleted_count = 0
+        if newer_session_ids:
+            ph = ",".join("?" * len(newer_session_ids))
+            dead = self._execute(
+                f"SELECT id FROM messages WHERE session_id IN ({ph})",
+                newer_session_ids,
+            ).fetchall()
+            if dead:
+                dead_ids = [d[0] for d in dead]
+                ph2 = ",".join("?" * len(dead_ids))
+                self._execute(f"DELETE FROM messages WHERE id IN ({ph2})", dead_ids)
+                self._execute(f"DELETE FROM message_meta WHERE message_id IN ({ph2})", dead_ids)
+                # Clean up compactions whose anchors reference deleted messages
+                dead_set = set(dead_ids)
+                for comp in self.compactions_for_session_key(session_key):
+                    if (comp["session_id"] in newer_session_ids
+                            or comp["head_end_id"] in dead_set
+                            or comp["tail_start_id"] in dead_set):
+                        self.delete_compaction(comp["id"])
+                deleted_count += len(dead_ids)
+
+        # Delete reset_marks for newer rounds
+        if newer_session_ids:
+            ph = ",".join("?" * len(newer_session_ids))
+            self._execute(f"DELETE FROM reset_marks WHERE session_id IN ({ph})", newer_session_ids)
+
+        # Switch to target session
+        entry.session_id = target_session_id
+        self._save_entry(entry)
+
+        # Delete target session's messages after from_id
+        deleted = self.truncate_messages_from(session_key, target_session_id, from_id)
+        return deleted_count + deleted
+
     def delete_session(self, session_key: str) -> bool:
         """Delete a conversation: the ``sessions`` row and the messages of ALL
         its rounds (keyed rows across resets). The FTS triggers on ``messages``
@@ -768,7 +839,7 @@ class SessionDB:
         deleted rows; 0 (with a warning logged) when the target id doesn't
         exist."""
         dead = self._execute(
-            "SELECT id FROM messages WHERE id IN ("
+            "SELECT id, session_id FROM messages WHERE id IN ("
             "SELECT id FROM messages WHERE session_key = ? OR session_id = ?) "
             "AND ord >= (SELECT ord FROM messages WHERE id = ?)",
             (session_key, session_id, from_id),
@@ -780,6 +851,7 @@ class SessionDB:
                            "(session_key=%s) — deleted nothing", from_id, session_key)
             return 0
         dead_ids = [d[0] for d in dead]
+        affected_session_ids = {d[1] for d in dead}
         ph = ",".join("?" * len(dead_ids))
         cur = self._execute(
             f"DELETE FROM messages WHERE id IN ({ph})", dead_ids)
@@ -787,10 +859,13 @@ class SessionDB:
             f"DELETE FROM message_meta WHERE message_id IN ({ph})", dead_ids)
         # Compactions anchored inside the deleted span are invalid (their view
         # would slice at missing rows) — drop them; load_context_messages on a
-        # full view just returns the truncated history.
+        # full view just returns the truncated history. Only check compactions
+        # for the session_ids whose messages were actually deleted.
         dead_set = set(dead_ids)
-        for comp in self.compactions_for_session(session_id):
-            if comp["head_end_id"] in dead_set or comp["tail_start_id"] in dead_set:
+        for comp in self.compactions_for_session_key(session_key):
+            if (comp["session_id"] in affected_session_ids
+                    and (comp["head_end_id"] in dead_set
+                         or comp["tail_start_id"] in dead_set)):
                 self.delete_compaction(comp["id"])
         self._commit()
         return cur.rowcount
@@ -851,6 +926,36 @@ class SessionDB:
                 continue
             messages.append(msg)
         return messages
+
+    def load_previous_round_messages(self, session_key: str) -> "list[dict] | None":
+        """Load the previous round's messages, for injecting context after a reset.
+
+        Returns None if no previous round exists (this is the first round, or
+        the only round). The caller can use this to synthesize a context
+        injection that bridges the reset boundary.
+        """
+        # Get current session_id
+        entry = self._entries.get(session_key)
+        if not entry:
+            return None
+        current_session_id = entry.session_id
+
+        # Get reset marks ordered by creation time, find the round before current
+        rows = self._execute(
+            "SELECT session_id FROM reset_marks "
+            "WHERE session_key = ? AND session_id != ? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (session_key, current_session_id),
+        ).fetchall()
+        if not rows:
+            return None
+        previous_session_id = rows[0][0]
+        # The previous round may have compactions; delete them so the caller
+        # sees the raw view (consistent with load_context_messages returning
+        # raw rows when no compactions exist).
+        for comp in self.compactions_for_session(previous_session_id):
+            self.delete_compaction(comp["id"])
+        return self.load_messages(previous_session_id)
 
     def load_context_messages(self, session_id: str) -> list[dict]:
         """The MODEL's view of a session: raw rows with the newest compaction
@@ -1036,6 +1141,18 @@ class SessionDB:
         return [{"id": r[0], "head_end_id": r[1], "tail_start_id": r[2],
                  "summary": r[3], "summary_role": r[4] or "user",
                  "created_at": r[5]} for r in rows]
+
+    def compactions_for_session_key(self, session_key: str) -> list[dict]:
+        """All compactions for every round of a session (all session_ids)."""
+        rows = self._execute(
+            "SELECT id, session_id, head_end_id, tail_start_id, summary, "
+            "summary_role, created_at FROM compactions WHERE session_id IN ("
+            "SELECT session_id FROM messages WHERE session_key = ?) "
+            "ORDER BY session_id, created_at",
+            (session_key,)).fetchall()
+        return [{"id": r[0], "session_id": r[1], "head_end_id": r[2],
+                 "tail_start_id": r[3], "summary": r[4], "summary_role": r[5] or "user",
+                 "created_at": r[6]} for r in rows]
 
     def delete_compaction(self, compaction_id: str) -> None:
         self._execute("DELETE FROM compactions WHERE id = ?", (compaction_id,))

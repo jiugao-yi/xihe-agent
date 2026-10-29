@@ -114,9 +114,9 @@ EXTERNAL_AGENT_GUIDANCE = (
 )
 
 SKILLS_GUIDANCE = (
-    "# Skills\n\n"
+    "# Skills Auto-Manage\n\n"
     "After a complex task (5+ tools) or tricky fix, save as skill_manage for reuse. "
-    "Found a skill outdated? Patch immediately with skill_manage(action='patch')."
+    "Found a skill outdated? Fix it immediately with skill_manage(action='edit', old_string='...', new_string='...')."
 )
 
 CRON_GUIDANCE = (
@@ -238,11 +238,12 @@ PLATFORM_PROMPTS = {
     ),
 }
 
-_BUNDLED_SKILLS_DIR = Path(__file__).parent.parent / "skills"
-
-def _get_user_skills_dir() -> Path:
-    from core.config import AGENT_HOME
-    return AGENT_HOME / "skills"
+from core.support.skills_index import (
+    scan_skills_index,
+    dir_cache_key,
+    BUNDLED_SKILLS_DIR,
+    USER_SKILLS_DIR,
+)
 
 _SKILLS_CACHE: Optional[dict] = None
 _SKILLS_CACHE_LOCK = threading.Lock()
@@ -257,97 +258,6 @@ def clear_skills_cache() -> None:
         _SKILLS_CACHE_KEY = None
 
 
-def _dir_cache_key(skills_dir: Path) -> Optional[float]:
-    """Get a cheap cache key for a skills directory (max mtime of all SKILL.md files)."""
-    if not skills_dir.exists():
-        return None
-    try:
-        mtimes = [f.stat().st_mtime for f in skills_dir.rglob("SKILL.md")]
-        return max(mtimes) if mtimes else 0.0
-    except Exception:
-        return None
-
-
-def _parse_skill_frontmatter(content: str) -> tuple[str, str]:
-    """Extract name and description from SKILL.md frontmatter.
-
-    Returns (name, description). Falls back to directory name and first body line.
-    """
-    name = ""
-    description = ""
-
-    if content.startswith("---"):
-        end = content.find("\n---", 3)
-        if end != -1:
-            fm_text = content[3:end].strip()
-            try:
-                import yaml
-                fm = yaml.safe_load(fm_text) or {}
-                if isinstance(fm, dict):
-                    name = str(fm.get("name", "")).strip()
-                    description = str(fm.get("description", "")).strip()
-            except ImportError:
-                for line in fm_text.split("\n"):
-                    if line.startswith("name:"):
-                        name = line.split(":", 1)[1].strip().strip('"').strip("'")
-                    elif line.startswith("description:"):
-                        description = line.split(":", 1)[1].strip().strip('"').strip("'")
-
-    if not description:
-        # Fallback: first non-heading, non-empty line after frontmatter
-        body_start = content.find("\n---", 3) + 4 if content.startswith("---") else 0
-        body = content[body_start:].strip()
-        for line in body.split("\n"):
-            line = line.strip()
-            if line and not line.startswith("#"):
-                description = line
-                break
-
-    return name, description
-
-
-def _scan_skills_index() -> dict[str, list[tuple[str, str]]]:
-    """Scan skill directories and return {category: [(name, description), ...]}.
-
-    User skills override bundled skills with the same name.
-    """
-    skills_by_category: dict[str, list[tuple[str, str]]] = {}
-    seen_names: set[str] = set()
-
-    for skills_dir in (_BUNDLED_SKILLS_DIR, _get_user_skills_dir()):
-        if not skills_dir.exists():
-            continue
-        for skill_md in skills_dir.rglob("SKILL.md"):
-            if any(part in (".git", "__pycache__") for part in skill_md.parts):
-                continue
-            try:
-                content = skill_md.read_text(encoding="utf-8")[:4000]
-            except Exception:
-                continue
-
-            name, description = _parse_skill_frontmatter(content)
-            if not name:
-                name = skill_md.parent.name
-
-            if name in seen_names:
-                continue
-            seen_names.add(name)
-
-            try:
-                rel = skill_md.relative_to(skills_dir)
-                parts = rel.parts
-                category = parts[0] if len(parts) >= 3 else "general"
-            except ValueError:
-                category = "general"
-
-            if len(description) > 200:
-                description = description[:197] + "..."
-
-            skills_by_category.setdefault(category, []).append((name, description))
-
-    return skills_by_category
-
-
 def build_skills_prompt(allowed: Optional[Iterable[str]] = None) -> str:
     """Build a compact skill index for the system prompt.
 
@@ -358,15 +268,15 @@ def build_skills_prompt(allowed: Optional[Iterable[str]] = None) -> str:
     """
     global _SKILLS_CACHE, _SKILLS_CACHE_KEY
 
-    bundled_key = _dir_cache_key(_BUNDLED_SKILLS_DIR)
-    user_key = _dir_cache_key(_get_user_skills_dir())
+    bundled_key = dir_cache_key(BUNDLED_SKILLS_DIR)
+    user_key = dir_cache_key(USER_SKILLS_DIR)
     current_key = (bundled_key, user_key)
 
     with _SKILLS_CACHE_LOCK:
         if _SKILLS_CACHE is not None and _SKILLS_CACHE_KEY == current_key:
             skills_by_category = _SKILLS_CACHE
         else:
-            skills_by_category = _scan_skills_index()
+            skills_by_category = scan_skills_index()
             _SKILLS_CACHE = skills_by_category
             _SKILLS_CACHE_KEY = current_key
 
@@ -488,7 +398,7 @@ def _memory_guidance(ctx: PromptCtx) -> Optional[str]:
     ) if name in ctx.tools]
     if not lines:
         return None
-    return "# Memory\n\n" + "\n".join(lines)
+    return "# Memory\n" + "\n".join(lines)
 
 
 def _kbs_subagent_note(ctx: PromptCtx) -> Optional[str]:

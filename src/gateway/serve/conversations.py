@@ -964,9 +964,10 @@ class ChatMixin:
 
     async def truncate_conv(self, request):
         """Roll a conversation back: delete the given user row and everything
-        after it (desktop 重新发送). Refused while a turn is running on that
-        conversation — truncating under a live turn corrupts its history
-        rewrite."""
+        after it (desktop 重新发送/重新生成). If the target is in a previous
+        round (after reset), switches to that round and cleans up newer rounds.
+        Refused while a turn is running on that conversation — truncating under
+        a live turn corrupts its history rewrite."""
         conv_id = request.match_info["conv_id"]
         try:
             body = await request.json()
@@ -983,19 +984,18 @@ class ChatMixin:
         def work():
             source = self._source(conv_id)
             session_key = self.ctx.db.build_key(source)
-            entry = self.ctx.db.get_entry(session_key)
-            if not entry:
-                return None
-            return self.ctx.db.truncate_messages_from(session_key, entry.session_id, from_id)
+            # switch_session_for_rollback handles cross-round truncation
+            return self.ctx.db.switch_session_for_rollback(session_key, from_id)
 
         # The turn lock spans the executor hop: without it a send could start a
         # turn mid-truncate (the old sync version was atomic only by running on
-        # the loop). None = unknown conversation.
+        # the loop). Returns 0 for: unknown session OR known session but
+        # from_id not found. Both cases surface as 404 "message not found".
         loop = asyncio.get_running_loop()
         async with self._turn_lock(conv_id):
             deleted = await loop.run_in_executor(None, work)
-        if deleted is None:
-            return web.json_response({"ok": False, "reason": "unknown conversation"},
+        if deleted == 0:
+            return web.json_response({"ok": False, "reason": "message not found"},
                                      status=404)
         return web.json_response({"ok": True, "deleted": deleted})
 

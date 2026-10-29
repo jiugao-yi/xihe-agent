@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 59 · 原始快照: 10
+- 页面数: 62 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -56,6 +56,9 @@ _暂无_
 - [0012 新增 http/maven/node 工具 + web 门控 + gateway 增强](changes/0012_new-tools-and-gateway-enhancements.md) — 新工具 + web check_fn 门控 + gateway/file/mcp/cron 增强（2026-07-09）
 - [0019 KBS 子系统——可插拔业务知识库协议](changes/0019_kbs-feature.md) — **功能点**:总开关 kbs.enabled 门控前导+工具(check_fn)、关掉零足迹;kbs_init/status/search + 复用 core 文件工具(2026-07-30)
 - [0020 会话管理命令](changes/0020_session-management-commands.md) — **功能点**:`/sessions`(隐藏内部+按用户过滤)/`/history [N]`/`/resume`(会话内切换)/`xihe chat -r` + `list_sessions` 后端(2026-07-30)
+- [0061 OCR Worker Pipe 并行竞争修复](changes/0061_ocr-worker-pipe-serialization.md) — 并行 image_ocr 调用竞争同一 worker 的 multiprocessing.Pipe，加线程锁序列化（2026-10-22）
+- [0062 Electron 29→44 升级 + CF_HDROP 原生剪贴板](changes/0062_electron-44-upgrade-cf-hdrop.md) — Electron 升级 + 文件树剪贴板桥接重写 + serve.ts shell spawn 修复（2026-10-16）
+- [0063 会话 FTS 删除性能修复 + 气泡视图加载瘦身](changes/0063_session-fts-delete-perf.md) — FTS 删除 O(N²)→O(1) + 气泡视图 SQL 直接截断字段（2026-10-16）
 - [0021 CLI hybrid TUI](changes/0021_cli-hybrid-tui.md) — **功能点**:hybrid REPL(空闲 prompt-toolkit + 处理中 msvcrt steer)、cwd 注入、fresh-by-default、来晚 steer 自动续跑、CODING_GUIDANCE 7 点、日志 file_level、新依赖 prompt_toolkit+textual(2026-07-31)
 - [0027 xihe-desktop ClaudeRunner 长驻 stream-json 重写](changes/0027_desktop-claude-longlived-rewrite.md) — **重构**:每轮新进程 → 一会话一长驻进程(stdin 跨轮喂 NDJSON)，省 ~5s 启动 + 复用 prompt-cache；热路径(stdin 多轮) + 冷路径(进程死后 `--resume` 续同会话)双路径实测通过；新增 dispose 补 deleteConversation 缺口(2026-08-12)
 - [0033 专家 Agent 落地 + 工具集目录重构](changes/0033_specialist-toolset-overhaul.md) — **功能点**:agents section → 每专家一文件 + serve CRUD + 桌面编辑器(chips/待重启徽标)；skills「不选=不配置」空集语义修复；工具集 14 平铺组(删组合预设/includes/browser_scripts、core 四拆、agent 拆 skills)；itsm.yaml 迁移；e2e 28 项 + pytest 12 + 桌面 build 全绿(2026-08-16)

@@ -821,6 +821,23 @@ class XiheAgent:
 
         messages = self.db.load_context_messages(session_id)
 
+        # Inject context from previous round after reset: load_previous_round
+        # returns None when there is no previous round (truly new session), so
+        # the guard `prev is not None` correctly distinguishes "fresh session"
+        # (first message ever) from "reset session" (resuming after a reset).
+        # Compaction rows for the previous round are deleted by
+        # load_previous_round_messages so the raw view is consistent with
+        # load_context_messages (no compression in either case).
+        if not self.is_subagent and not messages:
+            try:
+                prev = self.db.load_previous_round_messages(session_key)
+                if prev:
+                    messages = prev
+                    logger.info("Loaded %d messages from previous round (%s)",
+                                len(prev), session_key)
+            except Exception:
+                logger.debug("previous round context injection skipped", exc_info=True)
+
         # Seed the compression trigger with the session's last real usage —
         # gateway/serve build a fresh agent per message, so an instance field
         # alone always starts at 0 and the usage shortcut never fires there.

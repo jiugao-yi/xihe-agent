@@ -527,7 +527,9 @@ export const useStore = create<DesktopState>()((set, get) => {
     // must observe the text that streamed before it.
     if (e.type !== 'text_delta' && e.type !== 'thought_delta') flushDeltas()
     if (e.type === 'text_delta')
-      bufferDelta(e.conv_id, (m) => ({ ...m, content: m.content + e.text, pending: true }))
+      bufferDelta(e.conv_id, (m) => {
+        return { ...m, content: m.content + e.text, pending: true }
+      })
     else if (e.type === 'thought_delta')
       // Accumulate consecutive reasoning deltas into one thought entry — but
       // only within the same source (`by`): claude's thinking must not glue
