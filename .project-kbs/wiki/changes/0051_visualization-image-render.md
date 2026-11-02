@@ -6,7 +6,7 @@ change_type: feature
 risk_level: medium
 status: completed
 created: 2026-09-16
-updated: 2026-09-16
+updated: 2026-11-02
 affected_modules:
   - src/skills/visualization/
   - src/tools/image_render_tool.py
@@ -21,6 +21,8 @@ affected_modules:
   - desktop/src/main/index.ts
 related_insights:
   - wiki/concepts/0046_shared-session-terminal.md
+related_changes:
+  - wiki/changes/0065_desktop-image-lightbox.md
 ---
 
 # 可视化体系——skill 落地、桌面 html renderer 与本地图片渲染、image_render 统一工具
@@ -65,6 +67,7 @@ wecom/feishu platform prompt 补 send_image 引导（charts/diagrams: image_rend
 2. **markdown 反斜杠转义吃路径**：模型写 `![](C:\Users\...)` 时 `\.` 等被转义消费，路径烂成 `C:Userszzmao...`——所以桌面禁止模型写嵌图语法，显示走正文路径 + 附件条。
 3. **模型 hint 服从性**：工具 description 与结果 hint 信号矛盾时模型听 description；hint 措辞要给"可照抄的确切行为"而非开放指令。
 4. mermaid v11 无横向条形图（xychart-beta 只有竖向 bar + line）——"mermaid 表达不了"是 image_render 在桌面的合法出口。
+5. mermaid svg 进 `<img>` 全屏查看时的 XML 严格解析坑（`<br>` void 标签拒载、XMLSerializer 修复路径、svg-as-image 不加载外部资源的安全边界）见 [[0065_desktop-image-lightbox]]——本页 mermaid 桌面原生渲染的后续演进。
 
 ## 回滚
 

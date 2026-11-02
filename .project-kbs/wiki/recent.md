@@ -2,6 +2,10 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+## 2026-11-02
+
+- **新增 Change** [[0065_desktop-image-lightbox]] — **桌面全屏看图(lightbox)+ mermaid svg 进 img 的 XML 严格解析坑**（用户"图看不清加全屏查看"起,首版 mermaid 部分图黑屏返工定案）。功能:聊天气泡内四类图源(image_render 渲染图/用户附件图/markdown 内嵌图/mermaid)点击开全局 lightbox(zustand lightbox 状态 + App 顶层挂载,z-60 高于 FileOverlay)——滚轮缩放 1–8×(**React onWheel 是 passive,须原生非 passive 监听**才拦得住穿透)、以图心为锚缩放(transform scale 围绕元素中心,offset 无需比例补偿)、放大后拖拽平移(1× 禁拖:拖离中心无处复位)、双击 1×/2.5×、Esc/✕/空白关闭。**核心坑**:mermaid htmlLabels 把标签内 `<br/>` 输出成 HTML void 写法 `<br>`(未自闭合),svg 内联走 HTML 宽松解析没事、进 `<img>` 按 **XML 严格解析** → `mismatched tag` 整图拒载(natural=0x0),故"带 `<br/>` 换行的图全挂、单行图正常";修复=**不碰原始字符串也不打正则**,对气泡里已渲染的 DOM 节点 `XMLSerializer` 重序列化(浏览器结构性保证合法 XML)→ 剥 max-width → 按 viewBox 钉宽高(注意 min-x/min-y 可非零取 3/4 组)。**复现方法存档**:桌面 mermaid UMD dist + Playwright 系统 Chrome 起 file:// 页,naturalWidth 判活 + 截图,免起 Electron。已知残余边界:svg-as-image 不加载外部资源(浏览器安全模型),标签嵌外链图全屏不显示,真需求出路是 iframe。0051 踩坑存档加指针关联。tsc+build 绿,已随 800dc73 提交。
+
 ## 2026-10-29
 
 - **新增 Change** [[0064_memory-auto-extraction]] — **持久化记忆自动提炼**（用户方案评审 v2 起步、三轮实做修正、真实 E2E 定案）：turn 收尾后台 daemon 把偏好/习惯/约定提炼进 memories.json。**①输入只取语义层**——user 消息 + assistant 最终回复，tool 行全弃（执行痕迹 + 文件内容不进通道缩小暴露面）；**②多轮窗口**（32k 尾窗）而非当前轮——首版只传当轮被用户指认错误，E2E 实证触发轮"1+1"提取出的记忆全部来自早前轮次；**③轮计数从 DB 派生**（`count_user_turns` SQL，`[系统提示]` 行经 `INTERNAL_USER_PREFIX` 统一常量排除）——首版内存计数在 gateway/serve 每消息新建 agent 下永远到不了 interval（真踩），持久计数重启不丢、三端一致；轮=真实用户消息行（"继续"也计，用户定案保持现状）；**④全异步**——turn 线程仅两条索引查询，历史读+LLM+写盘全 daemon（SessionDB RLock 线程安全既有事实）；**⑤one-shot join**——`xihe chat -q` 退进程会杀 daemon，`wait_for_memory_extraction()` 补；**⑥置信度 ≥0.8 直接存无待确认档 + 默认开启**（两个用户定案）。分层：`core/services/memory_store.py`（底座：锁/扫描/事务原语 upsert_key 单锁站点）+ `memory_extract.py`（流程）+ memory_tool 瘦身纯 tool face + serve knowledge.py 改走 store（私有名转正）；TimeoutError 由 core 抛、各调用方映射自己错误面。真实 E2E：turn=20 触发（mid-round 生效首触=生效后第一个 5 的倍数，用户体感"不止 5 轮"即此，稳态每 N 条）、2 条提取 confidence 0.99/0.94、干扰项未提取、注入被闸拦。冒烟 12 项 + 契约测试 10 项 + 全量 pytest 绿。需重启 serve/gateway。

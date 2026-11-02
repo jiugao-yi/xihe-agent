@@ -2,6 +2,10 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-11-02
+
+- **新增 Change**: [[0065_desktop-image-lightbox]] — 桌面全屏看图落地回写（用户明确"更新下wiki,把mermaid全屏这个坑记进去"）。功能面（lightbox 组件 + 四类图源接入）+ 核心踩坑（mermaid svg 含 `<br>` void 标签进 `<img>` 被 XML 严格解析拒载,XMLSerializer 重序列化 DOM 节点修复;Playwright+mermaid dist 复现方法存档;svg-as-image 外部资源安全边界）。[[0051_visualization-image-render]] 踩坑存档加指针 + frontmatter 关联。同步 index.md（0065 行,页面数 62→64 顺带修正 0064 漏更）、recent.md。total_pages 64。
+
 ## 2026-10-29
 
 - **新增 Change**: [[0064_memory-auto-extraction]] — 持久化记忆自动提炼落地回写（用户明确"更新下记忆相关的wiki，然后提交代码"）。方案评审定案（语义层输入/置信度直接丢弃省待确认档/默认开启/轮计数含"继续"保持现状）+ 两次实做修正（多轮窗口替代当轮、DB 派生计数替代内存计数）+ 桌面 serve 真实 E2E（turn=20 触发、多轮窗口实证、干扰项与注入负路径验证）。同步 index.md（0064 行 + total_pages 62→63）、recent.md。total_pages 63。

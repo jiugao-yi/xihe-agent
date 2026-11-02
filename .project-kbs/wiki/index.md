@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 62 · 原始快照: 10
+- 页面数: 64 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -60,6 +60,7 @@ _暂无_
 - [0062 Electron 29→44 升级 + CF_HDROP 原生剪贴板](changes/0062_electron-44-upgrade-cf-hdrop.md) — Electron 升级 + 文件树剪贴板桥接重写 + serve.ts shell spawn 修复（2026-10-16）
 - [0063 会话 FTS 删除性能修复 + 气泡视图加载瘦身](changes/0063_session-fts-delete-perf.md) — FTS 删除 O(N²)→O(1) + 气泡视图 SQL 直接截断字段（2026-10-16）
 - [0064 持久化记忆自动提炼](changes/0064_memory-auto-extraction.md) — 语义层多轮窗口（tool 行不进通道）+ DB 派生轮计数（无内存状态，gateway/serve 一致）+ 全异步 daemon 管道 + 置信度/注入双闸 + 默认开启；store/extract 拆分 core/services，memory_tool 瘦身纯 tool face（2026-10-29）
+- [0065 桌面全屏看图 + mermaid svg 进 img 的 XML 坑](changes/0065_desktop-image-lightbox.md) — 聊天内四类图源点击 lightbox（滚轮缩放/拖拽/双击）；核心坑：mermaid 直出串含 `<br>` void 标签，内联 HTML 宽松解析没事、进 img 按 XML 严格解析拒载，修复=XMLSerializer 重序列化 DOM 节点（2026-11-02）
 - [0021 CLI hybrid TUI](changes/0021_cli-hybrid-tui.md) — **功能点**:hybrid REPL(空闲 prompt-toolkit + 处理中 msvcrt steer)、cwd 注入、fresh-by-default、来晚 steer 自动续跑、CODING_GUIDANCE 7 点、日志 file_level、新依赖 prompt_toolkit+textual(2026-07-31)
 - [0027 xihe-desktop ClaudeRunner 长驻 stream-json 重写](changes/0027_desktop-claude-longlived-rewrite.md) — **重构**:每轮新进程 → 一会话一长驻进程(stdin 跨轮喂 NDJSON)，省 ~5s 启动 + 复用 prompt-cache；热路径(stdin 多轮) + 冷路径(进程死后 `--resume` 续同会话)双路径实测通过；新增 dispose 补 deleteConversation 缺口(2026-08-12)
 - [0033 专家 Agent 落地 + 工具集目录重构](changes/0033_specialist-toolset-overhaul.md) — **功能点**:agents section → 每专家一文件 + serve CRUD + 桌面编辑器(chips/待重启徽标)；skills「不选=不配置」空集语义修复；工具集 14 平铺组(删组合预设/includes/browser_scripts、core 四拆、agent 拆 skills)；itsm.yaml 迁移；e2e 28 项 + pytest 12 + 桌面 build 全绿(2026-08-16)
