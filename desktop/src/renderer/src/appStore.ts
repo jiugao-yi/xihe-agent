@@ -218,6 +218,11 @@ interface DesktopState {
    *  neither conversation nor workspace. */
   showShell: boolean
   setShowShell: (v: boolean) => void
+  /** 全屏看图:聊天气泡里的渲染图/内嵌图/mermaid 图太小看不清,点击放大。
+   *  src 已是可直接加载的 URL(xfile:/http:/data:),name 为角标显示用的文件名。 */
+  lightbox: { src: string; name?: string } | null
+  openLightbox: (src: string, name?: string) => void
+  closeLightbox: () => void
   /** One-shot command delivered when a Play entry (editor tab / tree row)
    *  opens the panel — runs in a NEW shell tab, then cleared. */
   shellCmdDraft: string | null
@@ -1007,6 +1012,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     agentTermTarget: null,
     showShell: false,
     shellCmdDraft: null,
+    lightbox: null,
     convSessionKeys: {},
     // Empty until hydrateWorkspaceStore() loads ~/.xihe-desktop/workspaces.json
     // on app mount (file IO is async, so the store can't seed synchronously).
@@ -1393,6 +1399,9 @@ export const useStore = create<DesktopState>()((set, get) => {
     openShellPanel: (cmd) =>
       set({ showShell: true, shellCmdDraft: cmd != null ? cmd : null }),
     clearShellCmdDraft: () => set({ shellCmdDraft: null }),
+
+    openLightbox: (src, name) => set({ lightbox: { src, name } }),
+    closeLightbox: () => set({ lightbox: null }),
 
     addWorkspace: (workdir, name) => {
       // Default name = last path segment (pure JS; the renderer can't use

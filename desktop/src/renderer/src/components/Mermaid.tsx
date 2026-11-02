@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Maximize2 } from 'lucide-react'
 import mermaid from 'mermaid'
 import { useStore } from '../appStore'
 
@@ -13,6 +14,7 @@ function isLight(theme: string) {
 
 export default function Mermaid({ code }: { code: string }) {
   const theme = useStore((s) => s.theme)
+  const openLightbox = useStore((s) => s.openLightbox)
   const [svg, setSvg] = useState('')
   const [error, setError] = useState('')
 
@@ -51,10 +53,39 @@ export default function Mermaid({ code }: { code: string }) {
       </div>
     )
   }
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const openFullscreen = () => {
+    const el = bodyRef.current?.querySelector('svg')
+    if (!el) return
+    // <img> 里的 svg 按 XML 严格解析,而 mermaid 直出的字符串里带 <br> 这类
+    // HTML void 标签(标签内 <br/> 换行时),内联没事、进 img 必挂 ——
+    // 必须经 XMLSerializer 重序列化成自闭合标签,不能拿原始字符串。
+    // 再剥 max-width 并按 viewBox 钉死宽高,得到图的真实尺寸(矢量,缩放不糊)。
+    let out = new XMLSerializer().serializeToString(el)
+    out = out.replace(/max-width:\s*[^;"}]+;?/g, '')
+    const vb = /viewBox="([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)"/.exec(out)
+    if (vb) {
+      out = out.replace(/(<svg[^>]*?)\swidth="[^"]*"/, `$1 width="${vb[3]}"`)
+      out = out.replace(/(<svg[^>]*?)\sheight="[^"]*"/, `$1 height="${vb[4]}"`)
+    }
+    openLightbox('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(out), 'mermaid 图')
+  }
+
   return (
-    <div
-      className="my-2.5 overflow-x-auto [&_svg]:mx-auto"
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
+    <div className="group/mmd relative my-2.5">
+      <div
+        ref={bodyRef}
+        className="cursor-zoom-in overflow-x-auto [&_svg]:mx-auto"
+        onClick={openFullscreen}
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
+      <button
+        onClick={openFullscreen}
+        title="全屏查看"
+        className="absolute right-2 top-9 rounded-md bg-elevated/70 p-1 text-ink-4 opacity-0 transition hover:bg-elevated hover:text-ink-2 group-hover/mmd:opacity-100"
+      >
+        <Maximize2 className="h-3.5 w-3.5" />
+      </button>
+    </div>
   )
 }

@@ -7,6 +7,7 @@ import rehypeHighlight from 'rehype-highlight'
 import 'highlight.js/styles/github-dark.css'
 import { copyText } from '../lib/clipboard'
 import { localImgUrl } from '../lib/localImage'
+import { useStore } from '../appStore'
 import { HtmlRenderer } from './HtmlRenderer'
 
 // mermaid is a ~3MB chunk — only pay for it when a diagram actually shows up.
@@ -133,10 +134,12 @@ const components = {
       <img
         src={url}
         alt={alt ?? ''}
+        title="点击全屏查看"
+        onClick={() => useStore.getState().openLightbox(url, alt)}
         onError={(e) => {
           e.currentTarget.style.display = 'none'
         }}
-        className="my-2 max-w-full rounded-lg border border-line"
+        className="my-2 max-w-full cursor-zoom-in rounded-lg border border-line"
       />
     )
   },

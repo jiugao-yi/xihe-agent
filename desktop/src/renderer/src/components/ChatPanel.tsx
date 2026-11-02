@@ -494,6 +494,7 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
   cbs: UserRowCbs
 }) {
   const editTaRef = useRef<HTMLTextAreaElement>(null)
+  const openLightbox = useStore((s) => s.openLightbox)
   // Auto-grow the edit textarea with its content (capped by max-h-64).
   useEffect(() => {
     if (!editing) return
@@ -569,7 +570,8 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
                       src={localImgUrl(a.path)}
                       alt={a.name}
                       title={a.desc || a.path}
-                      className="max-h-40 max-w-[240px] rounded-lg border border-line object-cover"
+                      onClick={() => openLightbox(localImgUrl(a.path), a.name)}
+                      className="max-h-40 max-w-[240px] cursor-zoom-in rounded-lg border border-line object-cover"
                     />
                   ) : (
                     <span
@@ -625,6 +627,7 @@ const AssistantRow = memo(function AssistantRow({ m, i, running, pending, isRaw,
   cbs: AssistantRowCbs
 }) {
   const liveTools = m.trace?.filter((t) => t.kind === 'tool').length ?? 0
+  const openLightbox = useStore((s) => s.openLightbox)
   const total = liveTools || m.toolsCount || 0
   const hasThought = m.trace?.some((t) => t.kind === 'thought')
   const hasSteer = m.trace?.some((t) => t.kind === 'steer')
@@ -713,10 +716,14 @@ const AssistantRow = memo(function AssistantRow({ m, i, running, pending, isRaw,
                 key={p}
                 src={localImgUrl(p)}
                 alt="image_render"
+                title="点击全屏查看"
+                onClick={() =>
+                  openLightbox(localImgUrl(p), p.replace(/\\/g, '/').split('/').pop())
+                }
                 onError={(e) => {
                   e.currentTarget.style.display = 'none'
                 }}
-                className="max-h-96 max-w-full self-start rounded-lg border border-line"
+                className="max-h-96 max-w-full cursor-zoom-in self-start rounded-lg border border-line"
               />
             ))}
           </div>

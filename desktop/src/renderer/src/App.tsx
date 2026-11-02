@@ -12,6 +12,7 @@ import { BrowserPanel } from './components/BrowserPanel'
 import { TerminalPanel } from './components/TerminalPanel'
 import { ShellPanel } from './components/ShellPanel'
 import { FileOverlay } from './components/FileOverlay'
+import { ImageLightbox } from './components/ImageLightbox'
 import { FindBar } from './components/FindBar'
 import { Resizer, usePanelSize } from './components/Resizer'
 import { cn } from './lib/cn'
@@ -482,6 +483,7 @@ export default function App() {
       {activeTab === 'store' && <StorePage onBack={() => setTab('chat')} />}
       {activeTab === 'knowledge' && <KnowledgePage onBack={() => setTab('chat')} />}
       {overlayFile && <FileOverlay path={overlayFile} onClose={() => setOverlayFile(null)} />}
+      <ImageLightbox />
       <FindBar />
     </>
   )
