@@ -30,6 +30,8 @@ from typing import Any, Optional
 from openai import OpenAI
 import httpx
 
+from core.support.llm_payload_log import llm_http_client
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MODELS = {
@@ -208,6 +210,7 @@ class AuxiliaryClient:
         self._client = OpenAI(
             api_key=api_key, base_url=base_url,
             timeout=httpx.Timeout(60.0, connect=10.0),
+            http_client=llm_http_client(httpx.Timeout(60.0, connect=10.0)),
         ) if base_url and api_key else None
 
     _TASK_CONFIG_KEYS = {

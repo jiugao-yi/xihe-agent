@@ -60,10 +60,12 @@ class SharedContext:
         if config.get("api_key"):
             import httpx
             from openai import OpenAI
+            from core.support.llm_payload_log import llm_http_client
             self.llm_client = OpenAI(
                 api_key=config.get("api_key"),
                 base_url=config.get("base_url"),
                 timeout=httpx.Timeout(120.0, connect=10.0),
+                http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
             )
 
         from tools import (session_search_tool, vision_tools,

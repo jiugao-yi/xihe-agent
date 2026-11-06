@@ -251,3 +251,12 @@ memory:
     interval_turns: 5       # 每隔 N 轮自动触发一次（按会话持久历史计数，重启不丢）
     # model: ""              # 留空则回退主模型 / auxiliary.memory_extraction.model
 
+# 日志级别（统一开关）----------------------------------------------------------
+# logging.level 一个键管全部日志：控制台/文件日志的级别，以及 LLM 报文记录
+# （~/.xihe-agent/llm-payload.log，滚动，记录发送给模型的完整请求体，失败调用
+# 另记响应体）。不写 = 各入口默认级别，报文不记录。报文记录改动即时生效；
+# 主日志级别重启后生效。报文含对话内容，注意敏感信息，排查完改回 warning。
+logging:
+  # level: debug            # debug=全量日志+报文全记 | info=常规日志+只记失败报文
+                            # | warning/error=默认行为，不记报文
+

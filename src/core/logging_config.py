@@ -5,17 +5,36 @@ import sys
 from pathlib import Path
 from typing import Optional, Union
 
-from core.config import AGENT_HOME
+from core.config import AGENT_HOME, load_config
 
 CONSOLE_FORMAT = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
 FILE_FORMAT = "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
 DATE_FORMAT = "%H:%M:%S"
+
+_LEVEL_NAMES = {"debug": logging.DEBUG, "info": logging.INFO,
+                "warning": logging.WARNING, "error": logging.ERROR}
+
+
+def configured_level() -> Optional[int]:
+    """The unified ``logging.level`` config key as a python level, or None.
+
+    None (unset / unrecognized) means "not configured" — each entrypoint keeps
+    its own defaults and payload recording stays off. Read live by callers
+    (load_config is cached); setup_logging applies it at startup, the LLM
+    payload hook applies it per call.
+    """
+    cfg = load_config().get("logging") or {}
+    return _LEVEL_NAMES.get(str(cfg.get("level", "")).strip().lower())
 
 
 def setup_logging(level: int = logging.WARNING, also_file: bool = False,
                   log_file: Optional[Union[str, Path]] = None,
                   file_level: Optional[int] = None) -> None:
     """Configure logging — always works regardless of call order.
+
+    A ``logging.level`` key in config.yaml (debug|info|warning|error) overrides
+    both console and file levels for every entrypoint — the one unified knob;
+    unset keeps each entrypoint's own defaults.
 
     Args:
         level: Console (and default) log level.
@@ -30,6 +49,9 @@ def setup_logging(level: int = logging.WARNING, also_file: bool = False,
             file while keeping the console quiet — root is lowered to the more
             verbose of the two so records still reach the handlers.
     """
+    cfg_level = configured_level()
+    if cfg_level is not None:
+        level = file_level = cfg_level
     file_level = file_level or level
     root = logging.getLogger()
     root.setLevel(min(level, file_level))  # don't drop records before handlers

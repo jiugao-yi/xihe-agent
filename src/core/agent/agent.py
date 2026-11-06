@@ -20,6 +20,7 @@ from core.agent.turn_layers import (
     REGENERATE_HINT,
 )
 from core.config import load_config
+from core.support.llm_payload_log import llm_http_client
 from core.agent import model_catalog
 from core.session import SessionDB, SessionSource, INTERNAL_USER_PREFIX
 from core.registry import registry, tool_error
@@ -104,6 +105,7 @@ class XiheAgent:
             api_key=self.config.get("api_key"),
             base_url=self.config.get("base_url"),
             timeout=httpx.Timeout(120.0, connect=10.0),
+            http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
         )
         self.model = self.config.get("model")
         self.max_iterations = int(self.config.get("max_iterations", 30))
