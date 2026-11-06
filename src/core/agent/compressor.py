@@ -272,7 +272,20 @@ class ContextCompressor:
 
         # Ensure at least 3 tail messages
         cut_idx = min(cut_idx, n - 3)
-        return max(cut_idx, head_end + 1)
+        cut_idx = max(cut_idx, head_end + 1)
+        # The tail must not open on a tool result: its invoking assistant would
+        # land in the summarized middle, and the persisted view (head + summary
+        # + tail) then ships an orphan tool message that strict providers
+        # reject with 400 (observed on minimax). Walk forward past the results;
+        # if that consumes the whole tail, pull back to the assistant owning
+        # them so the pair stays whole.
+        while cut_idx < n and messages[cut_idx].get("role") == "tool":
+            cut_idx += 1
+        if cut_idx >= n:
+            while cut_idx > head_end + 1 and messages[cut_idx - 1].get("role") == "tool":
+                cut_idx -= 1
+            cut_idx -= 1
+        return cut_idx
 
     @staticmethod
     def _align_head(messages: list[dict], hard_cap: int = 8) -> int:

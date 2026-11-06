@@ -988,7 +988,22 @@ class SessionDB:
             return rows
         summary = {"role": comp["summary_role"], "content": comp["summary"],
                    "_compaction": True}
-        return rows[:head_end + 1] + [summary] + rows[tail_start:]
+        head, tail = rows[:head_end + 1], rows[tail_start:]
+        # Records written before tail-boundary alignment (or any future drift)
+        # can anchor the tail on a tool result whose invoking assistant sits in
+        # the summarized middle — an orphan tool message strict providers
+        # reject with 400. Rows are append-ordered, so a tool row at the tail
+        # opening is always one of those; strip it from the view (raw rows and
+        # the record stay untouched — next trigger re-compacts).
+        orphaned = 0
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
+            orphaned += 1
+        if orphaned:
+            logger.warning("load_context_messages: compaction %s tail opened on "
+                           "%d orphan tool result(s) — stripped from view",
+                           comp["id"], orphaned)
+        return head + [summary] + tail
 
     def count_user_turns(self, session_id: str) -> int:
         """Real user messages in a session round (internal nudges and empty
