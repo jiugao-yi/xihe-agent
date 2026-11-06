@@ -75,11 +75,13 @@ def test_data_validation_errors(tmp_path):
 
 
 # ---- source=mermaid/html/markdown (headless browser) ----
+# 每个测试真起一次 Playwright+系统 Chrome（~5s），默认跳过，按需 -m render。
 
 pytest.importorskip("playwright", reason="content snapshots need playwright")
 pytest.importorskip("markdown", reason="markdown source needs the markdown lib")
 
 
+@pytest.mark.render
 def test_html_kind_renders_png(tmp_path):
     r = _render(tmp_path, source="html",
                 content="<h2>部署结果</h2><p>成功 <b>3</b> 个，失败 <b>1</b> 个</p>")
@@ -87,12 +89,14 @@ def test_html_kind_renders_png(tmp_path):
     assert (tmp_path / "out.png").stat().st_size > 2_000
 
 
+@pytest.mark.render
 def test_markdown_kind_renders_table(tmp_path):
     r = _render(tmp_path, source="markdown",
                 content="| 服务 | 状态 |\n|---|---|\n| api | ✅ |\n| web | ❌ |")
     assert "path" in r
 
 
+@pytest.mark.render
 def test_mermaid_kind_renders_diagram(tmp_path):
     r = _render(tmp_path, source="mermaid",
                 content='flowchart LR\n  A["客户端"] --> B["网关"]\n  B --> C["服务"]')
@@ -100,6 +104,7 @@ def test_mermaid_kind_renders_diagram(tmp_path):
     assert (tmp_path / "out.png").stat().st_size > 5_000  # a real diagram, not blank
 
 
+@pytest.mark.render
 def test_mermaid_syntax_error_reports(tmp_path):
     r = _render(tmp_path, source="mermaid", content="flowchart LR\n  A -->-> bad [")
     assert "error" in r

@@ -44,7 +44,12 @@ include = ["app*", "core*", "gateway*", "cli*", "tools*", "skills*", "agents*"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 python_files = "test_*.py"
-addopts = "-q"
+# 默认：跳过真起浏览器的渲染用例（-m render 按需跑）+ xdist 并行。
+# 单进程/全量调试：pytest -n0 -m "render or not render"
+addopts = "-q -m \"not render\" -n auto"
+markers = [
+    "render: real Playwright + system-Chrome render pipeline (~5s/test, default-skipped)",
+]
 
 # 渐进式类型化，目标是"类型即文档"而非全量形式化：
 # - 标注给"人读代码"服务——公共 API、跨模块边界、语义不自明的参数必须标；

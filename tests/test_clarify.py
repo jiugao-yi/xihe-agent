@@ -62,6 +62,9 @@ def test_hub_busy_single_pending():
     q = hub.request("approval", {}, on_request=lambda info: None, timeout=1)
     assert q.status == "busy"
     release.set()
+    # 解开唯一挂起者，让持有线程立即退出——否则它会空等到 30s deadline，
+    # join(timeout=5) 白白超时 5 秒。
+    assert hub.resolve()
     t.join(timeout=5)
 
 

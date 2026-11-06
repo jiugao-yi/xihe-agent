@@ -30,6 +30,9 @@ MEMORIES_FILE = AGENT_HOME / "memories.json"
 # 的原子 replace 保证读者只见完整文件。
 _MEMORY_LOCK = threading.Lock()
 _MEMORY_CROSS_LOCK = AGENT_HOME / "memories.lock"
+# Module constant so tests can shorten the contended-timeout wait without
+# losing the "contention degrades to controlled error" coverage.
+_CROSS_LOCK_TIMEOUT = 10.0
 
 
 def with_memory_lock(fn):
@@ -37,7 +40,7 @@ def with_memory_lock(fn):
     cross-process contention (>10s) — the caller maps it to its own error
     surface (tool_error for the tool face, skip+log for extraction)."""
     try:
-        with _MEMORY_LOCK, CrossProcessLock(_MEMORY_CROSS_LOCK, timeout=10):
+        with _MEMORY_LOCK, CrossProcessLock(_MEMORY_CROSS_LOCK, timeout=_CROSS_LOCK_TIMEOUT):
             return fn()
     except TimeoutError:
         logger.warning("memory cross-process lock contention (>10s)")

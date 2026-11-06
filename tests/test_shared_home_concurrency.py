@@ -23,6 +23,7 @@ from core.support.process_lock import CrossProcessLock
 def todo_home(tmp_path, monkeypatch):
     monkeypatch.setattr(tt, "_TODO_FILE", tmp_path / "todos.json")
     monkeypatch.setattr(tt, "_TODO_CROSS_LOCK", tmp_path / "todos.lock")
+    monkeypatch.setattr(tt, "_CROSS_LOCK_TIMEOUT", 0.3)
     return tmp_path
 
 
@@ -30,6 +31,7 @@ def todo_home(tmp_path, monkeypatch):
 def mem_home(tmp_path, monkeypatch):
     monkeypatch.setattr(ms, "MEMORIES_FILE", tmp_path / "memories.json")
     monkeypatch.setattr(ms, "_MEMORY_CROSS_LOCK", tmp_path / "memories.lock")
+    monkeypatch.setattr(ms, "_CROSS_LOCK_TIMEOUT", 0.3)
     return tmp_path
 
 

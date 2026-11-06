@@ -19,6 +19,9 @@ _TODO_FILE = AGENT_HOME / "todos.json"
 # one AGENT_HOME. Reads go lockless — safe against the atomic save below.
 _TODO_LOCK = threading.Lock()
 _TODO_CROSS_LOCK = AGENT_HOME / "todos.lock"
+# Module constant so tests can shorten the contended-timeout wait without
+# losing the "contention degrades to controlled error" coverage.
+_CROSS_LOCK_TIMEOUT = 10.0
 
 
 def _load_todos() -> dict:
@@ -41,7 +44,7 @@ def _with_cross_lock(fn):
     """Run fn() inside the cross-process todo lock; contention (>10s) degrades
     to a controlled tool_error instead of blowing up the agent loop."""
     try:
-        with _TODO_LOCK, CrossProcessLock(_TODO_CROSS_LOCK, timeout=10):
+        with _TODO_LOCK, CrossProcessLock(_TODO_CROSS_LOCK, timeout=_CROSS_LOCK_TIMEOUT):
             return fn()
     except TimeoutError:
         logger.warning("todo cross-process lock contention (>10s)")
