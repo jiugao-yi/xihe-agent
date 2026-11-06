@@ -131,26 +131,29 @@ export async function gitHeadFile(absPath: string): Promise<GitHeadFile> {
 }
 
 export type GitLsFiles =
-  | { ok: true; files: string[] }   // repo-relative, forward slashes
+  | { ok: true; files: string[] }   // workspace-relative, forward slashes
   | { ok: false; reason: 'not-repo' | 'no-git' | 'error' }
 
 /** `git ls-files` for the @-mention file index: tracked files only (build
- *  artifacts and vendored noise stay out), repo-relative forward-slash paths.
- *  Capped like gitStatus so a huge repo can't blow IPC. */
+ *  artifacts and vendored noise stay out), workspace-relative forward-slash
+ *  paths. Run with -C workdir, NOT the repo root — ls-files output is
+ *  cwd-relative, so a workspace that is a repo SUBDIRECTORY gets its own
+ *  relative paths and files outside it stay out. Missing binary (ENOENT) or
+ *  not a repo degrade to ok:false; the caller walks the dir instead. Capped
+ *  like gitStatus so a huge repo can't blow IPC. */
 export async function gitLsFiles(workdir: string): Promise<GitLsFiles> {
-  const repoRoot = findRepoRoot(workdir)
-  if (!repoRoot) return { ok: false, reason: 'not-repo' }
   try {
     const res = await execFileAsync(
       'git',
-      ['-C', repoRoot, '--no-optional-locks', 'ls-files'],
+      ['-C', workdir, '--no-optional-locks', 'ls-files'],
       { windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }
     )
     const files = res.stdout.split('\n').filter(Boolean).slice(0, MAX_ENTRIES)
     return { ok: true, files }
   } catch (err) {
-    const e = err as { code?: unknown }
+    const e = err as { code?: unknown; stderr?: string }
     if (e.code === 'ENOENT') return { ok: false, reason: 'no-git' }
+    if (/not a git repository/i.test(e.stderr ?? '')) return { ok: false, reason: 'not-repo' }
     return { ok: false, reason: 'error' }
   }
 }

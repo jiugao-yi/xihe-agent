@@ -10,7 +10,7 @@ import {
   Play,
   Plus,
   RefreshCw,
-  Map,
+  Map as MapIcon,
   RotateCcw,
   Send,
   Settings,
@@ -26,7 +26,7 @@ import { copyText } from '../lib/clipboard'
 import { localImgUrl } from '../lib/localImage'
 import { TurnTrace } from './TurnTrace'
 import { Markdown } from './Markdown'
-import { FileMention } from './FileMention'
+import { FileMention, type MentionCandidate } from './FileMention'
 import logoUrl from '../assets/logo.png'
 
 /** 空态品牌图（assets/logo.png 由 docs/_make_icons.py 从 docs/banner.jpg 生成）。 */
@@ -49,6 +49,56 @@ const MonacoDiffPane = lazy(() =>
 /** 1234 → "1.2k"; under 1000 stays plain digits. */
 function fmtTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+/** Picker candidates for the current @query. No '/' in the query → flat match
+ *  over files AND dirs (dir rows are the entry points for level-by-level
+ *  narrowing). A trailing '<dir>/' scope lists that directory's DIRECT
+ *  children derived from the flat file list; the name part after the last '/'
+ *  filters the child segment. Dir relPaths end with '/'. */
+function filterMentions(files: string[], dirs: string[], query: string): MentionCandidate[] {
+  const slash = query.lastIndexOf('/')
+  const namePart = (slash >= 0 ? query.slice(slash + 1) : query).toLowerCase()
+  if (slash >= 0) {
+    const scope = query.slice(0, slash + 1)
+    const seen = new Map<string, 'file' | 'dir'>()
+    for (const f of files) {
+      if (!f.startsWith(scope)) continue
+      const rest = f.slice(scope.length)
+      if (!rest) continue
+      const cut = rest.indexOf('/')
+      if (cut < 0) {
+        if (!namePart || rest.toLowerCase().includes(namePart)) seen.set(scope + rest, 'file')
+      } else {
+        const seg = rest.slice(0, cut)
+        if (!namePart || seg.toLowerCase().includes(namePart)) seen.set(scope + seg + '/', 'dir')
+      }
+    }
+    const out: MentionCandidate[] = []
+    for (const [rel, kind] of seen) {
+      out.push({
+        name: rel.slice(scope.length, kind === 'dir' ? -1 : undefined),
+        relPath: rel,
+        kind,
+      })
+    }
+    out.sort((a, b) =>
+      a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === 'dir' ? -1 : 1
+    )
+    return out.slice(0, 12)
+  }
+  const scored: { c: MentionCandidate; s: number }[] = []
+  const push = (rel: string, kind: 'file' | 'dir') => {
+    const name = (kind === 'dir' ? rel.slice(0, -1) : rel).split('/').pop() ?? rel
+    const nl = name.toLowerCase()
+    if (namePart && !nl.includes(namePart)) return
+    const s = nl.startsWith(namePart) ? -3 : nl.includes(namePart) ? -2 : 0
+    scored.push({ c: { name, relPath: rel, kind }, s })
+  }
+  for (const d of dirs) push(d, 'dir')
+  for (const f of files) push(f, 'file')
+  scored.sort((a, b) => a.s - b.s || a.c.relPath.localeCompare(b.c.relPath))
+  return scored.slice(0, 12).map((x) => x.c)
 }
 
 /** Icon button revealed on row hover (user-bubble actions). */
@@ -878,7 +928,7 @@ export function ChatPanel() {
   // workspace whose index backs the open picker — null when closed/unbound.
   const [mention, setMention] = useState<{
     open: boolean
-    items: { name: string; relPath: string }[]
+    items: MentionCandidate[]
     index: number
   }>({ open: false, items: [], index: 0 })
   const mentionWs = useStore((s) => {
@@ -886,9 +936,14 @@ export function ChatPanel() {
     const wid = cid ? s.convWorkspace[cid] : undefined
     return wid ? s.workspaces.find((w) => w.id === wid) : undefined
   })
-  // Flat file index per workspace (relPath list), cached for the picker;
-  // rebuilt on open when fsVersion moved since the last build.
-  const mentionIndexRef = useRef<{ wsDir: string; fsVersion: number; files: string[] } | null>(null)
+  // Flat file+dir index per workspace (relPath lists; dirs carry a trailing
+  // '/'), cached for the picker; rebuilt on open when fsVersion moved.
+  const mentionIndexRef = useRef<{
+    wsDir: string
+    fsVersion: number
+    files: string[]
+    dirs: string[]
+  } | null>(null)
   // Plan mode: sends run read-only planning + an approval card; approval
   // auto-starts the execution turn (serve-side). Sticky — stays armed until
   // toggled off, for consecutive planning tasks.
@@ -1173,21 +1228,29 @@ export function ChatPanel() {
     )
   }
 
-  /** Build (or reuse) the workspace's flat file index: git ls-files first
-   *  (tracked files only — build noise stays out), recursive listDir walk as
-   *  the not-a-repo fallback. Cached until fsVersion moves. */
-  async function mentionIndex(): Promise<string[]> {
+  /** Build (or reuse) the workspace's flat file+dir index: git ls-files first
+   *  (tracked files only — build noise stays out; dirs derive from path
+   *  prefixes), recursive listDir walk as the not-a-repo / no-git fallback.
+   *  Cached until fsVersion moves. */
+  async function mentionIndex(): Promise<{ files: string[]; dirs: string[] }> {
     const ws = mentionWs
-    if (!ws) return []
+    if (!ws) return { files: [], dirs: [] }
     const fv = useStore.getState().fsVersion
     const cached = mentionIndexRef.current
     if (cached && cached.wsDir === ws.workdir && cached.fsVersion === fv) {
-      return cached.files
+      return { files: cached.files, dirs: cached.dirs }
     }
     let files: string[] = []
+    const dirs = new Set<string>()
     const git = await desktop.gitLsFiles(ws.workdir)
     if (git.ok) {
       files = git.files
+      // Every tracked dir holds a tracked file, so path prefixes enumerate
+      // the directory tree without another roundtrip.
+      for (const f of files) {
+        const parts = f.split('/')
+        for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/') + '/')
+      }
     } else {
       // Fallback walk (SKIP_DIRS equivalents live main-side in listDir).
       const walk = async (dir: string, depth: number): Promise<void> => {
@@ -1195,14 +1258,17 @@ export function ChatPanel() {
         const entries = await desktop.listDir(dir)
         for (const e of entries) {
           if (files.length >= 2000) return
-          if (e.dir) await walk(e.path, depth + 1)
-          else files.push(e.path.slice(ws.workdir.length + 1).replace(/\\/g, '/'))
+          const rel = e.path.slice(ws.workdir.length + 1).replace(/\\/g, '/')
+          if (e.dir) {
+            dirs.add(rel + '/')
+            await walk(e.path, depth + 1)
+          } else files.push(rel)
         }
       }
       await walk(ws.workdir, 0)
     }
-    mentionIndexRef.current = { wsDir: ws.workdir, fsVersion: fv, files }
-    return files
+    mentionIndexRef.current = { wsDir: ws.workdir, fsVersion: fv, files, dirs: [...dirs] }
+    return { files, dirs: [...dirs] }
   }
 
   /** Detect an open @-query at the caret: text from the LAST unclosed '@' to
@@ -1226,28 +1292,51 @@ export function ChatPanel() {
       if (mention.open) setMention((m) => ({ ...m, open: false }))
       return
     }
-    void mentionIndex().then((files) => {
+    void mentionIndex().then((idx) => {
       // Stale-result guard: the query may have moved on while the index was
       // building (fast typing) — only apply if still the live query.
       const live = inputRef.current
       const liveBefore = (live ? live.value : text).slice(0, live?.selectionStart ?? pos)
       const liveAt = liveBefore.lastIndexOf('@')
       if (liveAt !== at || liveBefore.slice(at + 1) !== query) return
-      const q = query.toLowerCase()
-      const scored = files
-        .filter((f) => f.toLowerCase().includes(q))
-        .map((f) => {
-          const name = f.split('/').pop() ?? f
-          const nl = name.toLowerCase()
-          let score = 0
-          if (nl.startsWith(q)) score -= 3
-          else if (nl.includes(q)) score -= 2
-          return { f, name, score }
-        })
-        .sort((a, b) => a.score - b.score || a.f.localeCompare(b.f))
-        .slice(0, 12)
-        .map((s) => ({ name: s.name, relPath: s.f }))
-      setMention({ open: true, items: scored, index: 0 })
+      setMention({ open: true, items: filterMentions(idx.files, idx.dirs, query), index: 0 })
+    })
+  }
+
+  /** Picker row action: dir rows drill the scope deeper, file rows insert
+   *  the @ref. */
+  function selectMention(item: MentionCandidate) {
+    if (item.kind === 'dir') drillMention(item)
+    else insertMention(item)
+  }
+
+  /** Enter a directory: rewrite the @query to the dir path (trailing '/') and
+   *  re-filter in place — setInput doesn't fire onChange, so the picker
+   *  recomputes here instead of via the input event. The index is necessarily
+   *  built already (a row was visible to click/Enter on). */
+  function drillMention(item: MentionCandidate) {
+    const ta = inputRef.current
+    const pos = ta?.selectionStart ?? input.length
+    const before = input.slice(0, pos)
+    const at = before.lastIndexOf('@')
+    if (at < 0) return
+    const caret = at + 1 + item.relPath.length
+    setInput(input.slice(0, at) + '@' + item.relPath)
+    const idx = mentionIndexRef.current
+    if (idx) {
+      setMention((m) => ({
+        ...m,
+        open: true,
+        items: filterMentions(idx.files, idx.dirs, item.relPath),
+        index: 0,
+      }))
+    }
+    requestAnimationFrame(() => {
+      if (inputRef.current) {
+        inputRef.current.selectionStart = caret
+        inputRef.current.selectionEnd = caret
+        inputRef.current.focus()
+      }
     })
   }
 
@@ -1255,7 +1344,7 @@ export function ChatPanel() {
    *  a path REFERENCE (serve resolves it against the conversation's
    *  workspace and tells the model; the model reads/vision/OCR on demand),
    *  not an uploaded attachment. */
-  function insertMention(item: { name: string; relPath: string }) {
+  function insertMention(item: MentionCandidate) {
     const ta = inputRef.current
     const pos = ta?.selectionStart ?? input.length
     const before = input.slice(0, pos)
@@ -1479,7 +1568,7 @@ export function ChatPanel() {
                 : 'text-ink-4 hover:bg-elevated hover:text-ink'
             )}
           >
-            <Map className="h-4 w-4" />
+            <MapIcon className="h-4 w-4" />
           </button>
           <div className="relative min-w-0 flex-1">
           {/* @-mention picker (workspace-bound conversations only). The index
@@ -1489,7 +1578,7 @@ export function ChatPanel() {
               items={mention.items}
               index={mention.index}
               onHover={(i) => setMention((m) => ({ ...m, index: i }))}
-              onSelect={(it) => insertMention(it)}
+              onSelect={(it) => selectMention(it)}
             />
           )}
           <textarea
@@ -1566,7 +1655,7 @@ export function ChatPanel() {
                 }
                 if (e.key === 'Enter' || e.key === 'Tab') {
                   e.preventDefault()
-                  insertMention(mention.items[mention.index])
+                  selectMention(mention.items[mention.index])
                   return
                 }
                 if (e.key === 'Escape') {
