@@ -411,14 +411,46 @@ def test_request_approval_callback_failure_denies(make_agent):
     assert "发送失败" in reason
 
 
-def test_request_approval_second_pending_rejected(make_agent):
+def test_request_approval_concurrent_both_resolvable(make_agent):
+    """2026-11 review: approvals are id-keyed and may coexist — parallel
+    read groups / delegate children each park their own ask. The old
+    single-slot contract answered the second ask with a 'busy' user veto
+    it never saw."""
+    import threading
+    time = __import__("time")
     from tests.fakes import FakeChatClient
     agent = make_agent(FakeChatClient())
-    _make_pending(agent, approval_id="held")
-    _wire(agent, request_cb=lambda info: None)
-    approved, reason, _always = agent.request_approval("terminal", "危险命令")
-    assert approved is False
-    assert "另一个" in reason
+    ids = []
+    results = {}
+
+    def _cb(info):
+        ids.append(info["id"])
+
+    _wire(agent, request_cb=_cb)
+
+    def _ask(key):
+        results[key] = agent.request_approval("terminal", "危险命令")
+
+    t1 = threading.Thread(target=_ask, args=("first",))
+    t1.start()
+    for _ in range(100):
+        if ids:
+            break
+        time.sleep(0.02)
+    t2 = threading.Thread(target=_ask, args=("second",))
+    t2.start()
+    for _ in range(100):
+        if len(ids) >= 2:
+            break
+        time.sleep(0.02)
+    assert len(ids) == 2, "concurrent approvals must coexist (no busy veto)"
+
+    agent.resolve_approval(ids[0], True)
+    agent.resolve_approval(ids[1], False)
+    t1.join(5)
+    t2.join(5)
+    assert results["first"][0] is True
+    assert results["second"][0] is False
 
 
 def test_result_callback_fires_on_resolution(make_agent):
@@ -513,11 +545,16 @@ def _make_pending(agent, approval_id="ap-1"):
     from core.support.interaction import MidturnQuestion
     q = MidturnQuestion("approval", {"tool": "terminal", "summary": "危险命令"})
     q.id = approval_id
-    agent._midturn._pending = q
+    # approvals live in the hub's id-keyed store (they coexist; only the
+    # clarify slot is single) — the old single _pending slot is clarify-only.
+    agent._midturn._approvals[approval_id] = q
 
 
 def _pending_view(agent):
-    return agent._midturn._pending
+    hub = agent._midturn
+    if hub._approvals:
+        return next(iter(hub._approvals.values()))
+    return hub._pending
 
 
 def test_try_resolve_steer_yes(make_agent):
@@ -835,3 +872,44 @@ def test_llm_judge_class_memory_other_category_still_asks():
     assert evaluate("terminal", cmd2, cfg, session_key="s1",
                     aux=aux)[0] == "ask"
     _approvals._SESSION_RULES.clear()
+
+
+def test_cwd_relative_qualifier_matches_resolved_path():
+    """2026-11 review: path rewriting moved BEFORE evaluate, so relative
+    qualifiers must match via the cwd-relative candidate of the RESOLVED
+    path (config.example documents write_file(src/**) against rewritten
+    absolute paths)."""
+    decision, _ = evaluate(
+        "write_file", {"path": "E:/ws/src/app.py"},
+        {"approvals": {"mode": "manual", "ask": ["write_file(src/**)"]}},
+        cwd="E:/ws")
+    assert decision == "ask"
+
+
+def test_allow_carveout_matches_relative_candidate():
+    decision, _ = evaluate(
+        "write_file", {"path": "E:/ws/src/app.py"},
+        {"approvals": {"mode": "manual", "ask": ["write_file"],
+                       "allow": ["write_file(src/**)"]}},
+        cwd="E:/ws")
+    assert decision == "allow"
+
+
+def test_allow_does_not_match_resolved_outside():
+    """Fail-closed: an allow glob must not match a path that RESOLVES
+    outside the area it claims (the raw-text pre-fix hole)."""
+    decision, _ = evaluate(
+        "write_file", {"path": "E:/elsewhere/src/x.py"},
+        {"approvals": {"mode": "manual", "ask": ["write_file"],
+                       "allow": ["write_file(src/**)"]}},
+        cwd="E:/ws")
+    assert decision == "ask"
+
+
+def test_bare_tool_name_rule_matches_without_args_text():
+    """rule_text is "" for tools without command/path/action — bare
+    tool-name rules (deny: [execute_code]) match on the name alone."""
+    decision, _ = evaluate("execute_code", {"code": "pass"},
+                           {"approvals": {"mode": "manual",
+                                          "deny": ["execute_code"]}})
+    assert decision == "deny"

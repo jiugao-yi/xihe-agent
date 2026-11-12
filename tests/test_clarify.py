@@ -45,6 +45,9 @@ def test_hub_timeout_and_interrupt():
 
 
 def test_hub_busy_single_pending():
+    """clarify keeps THE single slot (its inbound answer is bare text,
+    resolved without an id) — a second clarify is 'busy'. Approvals are
+    id-keyed and coexist with it (see test_approvals parallel contract)."""
     hub = MidturnHub(lambda: False)
     release = threading.Event()
 
@@ -59,8 +62,10 @@ def test_hub_busy_single_pending():
         if hub.pending is not None:
             break
         threading.Event().wait(0.02)
-    q = hub.request("approval", {}, on_request=lambda info: None, timeout=1)
+    q = hub.request("clarify", {}, on_request=lambda info: None, timeout=1)
     assert q.status == "busy"
+    a = hub.request("approval", {}, on_request=lambda info: None, timeout=1)
+    assert a.status != "busy"  # approvals coexist with the clarify slot
     release.set()
     # 解开唯一挂起者，让持有线程立即退出——否则它会空等到 30s deadline，
     # join(timeout=5) 白白超时 5 秒。

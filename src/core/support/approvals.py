@@ -488,24 +488,54 @@ def _rule_matches(rule: str, name: str, text: str) -> bool:
     return fnmatch.fnmatchcase(text.lower(), pattern.strip().lower())
 
 
+def _match_texts(name: str, args: dict, cwd: str | None) -> list[str]:
+    """Rule-matching texts for one call. The primary text comes from
+    rule_text(name, args) — the RESOLVED path post-rewrite, or "" for tools
+    without a command/path/action arg (bare tool-name rules like
+    deny: [execute_code] match on the name alone, so "" must stay in the
+    list). For workspace files the cwd-relative form is appended, so
+    documented relative qualifiers (write_file(src/**)) keep matching
+    absolute rewritten paths. All candidates derive from the RESOLVED
+    location — a raw-text glob can never match a path that resolves outside
+    the area it claims."""
+    texts = [rule_text(name, args)]
+    if cwd and name in ("write_file", "patch"):
+        # normpath first: resolve_path's absolute branch does NOT normalize,
+        # so '..' segments would survive into the relative candidate and a
+        # glob could match a path outside the directory it names.
+        text = os.path.normpath(texts[0]).replace("\\", "/")
+        texts[0] = text
+        base = os.path.normpath(str(cwd)).replace("\\", "/").rstrip("/")
+        if base and text.lower().startswith(base.lower() + "/"):
+            rel = text[len(base) + 1:]
+            if rel:
+                texts.append(rel)
+    return texts
+
+
 def remember_rule(session_key: str | None, name: str, args: dict,
-                  config: dict | None = None) -> None:
+                  config: dict | None = None,
+                  cwd: str | None = None) -> None:
     """把一次"批准且不再询问"记入会话记忆：精确命令文本 + 危险类/ask 规则。
 
     类记忆是主语义：模型每次生成的命令文本都内嵌不同目标名，只记精确
     文本等于每条都重问（2026-08-20 回收站连删三问的教训）。LLM 判定出的
-    危险类经 _judge_tls 从同线程的 evaluate 传递。
+    危险类经 _judge_tls 从同线程的 evaluate 传递。ask 规则的记忆匹配用
+    与 evaluate 相同的候选文本集（cwd 相对形式），否则路径限定符的
+    "不再问"永远记不上。
     """
     if not session_key:
         return
     approvals_cfg = (config or {}).get("approvals") or {}
     # 先水合再改再存：进程重启后的第一次 always 批准不能把磁盘上的旧记忆冲掉
     entries = _rules_for(session_key, approvals_cfg)
-    text = rule_text(name, args)
-    entries.add((name, text))
+    texts = _match_texts(name, args, cwd)
+    # 只记主文本（RESOLVED 绝对/命令原文）：相对条目会跨 cwd 存活，
+    # 换目录重启后自动放行不同位置的写入。
+    entries.add((name, texts[0]))
     # ask 规则命中的 always 批准：按命中规则记（与危险类同一套 always 语义）
     for rule in approvals_cfg.get("ask") or []:
-        if _rule_matches(rule, name, text):
+        if any(_rule_matches(rule, name, t) for t in texts):
             entries.add((name, f"ask:{rule}"))
     if not _is_auto(config):
         detail = _danger_detail(name, args)
@@ -514,39 +544,46 @@ def remember_rule(session_key: str | None, name: str, args: dict,
             _save_session(session_key)
             return
     last = getattr(_judge_tls, "last", None)
-    if last and last[0] == (session_key, name, text):
+    if last and last[0] == (session_key, name, texts[0] if texts else ""):
         entries.add((name, f"danger:llm:{last[1]}"))
     _save_session(session_key)
 
 
 def evaluate(name: str, args: dict, config: dict | None,
              session_key: str | None = None,
-             aux: Optional[Any] = None) -> tuple[str, str]:
+             aux: Optional[Any] = None,
+             cwd: str | None = None) -> tuple[str, str]:
     """三值审批决策：'deny' 配置即拒（不等待、不弹窗）/ 'ask' 弹人工审批 /
     'allow' 放行。aux 传入辅助 LLM 客户端时，正则漏网的 terminal 命令追加
-    一次语义判定（漏斗命中才判）。"""
+    一次语义判定（漏斗命中才判）。cwd 传入调用方工作目录：路径类工具的
+    规则同时以 cwd 相对形式匹配（文档化的 write_file(src/**) 限定符）。"""
     approvals_cfg = ((config or {}).get("approvals") or {})
     mode = str(approvals_cfg.get("mode") or "manual").strip().lower()
     if mode == "auto":
         return "allow", ""
 
     args = args or {}
-    text = rule_text(name, args)
+    texts = _match_texts(name, args, cwd)
+    text = texts[0] if texts else ""  # primary rule_text value (LLM-judge memory key)
+
+    def _matches(rule: str) -> bool:
+        return any(_rule_matches(rule, name, t) for t in texts)
+
     for rule in approvals_cfg.get("deny") or []:
-        if _rule_matches(rule, name, text):
+        if _matches(rule):
             return "deny", f"deny 规则 {rule}"
     for rule in approvals_cfg.get("allow") or []:
-        if _rule_matches(rule, name, text):
+        if _matches(rule):
             return "allow", ""
-    if session_key and (name, text) in _rules_for(session_key, approvals_cfg):
+    mem = _rules_for(session_key, approvals_cfg) if session_key else None
+    if mem is not None and any((name, t) in mem for t in texts):
         return "allow", ""
 
     # ask 规则：用户圈定的需确认工具。置于 allow 之后，allow 才能 carve-out
     # （ask: [write_file] + allow: [write_file(src/**)] = src 内的写免问）。
     for rule in approvals_cfg.get("ask") or []:
-        if _rule_matches(rule, name, text):
-            if session_key and (name, f"ask:{rule}") in \
-                    _rules_for(session_key, approvals_cfg):
+        if _matches(rule):
+            if mem is not None and (name, f"ask:{rule}") in mem:
                 return "allow", ""
             return "ask", f"审批规则 {rule}：{_generic_summary(name, args)}"
 

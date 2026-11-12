@@ -17,10 +17,11 @@ at module level from anywhere.
 import json
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 from core.support.approvals import evaluate, remember_rule
-from core.support.paths import resolve_path
+from core.support.paths import agent_base_dir, resolve_path
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +204,9 @@ class ToolRegistry:
                     try:
                         from core.toolsets import resolve_toolset
                         resolved_tool_names.update(resolve_toolset(ts))
-                    except (ImportError, Exception):
-                        pass
+                    except Exception as e:
+                        logger.warning("Toolset %r resolution failed (%s); "
+                                       "using registry membership only", ts, e)
                     # Also include tools directly in that toolset in the registry
                     for tool_entry in self._tools.values():
                         if tool_entry.toolset == ts:
@@ -227,9 +229,10 @@ class ToolRegistry:
                     if entry.check_fn not in check_results:
                         try:
                             check_results[entry.check_fn] = bool(entry.check_fn())
-                        except Exception:
+                        except Exception as e:
                             check_results[entry.check_fn] = False
-                            logger.debug("Tool %s check raised; skipping", name)
+                            logger.warning("Tool %s check raised (%s); dropping "
+                                           "from schema", name, e)
                     if not check_results[entry.check_fn]:
                         logger.debug("Tool %s unavailable (check failed)", name)
                         continue
@@ -316,13 +319,38 @@ class ToolRegistry:
             # 审批经过的调用（ask→批准/拒绝/超时，deny）把决议内嵌进返回的
             # result JSON：随 role='tool' 行持久化，trace 展开可见（刷新后
             # 审批痕迹不丢）。
+            # Path rewriting runs BEFORE approval so rules evaluate the path
+            # that will actually be hit (resolved, workspace-anchored) — raw
+            # model text like src/../../etc/x would otherwise let a workspace
+            # glob match a string that escapes it after resolution. Absolute
+            # paths pass through; URLs are skipped (image tools accept
+            # path|URL).
+            if entry.path_params:
+                ag = kw.get("parent_agent")
+                for _pk in entry.path_params:
+                    _pv = args.get(_pk)
+                    if not _pv:
+                        continue
+                    if isinstance(_pv, str) and _pv.startswith(("http://", "https://")):
+                        continue
+                    if isinstance(_pv, list):
+                        args[_pk] = [str(resolve_path(str(x), ag)) for x in _pv if x]
+                    else:
+                        args[_pk] = str(resolve_path(str(_pv), ag))
             _ag = kw.get("parent_agent")
             _approval_record: dict | None = None
             if _ag is not None:
                 _sk = getattr(_ag, "_approval_shared", {}).get("session_key")
+                _ag_cwd = agent_base_dir(_ag)
+                if _ag_cwd is None:
+                    # Mirror resolve_path's no-base fallback (process cwd) so
+                    # relative rule qualifiers match what the write resolves
+                    # against on gateway agents without a bound workspace.
+                    _ag_cwd = Path.cwd()
                 _decision, _summary = evaluate(
                     name, args, getattr(_ag, "config", None), _sk,
-                    aux=getattr(_ag, "aux", None))
+                    aux=getattr(_ag, "aux", None),
+                    cwd=str(_ag_cwd) if _ag_cwd else None)
                 if _decision == "deny":
                     return tool_error(
                         f"操作被审批策略拒绝（{_summary}），未执行。不得改用其他工具或"
@@ -332,10 +360,11 @@ class ToolRegistry:
                                          "reason": "deny 规则命中"},
                     )
                 if _decision == "ask":
-                    # Raw args (capped) ride along so desktop approval cards can
-                    # show a diff before the write lands.
+                    # Resolved args (capped) ride along so desktop approval
+                    # cards show a diff for the path the write will ACTUALLY
+                    # hit — the decision above was made on these too.
                     _approved, _why, _always = _ag.request_approval(  # type: ignore[attr-defined]  # duck-typed parent_agent
-                        name, _summary, args=(arguments or "")[:65536])
+                        name, _summary, args=json.dumps(args, ensure_ascii=False)[:65536])
                     _approval_record = {
                         "decision": "approved" if _approved else "rejected",
                         "summary": _summary,
@@ -352,24 +381,8 @@ class ToolRegistry:
                         )
                     if _always:
                         remember_rule(_sk, name, args,
-                                      getattr(_ag, "config", None))
-            # Resolve cwd-relative path args against the invoking agent's cwd,
-            # centrally, so individual tools don't each reimplement it. Tools
-            # declare their path-typed params via ``path_params`` at registration.
-            # Absolute paths pass through; URLs are skipped (image tools accept
-            # path|URL).
-            if entry.path_params:
-                ag = kw.get("parent_agent")
-                for _pk in entry.path_params:
-                    _pv = args.get(_pk)
-                    if not _pv:
-                        continue
-                    if isinstance(_pv, str) and _pv.startswith(("http://", "https://")):
-                        continue
-                    if isinstance(_pv, list):
-                        args[_pk] = [str(resolve_path(str(x), ag)) for x in _pv if x]
-                    else:
-                        args[_pk] = str(resolve_path(str(_pv), ag))
+                                      getattr(_ag, "config", None),
+                                      cwd=str(_ag_cwd) if _ag_cwd else None)
             if entry.is_async:
                 result = _run_async(entry.handler(args, **kw))
             else:
@@ -455,8 +468,9 @@ class ToolRegistry:
             return True
         try:
             return bool(check())
-        except Exception:
-            logger.debug("Toolset %s check raised; marking unavailable", toolset)
+        except Exception as e:
+            logger.warning("Toolset %s check raised (%s); marking unavailable",
+                           toolset, e)
             return False
 
     def check_toolset_requirements(self) -> Dict[str, bool]:
