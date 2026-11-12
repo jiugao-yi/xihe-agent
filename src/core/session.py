@@ -546,9 +546,10 @@ class SessionDB:
     def _key_for_sid(self, session_id: str) -> Optional[str]:
         """Reverse-lookup the owning session_key of a live session_id (message
         writes stamp the key so the transcript survives round switches)."""
-        for key, entry in self._entries.items():
-            if entry.session_id == session_id:
-                return key
+        with self._db_lock:  # _entries is mutated concurrently (_create_session)
+            for key, entry in self._entries.items():
+                if entry.session_id == session_id:
+                    return key
         return None
 
     def build_key(self, source: SessionSource) -> str:
@@ -617,7 +618,8 @@ class SessionDB:
             was_auto_reset=was_auto_reset,
             auto_reset_reason=auto_reset_reason,
         )
-        self._entries[session_key] = entry
+        with self._db_lock:  # iteration in _key_for_sid runs on other threads
+            self._entries[session_key] = entry
         self._save_entry(entry)
         if prior_round is not None:
             # Round switch (auto or manual reset): persist why, so the
@@ -741,29 +743,36 @@ class SessionDB:
         if not entry:
             return False
         session_id = entry.session_id
-        dead = self._execute(
-            "SELECT id FROM messages WHERE session_key = ? OR session_id = ?",
-            (session_key, session_id)).fetchall()
-        # rounds of this conversation = all session_ids the messages carried —
-        # captured BEFORE the delete (compactions sweep depends on it).
-        rounds = [r[0] for r in self._execute(
-            "SELECT DISTINCT session_id FROM messages WHERE session_key = ? "
-            "OR session_id = ?", (session_key, session_id)).fetchall()]
-        self._execute(
-            "DELETE FROM messages WHERE session_key = ? OR session_id = ?",
-            (session_key, session_id))
-        if dead:
-            ph = ",".join("?" * len(dead))
+        # One lock span for the whole delete — INCLUDING the dead-id snapshot
+        # (taken outside the span, an interleaved append's meta row would
+        # survive the sweep as a ghost). Per-statement locking let an
+        # interleaved append land AFTER the DELETEs, leaving ghost rows in a
+        # conversation the store just reported deleted.
+        with self._db_lock:
+            dead = self._execute(
+                "SELECT id FROM messages WHERE session_key = ? OR session_id = ?",
+                (session_key, session_id)).fetchall()
+            # rounds of this conversation = all session_ids the messages carried —
+            # captured BEFORE the delete (compactions sweep depends on it).
+            rounds = [r[0] for r in self._execute(
+                "SELECT DISTINCT session_id FROM messages WHERE session_key = ? "
+                "OR session_id = ?", (session_key, session_id)).fetchall()]
             self._execute(
-                f"DELETE FROM message_meta WHERE message_id IN ({ph})",
-                [d[0] for d in dead])
-        self._execute("DELETE FROM reset_marks WHERE session_key = ?", (session_key,))
-        self._execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
-        if rounds:
-            ph = ",".join("?" * len(rounds))
-            self._execute(f"DELETE FROM compactions WHERE session_id IN ({ph})", rounds)
-        self._commit()
-        self._entries.pop(session_key, None)
+                "DELETE FROM messages WHERE session_key = ? OR session_id = ?",
+                (session_key, session_id))
+            if dead:
+                ph = ",".join("?" * len(dead))
+                self._execute(
+                    f"DELETE FROM message_meta WHERE message_id IN ({ph})",
+                    [d[0] for d in dead])
+            self._execute("DELETE FROM reset_marks WHERE session_key = ?", (session_key,))
+            self._execute("DELETE FROM sessions WHERE session_key = ?", (session_key,))
+            if rounds:
+                ph = ",".join("?" * len(rounds))
+                self._execute(f"DELETE FROM compactions WHERE session_id IN ({ph})", rounds)
+            self._commit()
+        with self._db_lock:  # _key_for_sid iterates _entries on other threads
+            self._entries.pop(session_key, None)
         return True
 
     def get_entry(self, session_key: str) -> Optional[SessionEntry]:
@@ -808,12 +817,15 @@ class SessionDB:
         if role == "system":  # rebuilt per turn, never persisted (rewrite_messages)
             return
         now = _now()
-        self._execute(
-            "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, ord, created_at, session_key) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (uuid.uuid4().hex, session_id, role, content, tool_calls, tool_call_id,
-             self._next_ord(session_id), now, self._key_for_sid(session_id)),
-        )
+        # One lock span for ord-compute + INSERT: two concurrent appends would
+        # otherwise read the same max(ord) and stamp duplicate row orders.
+        with self._db_lock:
+            self._execute(
+                "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, ord, created_at, session_key) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, session_id, role, content, tool_calls, tool_call_id,
+                 self._next_ord(session_id), now, self._key_for_sid(session_id)),
+            )
         self._execute(
             "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
             (now, session_id),
@@ -929,36 +941,6 @@ class SessionDB:
                 continue
             messages.append(msg)
         return messages
-
-    def load_previous_round_messages(self, session_key: str) -> "list[dict] | None":
-        """Load the previous round's messages, for injecting context after a reset.
-
-        Returns None if no previous round exists (this is the first round, or
-        the only round). The caller can use this to synthesize a context
-        injection that bridges the reset boundary.
-        """
-        # Get current session_id
-        entry = self._entries.get(session_key)
-        if not entry:
-            return None
-        current_session_id = entry.session_id
-
-        # Get reset marks ordered by creation time, find the round before current
-        rows = self._execute(
-            "SELECT session_id FROM reset_marks "
-            "WHERE session_key = ? AND session_id != ? "
-            "ORDER BY created_at DESC LIMIT 1",
-            (session_key, current_session_id),
-        ).fetchall()
-        if not rows:
-            return None
-        previous_session_id = rows[0][0]
-        # The previous round may have compactions; delete them so the caller
-        # sees the raw view (consistent with load_context_messages returning
-        # raw rows when no compactions exist).
-        for comp in self.compactions_for_session(previous_session_id):
-            self.delete_compaction(comp["id"])
-        return self.load_messages(previous_session_id)
 
     def load_context_messages(self, session_id: str) -> list[dict]:
         """The MODEL's view of a session: raw rows with the newest compaction
@@ -1240,7 +1222,7 @@ class SessionDB:
             now = _now()
             inserted = False
             for msg in messages:
-                if msg.get("_compaction") or msg.get("_id"):
+                if msg.get("_compaction") or msg.get("_id") or msg.get("_synthetic"):
                     continue
                 role = msg.get("role", "unknown")
                 content = msg.get("content")

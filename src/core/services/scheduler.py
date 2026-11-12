@@ -19,10 +19,12 @@ import logging
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -45,6 +47,7 @@ _SCRIPTS_DIR = _CRON_DIR / "scripts"
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 _running = False
+_scheduler_allowed = True  # False: bootstrap opted out of the loop (xihe cron run)
 _agent = None
 _platform_adapter = None
 _last_tick: float = 0  # Timestamp of last scheduler tick for health checks
@@ -72,18 +75,36 @@ def _interrupt_job_run(job_id: str) -> None:
 
 
 def is_session_cancelled(session_key: str) -> bool:
-    """Check if a session has been marked for cancellation."""
-    return session_key in _cancel_flags
+    """Check if a session has been marked for cancellation.
+
+    Flags are keyed by the cron job's chat_id (cron_<job>_<ts>); a built
+    session key (agent:main:cron:dm:cron_…) matches by its tail segment.
+    """
+    if session_key in _cancel_flags:
+        return True
+    return session_key.rsplit(":", 1)[-1] in _cancel_flags
 
 
 def clear_cancel_flag(session_key: str) -> None:
     """Clear the cancellation flag for a session."""
     _cancel_flags.discard(session_key)
+    _cancel_flags.discard(session_key.rsplit(":", 1)[-1])
 
 
 def set_platform_adapter(adapter):
     global _platform_adapter
     _platform_adapter = adapter
+
+
+_main_loop: "asyncio.AbstractEventLoop | None" = None
+
+
+def set_main_loop(loop) -> None:
+    """Capture the gateway/serve event loop. Scheduler threads run loopless —
+    asyncio.run there builds a throwaway loop whose futures never resolve
+    cross-loop, stalling every adapter send."""
+    global _main_loop
+    _main_loop = loop
 
 
 def _inject_agent(agent):
@@ -101,6 +122,16 @@ def _inject_agent(agent):
 # safe). Set by the gateway at startup so cron jobs run autonomously without
 # waiting for a chat-side cronjob tool call.
 _agent_factory = None
+
+
+def set_scheduler_allowed(allowed: bool) -> None:
+    """Opt this process out of the recurring scheduler loop entirely
+    (bootstrap start_scheduler=False). start_scheduler() and the cronjob
+    tool's check_fn auto-restart both honor the flag — without it, a
+    `xihe cron run` process would gain a loop and re-fire due jobs while
+    dying."""
+    global _scheduler_allowed
+    _scheduler_allowed = allowed
 
 
 def set_agent_factory(factory):
@@ -276,11 +307,31 @@ def _run_job_script(script_ref: str, timeout: int) -> tuple[str, bool]:
     import sys as _sys
     low = path.lower()
     cmd: str | list[str]
+    ps1_tmp: str | None = None
     if low.endswith(".py"):
         cmd = [_sys.executable, path]
         use_shell = False
     elif low.endswith(".ps1"):
-        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path]
+        # PS 5.1 reads a BOM-less UTF-8 script as ANSI/GBK — Chinese string
+        # literals garble at PARSE time (write_file produces BOM-less UTF-8).
+        # Normalize to a BOM'd copy (utf-8 strict, falling back to gbk for
+        # genuinely ANSI files) and force UTF-8 output via -Command, so both
+        # the literals and the pipe decoding are deterministic.
+        raw = Path(path).read_bytes()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("gbk", errors="replace")
+        norm = tempfile.NamedTemporaryFile(
+            "w", suffix=".ps1", delete=False, encoding="utf-8-sig",
+            dir=str(Path(path).parent))
+        norm.write(text)
+        norm.close()
+        ps1_tmp = norm.name
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+               "-Command",
+               "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+               f"& '{ps1_tmp}'"]
         use_shell = False
     else:
         cmd = path
@@ -288,8 +339,11 @@ def _run_job_script(script_ref: str, timeout: int) -> tuple[str, bool]:
 
     # Inject AGENT_HOME so scripts can resolve the data root without hardcoding
     # ${AGENT_HOME} (follows agent_home config: env var > project yaml > default).
+    # PYTHONUTF8/PYTHONIOENCODING: a .py child on a piped stdout defaults to
+    # the ANSI codepage (cp936) and would otherwise garble Chinese output.
     from core.config import AGENT_HOME
-    script_env = {**os.environ, "AGENT_HOME": str(AGENT_HOME)}
+    script_env = {**os.environ, "AGENT_HOME": str(AGENT_HOME),
+                  "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
     try:
         proc = subprocess.run(
             cmd, shell=use_shell, capture_output=True, text=True,
@@ -304,6 +358,12 @@ def _run_job_script(script_ref: str, timeout: int) -> tuple[str, bool]:
         rc = None
     except Exception as e:
         return f"[script failed to start: {e}]", False
+    finally:
+        if ps1_tmp:
+            try:
+                Path(ps1_tmp).unlink()
+            except OSError:
+                pass
 
     # Parse wake gate from the last non-empty stdout line.
     wake = True
@@ -575,6 +635,8 @@ def _send_to_chat(target: dict, message: str) -> bool:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
+        if loop is None and _main_loop is not None and _main_loop.is_running():
+            loop = _main_loop
         if loop and loop.is_running():
             fut = asyncio.run_coroutine_threadsafe(
                 sender.send(chat_id, message), loop
@@ -602,6 +664,8 @@ def _send_card_to_chat(target: dict, card: dict) -> bool:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
+        if loop is None and _main_loop is not None and _main_loop.is_running():
+            loop = _main_loop
         coro = sender.send_card(chat_id, card)
         if loop and loop.is_running():
             result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15)
@@ -771,7 +835,7 @@ def _mark_job_run(job_id: str, success: bool, error: Optional[str] = None) -> No
         logger.error("_mark_job_run failed for %s: %s", job_id, e)
 
 
-def _execute_job(job: dict) -> None:
+def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | None]":
     """Execute a single cron job. Runs inside its own thread from scheduler.
 
     Three modes (mirrors Hermes):
@@ -820,12 +884,12 @@ def _execute_job(job: dict) -> None:
             _deliver_result(job, result)
             _mark_job_run(job_id, True)
             logger.info("Cronjob executed (no_agent): %s", job_name)
-            return
+            return True, None
 
         if not wake:
             logger.info("Cronjob %s: wake gate -> agent skipped (silent tick)", job_id)
             _mark_job_run(job_id, True)
-            return
+            return True, None
 
         prompt = f"## Script Output\n```\n{script_output}\n```\n\n{prompt}"
 
@@ -834,7 +898,7 @@ def _execute_job(job: dict) -> None:
     if agent is None:
         logger.error("Cronjob %s: no agent available", job_id)
         _mark_job_run(job_id, False, "agent not available")
-        return
+        return False, "agent not available"
 
     cron_hint = (
         "[SYSTEM: You are running as a scheduled cron job. "
@@ -855,9 +919,14 @@ def _execute_job(job: dict) -> None:
     # 审批：记忆桶按任务名（同任务所有运行/跨进程共享"不再询问"）；有投递
     # 通道的任务把审批卡弹到目标聊天，无通道维持无人值守即拒。
     request_cb, result_cb = _make_approval_callbacks(job, agent)
-    approval_kwargs = ({"approval_request_callback": request_cb,
-                         "approval_result_callback": result_cb}
-                       if request_cb is not None else {})
+    callbacks = None
+    if request_cb is not None:
+        # chat() takes a TurnCallbacks object (the flat approval_*_callback
+        # kwargs were removed from its signature — passing them raises
+        # TypeError and the job dies before its prompt runs).
+        from core.agent.agent import TurnCallbacks
+        callbacks = TurnCallbacks(approval_request=request_cb,
+                                  approval_result=result_cb)
 
     with _lock:
         _active_sessions[job_id] = session_key
@@ -870,7 +939,7 @@ def _execute_job(job: dict) -> None:
             source=cron_source,
             user_message=full_prompt,
             approval_key=f"cron_job:{job_name}",
-            **approval_kwargs,
+            callbacks=callbacks,
         )
     except Exception as e:
         exc = e
@@ -883,25 +952,34 @@ def _execute_job(job: dict) -> None:
     if exc is not None:
         logger.error("Cronjob %s failed: %s", job_id, exc)
         _mark_job_run(job_id, False, str(exc))
-        return
+        return False, str(exc)
 
     if result and "cancelled by user" in result.lower():
         logger.info("Cronjob %s was cancelled", job_id)
         _mark_job_run(job_id, False, "cancelled by user")
-        return
+        return False, "cancelled by user"
 
     if not result or getattr(agent, "_last_exit_reason", None) == "max_iterations":
         logger.warning("Cronjob %s hit max iterations or got empty result", job_id)
         _mark_job_run(job_id, False, "agent hit max iterations without producing a useful response")
-        return
+        return False, "agent hit max iterations without producing a useful response"
 
     output = f"# Cron Job: {job_name}\n**Run:** {datetime.now().isoformat()}\n\n{result}"
     _save_job_output(job_id, output)
+
+    if wait_memory:
+        # One-shot CLI processes die right after cmd_cron returns and would
+        # kill the memory-extraction daemon mid-LLM-call (mirrors cli.py's
+        # post-chat wait). The gateway's daemon thread just waits needlessly
+        # — it does not pass wait_memory.
+        if hasattr(agent, "wait_for_memory_extraction"):
+            agent.wait_for_memory_extraction()
 
     _deliver_result(job, result)
 
     _mark_job_run(job_id, True)
     logger.info("Cronjob executed: %s", job_name)
+    return True, None
 
 
 def _scheduler_loop():
@@ -968,6 +1046,11 @@ def start_scheduler():
     calling process.
     """
     global _running
+    if not _scheduler_allowed:
+        # bootstrap_process(start_scheduler=False) entrypoints (`xihe cron
+        # run`) must never gain a loop — not even via the cronjob tool's
+        # check_fn auto-restart, or a dying process re-fires due jobs.
+        return
     if _running:
         return
     _running = True

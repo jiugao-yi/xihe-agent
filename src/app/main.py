@@ -93,14 +93,26 @@ def cmd_cron(args):
 
     if action == "run":
         job_id = getattr(args, "job_id", "")
+        # The run executes the job's prompt through a full agent turn — the
+        # bare CLI process has no SharedContext/agent factory/channels unless
+        # bootstrapped (running this dispatch cold made every prompt job fail
+        # with "agent not available" while the CLI printed "Triggered").
+        from core.context import SharedContext, bootstrap_process
+        from core.config import load_config
+        # start_scheduler=False: the inline run executes the job itself — the
+        # recurring loop would re-fire it (or unrelated due jobs) in this
+        # process, which exits right after the run completes.
+        bootstrap_process(SharedContext(load_config(getattr(args, "config", None))),
+                          start_scheduler=False)
         result = json.loads(registry.dispatch("cronjob", json.dumps({
             "action": "run", "job_id": job_id,
-        })))
-        if result.get("success"):
-            print(f"Triggered: {job_id}")
-        else:
-            print(f"Error: {result.get('error', 'unknown')}", file=sys.stderr)
+        }), context={"chat_id": "cli", "platform": "cli"}))
+        if result.get("success") and result.get("tail"):
+            print(f"--- output tail ---\n{result['tail']}")
+        if not result.get("success"):
+            print(f"Error: {result.get('error') or 'job failed'}", file=sys.stderr)
             return 1
+        print(f"Finished: {job_id}")
         return 0
 
     print(f"Unknown action: {action}. Use: list, create, remove, run", file=sys.stderr)
