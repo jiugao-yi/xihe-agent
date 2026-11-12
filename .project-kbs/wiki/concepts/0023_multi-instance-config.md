@@ -125,7 +125,7 @@ def _resolve_agent_home() -> Path:
 
 → **实例要让这 7 个 key 各不相同，必须放 sibling `.env`（`configs/.env`），而不能只写 YAML**——否则被仓库根 `.env` 锁死。实测：YAML 写 `model: glm-5-zp` 不生效（被仓库根 `.env` 的 `MODEL=glm-5.2-zp` 压），把 `MODEL=glm-5-zp` 放 `configs/.env` 才生效。
 
-其余键（`platforms` 段 / `models` 目录 / `kbs` / `mcp_servers` / `session` / `auxiliary` / `delegation` / `approvals`）**无 env 别名**，只受 YAML 分层，直接写实例 YAML 即可。
+其余键（`platforms` 段 / `models` 目录 / `kbs` / `mcp_servers` / `session` / `auxiliary` / `delegation` / `approvals` / **`web` / `browser` / `cli` / `redact`**（2026-11-11 起入 allowlist））**无 env 别名**，只受 YAML 分层，直接写实例 YAML 即可。
 
 ## 数据隔离边界
 

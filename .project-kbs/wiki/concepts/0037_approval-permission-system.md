@@ -36,11 +36,11 @@ xihe 的危险操作审批 = **一个汇聚点门 + 三值决策管线**（借�
 | 层 | 位置 | 职责 |
 |---|---|---|
 | ① 判定层（纯函数） | `core/support/approvals.py` | `evaluate` 三值决策、`_danger_detail` 危险判定（正则+高危表）、`rule_text`/`_rule_matches` 规则匹配、`remember_rule` 审批记忆（落盘 + TTL）、`try_resolve_steer` 批复折算、后台审批路由表（register/unregister/resolve_pending_reply）。下划线开头 = 不被 `load_all_tools` 当工具模块导入 |
-| ② 协调层（阻塞等待） | `MidturnHub`（`core/support/interaction.py`，2026-09-15 起与 clarify 共用的等待骨架：单 pending + 0.3s Event 轮询 + 超时/中断感知）+ 审批业务映射 `request_approval`/`resolve_approval`（`_approval_shared` 只剩通道回调与记忆桶键） | 等待骨架、回调注入 |
+| ② 协调层（阻塞等待） | `MidturnHub`（`core/support/interaction.py`，2026-11-11 起双存储：**clarify 独占 THE 单槽**（入站无 id 纯文本无法区分两个 clarify）+ **审批按 id 键共存**（`_approvals: dict[id, q]`，并行 read 组 / delegate 子代理各自 park 自己的 ask，输家不再被答 busy）+ 0.3s Event 轮询 + 超时/中断感知）+ 审批业务映射 `request_approval`/`resolve_approval`（`_approval_shared` 只剩通道回调与记忆桶键） | 等待骨架、回调注入 |
 | ③ 拦截层（唯一汇聚点） | `ToolRegistry.dispatch`（core/registry.py:272-367） | handler 执行前查 evaluate：deny → tool_error 直接返回；ask → request_approval 阻塞；always 批准 → remember_rule |
 | ④ 通道层（三模式注入） | serve / gateway / CLI 各自的回调 + 入站口 | 把 request/result 事件送到用户面前，把用户的 y/n/a 送回 resolve |
 
-> **2026-09-15 澄清（clarify）接入同一骨架**：`clarify` 工具升级为一等中途交互——`MidturnHub`（单 pending、六结局 answered/timeout/interrupted/busy/no_callback/callback_error）承载等待，业务是自由文本答案（无 verdict/记忆语义）。三模式通道：serve `clarify_request/clarify_resolved` WS 帧 + `clarify` 命令（桌面选项卡）；gateway 卡片 + 入站整文作答（优先级低于 y/n/a 批复）；CLI 行内输入。审批与澄清共用一个 pending 槽（mid-turn 串行保证）。
+> **2026-09-15 澄清（clarify）接入同一骨架**：`clarify` 工具升级为一等中途交互——`MidturnHub`（单 pending、六结局 answered/timeout/interrupted/busy/no_callback/callback_error）承载等待，业务是自由文本答案（无 verdict/记忆语义）。三模式通道：serve `clarify_request/clarify_resolved` WS 帧 + `clarify` 命令（桌面选项卡）；gateway 卡片 + 入站整文作答（优先级低于 y/n/a 批复）；CLI 行内输入。2026-11-11 订正：双存储——clarify 独占单槽（第二个 clarify 仍 busy），审批按 id 共存互不 busy；`resolve(None)` 优先 clarify 槽、否则最老 pending 审批。
 
 符合「优先单汇聚点而非逐 handler」约定（见 [[0002]]）：工具模块零改动即全部过门；新工具自动纳入（危险与否由判定层决定）。
 
@@ -73,7 +73,7 @@ LLM 语义判定       → ask（危险）/ allow            ← 漏斗命中的
 | `"terminal(rm -rf /tmp/*)"` | 只放行删 /tmp 下的递归删除 |
 | `"node_version(install *)"` | 按 action 文本匹配（"install 20"） |
 
-**判定文本（`rule_text`）**：`terminal`/`ssh_exec` 取 `command` 原文；`write_file`/`patch` 取 `path`（**反斜杠统一为正斜杠**——否则 Windows 路径永远匹配不上 fnmatch 限定符，如 `write_file(src/**)`）；其余工具取 `"{action} {关键参数}"`，关键参数按序取第一个非空的 `name/version/job_id/process_id/target_ip`。**无 action 的工具判定文本为空串——只能用整工具名规则覆盖**（`"*"` 通配在 `_rule_matches` 里特殊处理：pattern 为 None 或 `*` 匹配任意）。
+**判定文本（`rule_text`）**：`terminal`/`ssh_exec` 取 `command` 原文；`write_file`/`patch` 取 `path` + **cwd 相对候选**（2026-11-11 起 dispatch 先经 `resolve_path` 重写再 evaluate，`_match_texts` 产出 RESOLVED 绝对路径 + cwd 相对形式双候选——相对限定符 `write_file(src/**)` 因此匹配重写后的绝对路径；候选全部派生自 RESOLVED 位置，原始文本 glob 匹配不到解析出界的路径——fail-closed；反斜杠归一仍保留）；其余工具取 `"{action} {关键参数}"`，关键参数按序取第一个非空的 `name/version/job_id/process_id/target_ip`。**无 action 的工具判定文本为空串——只能用整工具名规则覆盖**（`"*"` 通配在 `_rule_matches` 里特殊处理：pattern 为 None 或 `*` 匹配任意）。
 
 高危表（`_HIGH_RISK`，7 类，只拦删除/远程/破坏类动作，参数不满足条件返回 None）：`ssh_exec`（恒定）、`process`(stop)、`browser_logout`(wipe_profile)、`skill_manage`(delete/remove_file)、`kbs_init`(force)、`cronjob`(delete)、`node_version`(install/uninstall)。日常主路径（write_file/patch/浏览器交互/http）**故意不在表内**——全拦写工具会让审批提示淹没正常对话。
 
@@ -118,9 +118,9 @@ LLM 语义判定       → ask（危险）/ allow            ← 漏斗命中的
 4. **无回调**（request_cb is None）→ **立即拒绝**"无人值守环境"，不空等超时
 5. **回调异常**（UI 已挂）→ log warning + 拒绝（不静默吞，遵守异常纪律）
 
-保守失败原则：所有异常路径都拒绝而非放行。已有 pending 时新请求直接拒绝（"已有另一个待审批操作"）——审批工具全是 write → agent 循环强制**顺序执行**，单 pending 不冲突（见 [[0002]] 并行/顺序分派）。
+保守失败原则：所有异常路径都拒绝而非放行。2026-11-11 起审批按 id 共存不再互拒 busy（并行 read 组 / delegate 子代理各自挂自己的卡）；`busy` 仅属 clarify（一个 clarify 未决又来第二个）。读组里 ask 命中的 read-only 工具与 clarify 的单槽竞争由双存储消除。
 
-`resolve_approval(approval_id=None, approved, note, always)`：id 为空匹配当前唯一 pending；Event 已 set 的幂等拒绝。`pending_approval` property 返回浅拷贝（无 Event）供路由层查询。
+`resolve_approval(approval_id=None, approved, note, always)`：显式 id 原地作答（不弹条目，释放由请求线程 `_release` 负责）；id 为空优先 clarify 槽、否则最老 pending 审批；Event 已 set 的幂等拒绝。`pending_approval` property 返回浅拷贝（无 Event）供路由层查询。
 
 ## 三模式通道层
 

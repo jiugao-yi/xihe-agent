@@ -47,7 +47,7 @@ affected_modules:
 ### 协调层（core/agent.py）
 
 - `_approval_shared` dict（pending/lock/request_cb/result_cb/session_key）。
-- `chat()` 加 `approval_request_callback`/`approval_result_callback` 参数（与 stream_delta 等现有回调同模式）；**仅顶层 chat 写 session_key**（`if not self.is_subagent`）。
+- `chat()` 加 `approval_request_callback`/`approval_result_callback` 参数（与 stream_delta 等现有回调同模式）。**2026-11-11 加注：这两个扁平 kwarg 已并入 `TurnCallbacks.approval_request/approval_result`，chat 签名上已不存在（传了会 TypeError）**；**仅顶层 chat 写 session_key**（`if not self.is_subagent`）。
 - `request_approval(tool, summary) -> (approved, reason, always)`：五结局状态机（批复/超时按 timeout_action/中断/无回调立即拒/回调异常拒），保守失败；`resolve_approval(id, approved, note, always)`；`pending_approval` property。
 
 ### 拦截层（tools/__init__.py dispatch）

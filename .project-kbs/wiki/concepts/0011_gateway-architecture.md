@@ -85,7 +85,7 @@ cron 的 daemon 线程每 60s tick，但执行 job 要调 `agent.chat(...)`。ag
 4. **slash 命令 / 自然语言停止词**优先（"停"/"取消"/"stop" 等整词也当停止，`commands.py:15-51`）→ `handle_command`（见下）
 5. `create_agent(main_toolsets, main_skills)` → 登记进 active 表
 6. 专用线程跑 `agent.chat()`，主循环 to_thread 等待，超 `ACK_THRESHOLD_SECONDS`(10s) 且无思考帧在屏时发「正在处理」
-7. 回合结束 → 发最终回复（流式或分片）+ 排空 pending media；**审批回调**（`approval_request_callback`）从工具线程桥回事件循环弹卡，裸 y/n/a 回复折批复（`bot.py:257-274, 405-434`，见 [[0037_approval-permission-system]]）
+7. 回合结束 → 发最终回复（流式或分片）+ 排空 pending media；**审批回调**（`TurnCallbacks.approval_request`，2026-11-11 起扁平 kwarg 并入 TurnCallbacks）从工具线程桥回事件循环弹卡，裸 y/n/a 回复折批复（`bot.py:257-274, 405-434`，见 [[0037_approval-permission-system]]）
 
 ## Slash 命令路由（gateway/commands.py）
 

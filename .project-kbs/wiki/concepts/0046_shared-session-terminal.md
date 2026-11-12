@@ -29,11 +29,11 @@ agent 终端面板（`TerminalPanel.tsx`，顶栏「agent终端」）是**共享
 
 ## 核心要点
 
-### 1. Ring——所有通道的统一底座（`tools/_ssh_tap.py`）
+### 1. Ring——所有通道的统一底座（`core/services/term_tap.py`，2026-11-11 自 tools/_ssh_tap.py 迁入）
 
 有界字符串环，按**单调递增的字符 offset** 寻址（`base` = 保留区起点流偏移、`w` = 写指针）：append 进 chunk 列表（无整环拷贝），碎片超 4096 chunk 合并，单次 append 超环上限保尾部；`read(start)` 双向 clamp 后返回 `(text, end_offset)`。offset 寻址是断线续传与多 viewer 一致性的根基——viewer 各持 cursor，从环里按 cursor 增量读。
 
-### 2. agent 本地命令通道（`tools/_local_tap.py`，与 _ssh_tap 同构的注册表）
+### 2. agent 本地命令通道（`core/services/local_tap.py`，2026-11-11 迁入，与 _ssh_tap 同构的注册表）
 
 - key 两种：`conv:{session_key}`（`terminal` 工具的一次性命令）与 `proc:{session_key}:{name}`（`process` 工具的常驻进程）。**session_key 是诚实的作用域**——core 不知道工作空间，桌面侧自己按对话打标签。
 - conv 通道的 `active` 计数让同一对话并发回合的输出**交错如共享控制台**且 `running` 真实；proc 通道由进程独占（`attach_proc`/`proc_exit`/`live_proc`）。

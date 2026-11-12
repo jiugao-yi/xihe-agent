@@ -52,7 +52,7 @@ related_insights:
 - **`core/services/`** 特性域（变化原因 = 各特性自身演进）：`external_agent.py`、`store.py`、`agent_defs.py`、`diagnostics.py`。
 - **`core/support/`** 零依赖公共机器（DAG 底，仅标准库）：`approvals.py`、`paths.py`、`interrupt.py`、`redact.py`、`tool_result_storage.py`、`proc_utils.py`、`safe_env.py`。
 - core 根层留**契约**：`config.py`、`session.py`、`registry.py`、`toolsets.py`、`context.py`（组合根）、`logging_config.py`、`version.py`。
-- **对流（tools → core.support）**：`tools/_approvals.py` → `core/support/approvals.py`（去下划线）、`tools/_paths.py` → `core/support/paths.py`、`tools/tool_result_storage.py` → `core/support/`——它们的消费方是 core 引擎 + 三模式，不是 tools 自己，留在 tools 造成 core 反向够进 tools。tools 40 → 35 文件（仅 `_ssh_tap.py` 保留为下划线基础设施）。
+- **对流（tools → core.support）**：`tools/_approvals.py` → `core/support/approvals.py`（去下划线）、`tools/_paths.py` → `core/support/paths.py`、`tools/tool_result_storage.py` → `core/support/`——它们的消费方是 core 引擎 + 三模式，不是 tools 自己，留在 tools 造成 core 反向够进 tools。tools 40 → 35 文件（仅 `_ssh_tap.py` 保留为下划线基础设施；**2026-11-11 加注：二者已迁 `core/services/`（term_tap/local_tap），tools 不再保留任何下划线模块**）。
 
 ## 兼容性策略
 

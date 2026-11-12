@@ -2,6 +2,9 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+## 2026-11-11
+
+- **新增 Change** [[0066_wecom-stream-timeline-redesign]] [[0067_full-project-review-hardening]] [[0068_tool-import-zero-refactor]] + **订正 15 处**（0037 共存语义/cwd 双候选 ×5、0013 base 12→14、0046/0016 tap 路径、0042 下划线模块加注、0011 TurnCallbacks、0038 扁平 kwarg 加注、0009 cron 三机制加注、0023 allowlist 四段、index 0037 行）+ **缺口**：0066 页沉淀企微时间线、0067 沉淀审查加固、0068 沉淀 R3 重构（此前 wiki 零覆盖）。源头 = 全项目 review（6 角角 × 10 轮收敛）38 项修复 + 用户实测企微审批时间线反馈。pytest 652→660 绿 + tsc/build 绿。
 ## 2026-11-02
 
 - **新增 Change** [[0065_desktop-image-lightbox]] — **桌面全屏看图(lightbox)+ mermaid svg 进 img 的 XML 严格解析坑**（用户"图看不清加全屏查看"起,首版 mermaid 部分图黑屏返工定案）。功能:聊天气泡内四类图源(image_render 渲染图/用户附件图/markdown 内嵌图/mermaid)点击开全局 lightbox(zustand lightbox 状态 + App 顶层挂载,z-60 高于 FileOverlay)——滚轮缩放 1–8×(**React onWheel 是 passive,须原生非 passive 监听**才拦得住穿透)、以图心为锚缩放(transform scale 围绕元素中心,offset 无需比例补偿)、放大后拖拽平移(1× 禁拖:拖离中心无处复位)、双击 1×/2.5×、Esc/✕/空白关闭。**核心坑**:mermaid htmlLabels 把标签内 `<br/>` 输出成 HTML void 写法 `<br>`(未自闭合),svg 内联走 HTML 宽松解析没事、进 `<img>` 按 **XML 严格解析** → `mismatched tag` 整图拒载(natural=0x0),故"带 `<br/>` 换行的图全挂、单行图正常";修复=**不碰原始字符串也不打正则**,对气泡里已渲染的 DOM 节点 `XMLSerializer` 重序列化(浏览器结构性保证合法 XML)→ 剥 max-width → 按 viewBox 钉宽高(注意 min-x/min-y 可非零取 3/4 组)。**复现方法存档**:桌面 mermaid UMD dist + Playwright 系统 Chrome 起 file:// 页,naturalWidth 判活 + 截图,免起 Electron。已知残余边界:svg-as-image 不加载外部资源(浏览器安全模型),标签嵌外链图全屏不显示,真需求出路是 iframe。0051 踩坑存档加指针关联。tsc+build 绿,已随 800dc73 提交。

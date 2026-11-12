@@ -23,7 +23,7 @@ sources: []
 
 ## 摘要
 
-调度子系统本体在 **`core/services/scheduler.py`**（循环/存储/锁/执行/投递），`tools/cronjob_tools.py` 只是工具面。daemon 线程每 60s tick，由 `bootstrap_process()` 在**每个模式**启动（gateway / serve / CLI chat 都有，不只 gateway）；跨进程用 `cron/jobs.lock` 文件锁保证同一 agent_home 只有一个进程真正派发 job。每个 job 到点在一个**全新无状态 agent 会话**里执行。在此基线上叠加 **job 多形态 + 显式跨次状态**模型：job 不再只是 prompt，还可以是脚本驱动，从而支持「循环任务的增量推进 + 去重 + 零 token 静默」。
+调度子系统本体在 **`core/services/scheduler.py`**（循环/存储/锁/执行/投递），`tools/cronjob_tools.py` 只是工具面。daemon 线程每 60s tick，由 `bootstrap_process()` 在**每个模式**启动（gateway / serve / CLI chat 都有，不只 gateway）。**2026-11-11 加注三条新机制**：① `scheduler.set_main_loop()`——gateway/serve 捕获事件循环，cron 线程投递跨 loop futures（CLI 无 loop 走 asyncio.run 兜底）；② `set_scheduler_allowed(False)` 哨兵——`xihe cron run` 进程显式退出循环，且 cronjob 工具 check_fn 的自动重启也尊重哨兵（防止垂死进程重发到期 job）；③ `_execute_job` 返回 `(ok, error)`，CLI `cron run` 改**内联执行**并回传 output tail（daemon 线程方案会被进程退出杀死）；跨进程用 `cron/jobs.lock` 文件锁保证同一 agent_home 只有一个进程真正派发 job。每个 job 到点在一个**全新无状态 agent 会话**里执行。在此基线上叠加 **job 多形态 + 显式跨次状态**模型：job 不再只是 prompt，还可以是脚本驱动，从而支持「循环任务的增量推进 + 去重 + 零 token 静默」。
 
 ## 调度基线
 

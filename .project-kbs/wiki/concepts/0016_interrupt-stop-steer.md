@@ -62,7 +62,7 @@ gateway 模式下，agent 一轮可能跑很久（搜索、SSH、子进程）。
 |---|---|---|---|
 | 纯 Python 循环 | `interruptible_iter(iter, every=32)` | 包迭代器，每 N 项查 `is_interrupted()`，中断即停 yield；调用方查标志返回部分结果 | `search_files`（4 处循环）|
 | 子进程 | `register_subprocess(proc)` / `run_interruptible(...)` | Popen 后注册到 per-agent 表，`interrupt()` 时 `proc.kill()` → `wait/communicate` 立即返回 | `terminal`、`execute_code`、`maven`（`subprocess.run`→`run_interruptible`）|
-| shell recv 循环 | 直接轮询 `is_interrupted()` | — | `_ssh_tap.read_until_prompt`（从 ssh_tool 拆出） |
+| shell recv 循环 | 直接轮询 `is_interrupted()` | — | `term_tap.read_until_prompt`（core/services/term_tap.py，2026-11-11 迁入） |
 | 单次阻塞调用（http/browser/mcp/vision）| 无 | 靠各自 timeout；中途打断需 per-library（低 ROI）| — |
 
 `run_interruptible` 是 `subprocess.run` 的直接替代（同签名），自动注册/注销，工具不用传 `parent_agent`（走 contextvar）。`interruptible_iter` 也是 contextvar 自动绑定——新循环工具 `for x in interruptible_iter(...)` 一行接入。
