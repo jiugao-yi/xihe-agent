@@ -52,7 +52,8 @@ def _check_ocr() -> bool:
     """Return True if paddleocr is importable, without importing it.
 
     Never consults ``vision_model`` — the tool stays visible exactly when
-    ``vision_analyze`` is hidden.
+    ``vision_analyze`` is hidden. Backend availability is the OCR side's
+    own knowledge.
     """
     return importlib.util.find_spec("paddleocr") is not None
 

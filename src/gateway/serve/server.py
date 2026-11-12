@@ -122,7 +122,7 @@ async def _kill_local_channels(app):
     """Resident processes (the `process` tool) must not outlive the supervisor
     that owns them — serve dying would otherwise orphan the web backends the
     user believes are managed."""
-    from tools import _local_tap
+    from core.services import local_tap as _local_tap
 
     _local_tap.stop_all()
 
@@ -172,7 +172,41 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     register_channel("desktop", _desktop_channel)
     register_channel("serve", _desktop_channel)
 
+    # Agent-facing send tools: text relays through the same conversation push
+    # (DesktopChannel appends to the session first; the WS broadcast is the
+    # bonus). Media/file sends stay hidden — no attachment push path exists
+    # yet (send_image/send_file gate on supports_media). Without an adapter,
+    # _check_send_message silently drops ALL send tools from every serve
+    # agent while the toolset catalog still advertises them.
+    from tools import send_message_tool
+
+    class _ServeSendAdapter:
+        """gateway adapter.send semantics over the desktop conversation channel."""
+        supports_media = False
+
+        def __init__(self, channel):
+            self._channel = channel
+
+        async def send(self, chat_id, message):
+            ok = await self._channel.send(chat_id, message)
+            if not ok:
+                # DesktopChannel's False = conversation not found / nothing
+                # persisted — raise so the tool surfaces an error instead of
+                # reporting success for a dropped message.
+                raise RuntimeError(f"conversation not found: {chat_id}")
+            return ok
+
+    send_message_tool.set_adapter(_ServeSendAdapter(_desktop_channel))
+
+    async def _capture_send_loop(_app):
+        send_message_tool.set_loop(asyncio.get_running_loop())
+        # Same loop for cron-delivery threads (scheduler._send_to_chat) —
+        # asyncio.run's throwaway loop stalls every adapter send 15s.
+        from core.services import scheduler
+        scheduler.set_main_loop(asyncio.get_running_loop())
+
     aio = web.Application()
+    aio.on_startup.append(_capture_send_loop)
     aio.on_response_prepare.append(_on_response_prepare)
     aio.on_shutdown.append(_kill_local_channels)
     aio.router.add_route("OPTIONS", "/{tail:.*}", _options)

@@ -17,8 +17,9 @@ import threading
 import time
 
 from core.support.proc_utils import kill_tree
-from tools import _local_tap, registry, tool_error, tool_result
-from tools._ssh_tap import strip_ansi
+from core.services import local_tap as _local_tap
+from core.services.term_tap import strip_ansi
+from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
 

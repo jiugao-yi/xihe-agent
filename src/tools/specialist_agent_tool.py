@@ -43,7 +43,7 @@ def _persona_prompt(agent_def) -> str:
 
 def _build_agent_instance(agent_def, parent_agent):
     from core.agent import XiheAgent
-    from tools.delegate_tool import _resolve_workspace_hint
+    from core.support.paths import child_cwd_hint as _resolve_workspace_hint
 
     workspace = _resolve_workspace_hint(parent_agent)
 
@@ -125,7 +125,7 @@ def _dispatch_chat_id(agent_def, parent_agent, continue_session=None) -> str:
 def _make_handler(agent_def):
     def _handler(args: dict, **kw) -> str:
         from core.session import SessionSource
-        from tools.delegate_tool import MAX_DEPTH, _run_single_child
+        from core.services.delegation import MAX_DEPTH, run_single_child as _run_single_child
 
         parent = kw.get("parent_agent")
         if not parent:

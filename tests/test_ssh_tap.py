@@ -1,4 +1,5 @@
-"""L0/L1 for the shared-terminal tap (_ssh_tap) and the ssh_tool rewrite.
+"""L0/L1 for the shared-terminal tap (core.services.term_tap) and the
+ssh_tool rewrite.
 
 L0: ring offsets/trim, incremental UTF-8 decode across chunk splits, prompt
 extraction, fan-out, input attribution. L1: _shell_mode reading from the ring
@@ -12,8 +13,8 @@ import time
 
 import pytest
 
-import tools._ssh_tap as tap_mod
-from tools._ssh_tap import (
+import core.services.term_tap as tap_mod
+from core.services.term_tap import (
     Ring,
     SessionTap,
     last_prompt_line,

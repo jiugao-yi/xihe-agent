@@ -43,6 +43,7 @@ import sys
 import time
 
 from core.config import AGENT_HOME
+from core.support.browser_env import PLAYWRIGHT_OK, find_system_chrome as _find_system_chrome
 from tools import registry, tool_error, tool_result
 from core.support.interrupt import is_interrupted, register_subprocess, unregister_subprocess
 
@@ -66,22 +67,24 @@ _RECORDING_PROFILE_DIR = AGENT_HOME / "browser" / "recording-profile"
 
 
 def _check_web_record() -> bool:
-    try:
-        from tools.browser_tool import _PW_OK
-        return bool(_PW_OK)
-    except Exception:
-        return False
+    # Same gate as the browser_* tools (core.support.browser_env.PLAYWRIGHT_OK):
+    # available iff Playwright is importable. We do NOT additionally probe
+    # `playwright --version` — that extra subprocess check once hid this tool in
+    # the gateway even though browser_* worked, so the agent couldn't record and
+    # fell back to driving the browser itself with browser_*. Keeping parity means
+    # web_record is always visible alongside browser_*. (If codegen itself is
+    # broken at runtime, the handler returns a clear error instead.)
+    return PLAYWRIGHT_OK
 
 
 def _pick_channel() -> str:
     """Choose the codegen --channel matching an installed system browser.
 
-    Reuses browser_tool's detection so we launch the same browser family the
-    agent's browser_* tools would. Returns 'chrome' or 'msedge' (default
-    'chrome' if detection fails — codegen then surfaces a clear error).
+    Reuses the shared browser-env detection so we launch the same browser
+    family the agent's browser_* tools would. Returns 'chrome' or 'msedge'
+    (default 'chrome' if detection fails — codegen then surfaces a clear error).
     """
     try:
-        from tools.browser_tool import _find_system_chrome
         exe = _find_system_chrome()
         if exe and "msedge" in exe.replace("\\", "/").split("/")[-1].lower():
             return "msedge"

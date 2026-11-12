@@ -29,7 +29,7 @@ _STREAM_TICK = 0.05
 async def ssh_live(request):
     """Session list for the terminal panel's tabs (tap registry only —
     never takes ssh_tool._ssh_lock)."""
-    from tools import _ssh_tap
+    from core.services import term_tap as _ssh_tap
 
     return web.json_response({"sessions": await run(_ssh_tap.live_snapshot)})
 
@@ -98,7 +98,7 @@ async def ssh_live_stream(request):
     resume at that offset (client reconnect cursor). Data always carries its
     ending offset, so the client's cursor follows the server's, never the
     other way round."""
-    from tools import _ssh_tap
+    from core.services import term_tap as _ssh_tap
 
     key = request.query.get("key", "").strip()
     if not key:
@@ -156,7 +156,7 @@ async def ssh_live_stream(request):
 async def local_live(request):
     """Channel list for the terminal panel's agent tabs: per-conversation
     `terminal` consoles plus one channel per resident `process` run."""
-    from tools import _local_tap
+    from core.services import local_tap as _local_tap
 
     return web.json_response({"channels": await run(_local_tap.list_channels)})
 
@@ -187,7 +187,7 @@ async def local_live_stream(request):
 
     ``from`` omitted → attach with the last _ATTACH_BACKLOG chars; explicit →
     resume at that offset (clamped to the ring, same as ssh streams)."""
-    from tools import _local_tap
+    from core.services import local_tap as _local_tap
 
     key = request.query.get("key", "").strip()
     if not key:
@@ -224,7 +224,7 @@ async def local_live_stream(request):
 
 async def local_live_stop(request):
     """Kill a channel's live resident process (panel stop button)."""
-    from tools import _local_tap
+    from core.services import local_tap as _local_tap
 
     try:
         body = await request.json()

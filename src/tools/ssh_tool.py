@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Optional
 
 from tools import registry, tool_error, tool_result
-from tools import _ssh_tap
+from core.services import term_tap as _ssh_tap
+from core.services.term_tap import is_session_alive as _is_alive
 
 logger = logging.getLogger(__name__)
 
@@ -155,14 +156,6 @@ def _clean_shell_output(output, command=""):
     return "\n".join(cleaned)
 
 
-def _is_alive(session: SSHSession) -> bool:
-    try:
-        t = session.client.get_transport()
-        return t is not None and t.is_active()
-    except Exception:
-        return False
-
-
 def _cleanup_dead(key: str):
     session = _sessions.pop(key, None)
     _ssh_tap.close_tap(key)    # mark closed first — the pump self-exits, no join here
@@ -225,10 +218,14 @@ def _ssh_connect(args: dict, **kw) -> str:
 
     if not password:
         logger.info("SSH [%s]: no password, asking user via clarify", name)
-        from tools.clarify_tool import _clarify
-        return _clarify(
+        from core.support.interaction import ask_clarify
+        # Forward **kw: ask_clarify reads parent_agent from kwargs to route the
+        # ask through the invoking agent's mid-turn channel — without it the
+        # ask degrades to headless text in every mode.
+        return ask_clarify(
             question=f"请输入 {user}@{host} 的 SSH 密码/Token：",
             reason=f"SSH authentication for {name}@{host}",
+            **kw,
         )
 
     client = paramiko.SSHClient()

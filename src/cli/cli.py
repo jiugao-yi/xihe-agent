@@ -413,7 +413,7 @@ def handle_during_turn(text: str, agent, cmd_ctx: Dict[str, Any]):
             # 批复结果由 approval_result 回调打印（已批准/未批准）
             cprint("[approval] 批复已送达", Ansi.DIM)
             return
-        from tools.clarify_tool import try_resolve_clarify
+        from core.support.interaction import try_resolve_clarify
         if try_resolve_clarify(agent, text):
             cprint("[clarify] 回答已送达", Ansi.DIM)
             return
