@@ -5,7 +5,9 @@ workspace-resolved like write_file's)."""
 
 import importlib.util
 import logging
+import threading
 import time
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -13,6 +15,10 @@ from pathlib import Path
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
+
+# PyMuPDF (fitz) is not documented thread-safe; pdf_to_images is read_only
+# and can therefore be dispatched inside a parallel read group.
+_PDF_RENDER_LOCK = threading.Lock()
 
 _ACTIONS = ("excel_write", "excel_read", "word_write", "word_read")
 
@@ -416,22 +422,28 @@ def _pdf_to_images(args: dict, kw: dict) -> str:
         dpi = 150
 
     from core.config import AGENT_HOME
-    out_dir = Path(AGENT_HOME) / "charts" / f"pdf_{p.stem}_{int(time.time())}"
+    # uuid suffix: two same-stem PDFs in one parallel read group would share
+    # the same per-second directory and stomp each other's page images.
+    out_dir = (Path(AGENT_HOME) / "charts"
+               / f"pdf_{p.stem}_{int(time.time())}_{uuid.uuid4().hex[:6]}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        doc = fitz.open(str(p))
-        total = doc.page_count
-        last = min(last, total)
-        images: list[dict] = []
-        for i in range(first - 1, last):
-            page = doc[i]
-            mat = fitz.Matrix(dpi / 72, dpi / 72)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            out = out_dir / f"page_{i + 1:03d}.png"
-            pix.save(str(out))
-            images.append({"page": i + 1, "path": str(out)})
-        doc.close()
+        # PyMuPDF is not documented thread-safe; the tool is read_only so
+        # parallel read groups can call it concurrently — serialize renders.
+        with _PDF_RENDER_LOCK:
+            doc = fitz.open(str(p))
+            total = doc.page_count
+            last = min(last, total)
+            images: list[dict] = []
+            for i in range(first - 1, last):
+                page = doc[i]
+                mat = fitz.Matrix(dpi / 72, dpi / 72)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                out = out_dir / f"page_{i + 1:03d}.png"
+                pix.save(str(out))
+                images.append({"page": i + 1, "path": str(out)})
+            doc.close()
     except Exception as e:
         return tool_error(f"cannot render pdf '{p}': {e}")
     return tool_result(success=True, action="pdf_to_images", path=str(p),
@@ -563,7 +575,8 @@ registry.register(
     schema=_OFFICE_READ_SCHEMA,
     handler=lambda args, **kw: _office_read(args, **kw),
     check_fn=_check,
-    toolset="office",
+    toolset="base",
+    read_only=True,
 )
 
 _PDF_IMAGES_SCHEMA = {
@@ -597,7 +610,8 @@ registry.register(
     schema=_PDF_IMAGES_SCHEMA,
     handler=lambda args, **kw: _pdf_to_images(args, **kw),
     check_fn=_check,
-    toolset="office",
+    toolset="base",
+    read_only=True,
 )
 
 registry.register(

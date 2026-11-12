@@ -26,7 +26,7 @@ TOOLSETS = {
     "web": {
         "label": "网页与搜索",
         "description": "浏览器自动化全套 + 网页搜索/抓取/截图",
-        "tools": ["web_search", "web_extract", "web_crawl",
+        "tools": ["web_search", "web_extract", "web_crawl", "web_record",
                   "browser_navigate", "browser_snapshot", "browser_click",
                   "browser_type", "browser_scroll", "browser_back",
                   "browser_forward", "browser_reload", "browser_press",

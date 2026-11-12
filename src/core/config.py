@@ -199,7 +199,10 @@ def _parse_config_file(config_path: str) -> dict:
     #    no environment-variable override).
     try:
         import yaml
-        yaml_path = Path(config_path)
+        # expanduser: cmd/PowerShell pass a literal '~/x.yaml' — AGENT_HOME was
+        # resolved from the expanded peek, so a raw path here would silently
+        # load all-defaults (and seed a file named '~' under cwd).
+        yaml_path = Path(config_path).expanduser()
         if yaml_path.exists():
             with open(yaml_path, encoding="utf-8") as f:
                 cfg = yaml.safe_load(f) or {}
@@ -215,7 +218,8 @@ def _parse_config_file(config_path: str) -> dict:
             for section in ("models", "platforms", "session", "auxiliary",
                             "delegation", "external_agents",
                             "approvals", "clarify", "kbs", "specialists", "store",
-                            "memory", "logging"):
+                            "memory", "logging", "web", "browser", "cli",
+                            "redact"):
                 if section in cfg and isinstance(cfg[section], dict):
                     config[section] = cfg[section]
             if "mcp_servers" in cfg and isinstance(cfg["mcp_servers"], dict):
@@ -226,7 +230,8 @@ def _parse_config_file(config_path: str) -> dict:
     for section in ("models", "platforms", "session", "auxiliary",
                     "delegation", "external_agents",
                     "mcp_servers", "approvals", "clarify", "kbs", "specialists", "store",
-                    "memory", "logging"):
+                    "memory", "logging", "web", "browser", "cli",
+                    "redact"):
         config.setdefault(section, {})
     return config
 
@@ -239,7 +244,7 @@ def seed_default_config(config_path: str | None = None) -> bool:
     existing file; returns True only when one was created this call.
     """
     path = Path(config_path or os.environ.get("XIHE_CONFIG_FILE")
-                or AGENT_HOME / "config.yaml")
+                or AGENT_HOME / "config.yaml").expanduser()
     if path.exists():
         return False
     src = _REPO_ROOT / "config.example.yaml"
