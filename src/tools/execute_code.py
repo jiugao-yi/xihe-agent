@@ -8,9 +8,12 @@ Architecture:
   5. Only the script's stdout is returned to the LLM
 
 Security:
-  - Subprocess isolation (separate process, not in-process exec)
-  - Restricted builtins whitelist (no exec/eval/open/compile/__import__)
-  - No os/sys/pathlib in sandbox header imports
+  - Subprocess isolation (separate process, not in-process exec) — this is
+    the actual boundary; the builtin whitelist below is a convenience guard,
+    not a sandbox (a real subprocess can walk attributes back to builtins)
+  - Restricted builtins whitelist (no exec/eval/open/compile/__import__/os)
+  - No os/sys/pathlib/glob in sandbox header imports; file work goes through
+    the agent_tools RPC so approvals + workspace paths apply
   - Environment variable filtering (blocks API keys, tokens, secrets)
   - Tool call allow-list and rate limit
 """
@@ -77,12 +80,12 @@ import fractions
 import statistics
 import hashlib
 import base64
-import os
-import glob
-import pathlib
+import csv
 
-# Restricted builtins — block exec/eval/compile for code injection safety.
-# os/pathlib/glob are allowed for file system reads; use agent_tools for writes.
+# Restricted builtins — no exec/eval/compile/__import__/open/os. A convenience
+# guard only (a real subprocess can recover builtins via attribute walks); the
+# security boundary is process isolation + filtered env + workspace-scoped
+# agent_tools RPC.
 _SAFE_BUILTINS = {
     k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
     for k in (
@@ -93,7 +96,6 @@ _SAFE_BUILTINS = {
         'oct', 'ord', 'pow', 'print', 'range', 'repr', 'reversed', 'round',
         'set', 'slice', 'sorted', 'str', 'sum', 'tuple', 'zip',
         'True', 'False', 'None',
-        'open',
         'Exception', 'ValueError', 'TypeError', 'KeyError', 'IndexError',
         'RuntimeError', 'AttributeError', 'StopIteration',
         'NotImplementedError', 'ZeroDivisionError', 'OverflowError',
@@ -148,7 +150,7 @@ _TOOL_STUBS = {
     "directory_tree": (
         "directory_tree",
         'path: str, max_depth: int = 3, max_items: int = 300',
-        '"""Show directory structure as a tree. Use this instead of os.walk or glob."""',
+        '"""Show directory structure as a tree (the sandbox has no os/glob)."""',
         '{"path": path, "max_depth": max_depth, "max_items": max_items}',
     ),
 }
@@ -234,6 +236,7 @@ def _rpc_server_loop(
     max_tool_calls: int,
     allowed_tools: frozenset,
     stop_event: threading.Event,
+    dispatch_kw: dict,
 ):
     """Accept tool-call requests from the sandbox and dispatch them."""
     server_sock.settimeout(2)
@@ -286,7 +289,12 @@ def _rpc_server_loop(
                         continue
 
                     try:
-                        result = registry.dispatch(tool_name, json.dumps(tool_args))
+                        # Forward the invoking agent (as a deny-ask stub, see
+                        # _execute_code) so dispatch-side approval rules and
+                        # workspace path rewriting apply to sandbox-issued
+                        # calls too; empty dispatch_kw (cron/tests) stays
+                        # gate-free by design.
+                        result = registry.dispatch(tool_name, json.dumps(tool_args), **dispatch_kw)
                     except Exception as exc:
                         logger.error("Tool call failed in sandbox: %s", exc, exc_info=True)
                         result = tool_error(str(exc))
@@ -382,6 +390,36 @@ def _execute_code(args: dict, **kw) -> str:
     sandbox_tools = frozenset(SANDBOX_ALLOWED_TOOLS & enabled_tools) if enabled_tools else SANDBOX_ALLOWED_TOOLS
     max_tool_calls = int(args.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS))
 
+    parent = kw.get("parent_agent")
+    if parent is not None:
+        # Sandbox file calls DO hit the approval gate, but via a stub that
+        # answers every interactive ask deterministically-deny: a card can't
+        # outwait the script's budget, and a parked ask would hog the
+        # conversation's single mid-turn slot after the sandbox dies. Deny
+        # rules still enforce (parent's config), path rewriting stays
+        # workspace-scoped, and the message points the model at the main
+        # write_file/patch surface (diff card + real approval).
+        from types import SimpleNamespace
+
+        def _deny_ask(*_a, **_k):
+            return (False,
+                    "沙箱内不弹审批卡：请结束脚本后在主会话直接调用 "
+                    "write_file/patch（可展示 diff、走正常审批）",
+                    False)
+
+        dispatch_kw = {
+            "parent_agent": SimpleNamespace(
+                cwd=getattr(parent, "cwd", None),
+                config=getattr(parent, "config", None),
+                aux=getattr(parent, "aux", None),
+                _approval_shared=getattr(parent, "_approval_shared", None) or {},
+                request_approval=_deny_ask,
+            ),
+            "context": kw.get("context"),
+        }
+    else:
+        dispatch_kw = {}  # cron/tests — gate-free by design
+
     tmpdir = tempfile.mkdtemp(prefix="xihe_agent_sandbox_")
     rpc_port = _find_free_port()
 
@@ -408,7 +446,7 @@ def _execute_code(args: dict, **kw) -> str:
 
         rpc_thread = threading.Thread(
             target=_rpc_server_loop,
-            args=(server_sock, tool_call_counter, max_tool_calls, sandbox_tools, stop_event),
+            args=(server_sock, tool_call_counter, max_tool_calls, sandbox_tools, stop_event, dispatch_kw),
             daemon=True,
         )
         rpc_thread.start()
@@ -556,10 +594,11 @@ def _build_description(sandbox_tools: frozenset = None) -> str:
         "Use when you need 3+ tool calls with processing logic between them, "
         "need to filter/reduce large tool outputs, need conditional branching, "
         "or need to loop (fetch N pages, process N files, retry on failure).\n\n"
-        "Available Python stdlib: os, pathlib, glob, json, re, math, datetime, "
-        "collections, itertools, functools, random, statistics, hashlib, base64, "
-        "csv, decimal, fractions, string, typing.\n"
-        "Blocked: subprocess, sys, exec, eval, compile, __import__.\n\n"
+        "Available Python stdlib: json, re, math, datetime, collections, "
+        "itertools, functools, random, statistics, hashlib, base64, csv, "
+        "decimal, fractions, string, typing.\n"
+        "No direct file/system access (no os/pathlib/glob/open) — all file "
+        "work goes through agent_tools so approvals and workspace paths apply.\n\n"
         f"Agent tools via `from agent_tools import {import_str}`:\n\n"
         f"{tool_lines}\n\n"
         "Also available in agent_tools (no import needed):\n"

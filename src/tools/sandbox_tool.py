@@ -8,6 +8,7 @@ import math
 import sys
 import threading
 import time
+import types
 import warnings
 
 from tools import registry, tool_error
@@ -32,6 +33,33 @@ _EXTRA_BUILTINS = {"sum": sum, "enumerate": enumerate, "reversed": reversed,
 _PREIMPORTED = {"math": math, "datetime": datetime, "base64": base64,
                 "hashlib": hashlib, "json": json}
 
+# Leaf value types a snippet may reach through a pre-imported module.
+_SAFE_ATTR_TYPES = (
+    types.FunctionType, types.BuiltinFunctionType, types.MethodType,
+    int, float, str, bool, bytes, complex, tuple, frozenset, type(None),
+    type,  # classes (datetime.datetime, json.JSONEncoder) — their underscore
+           # attributes are blocked by safer_getattr
+)
+
+
+class _SafeModule:
+    """Facade over a pre-imported module.
+
+    safer_getattr blocks underscore names, but plain module attributes chain
+    between modules — json.encoder.re.enum.sys reaches the real os — so
+    expose only leaf values and refuse anything a chain could walk through.
+    """
+    __slots__ = ("_module",)
+
+    def __init__(self, module):
+        object.__setattr__(self, "_module", module)
+
+    def __getattr__(self, name):
+        attr = getattr(object.__getattribute__(self, "_module"), name)
+        if isinstance(attr, types.ModuleType) or not isinstance(attr, _SAFE_ATTR_TYPES):
+            raise AttributeError(f"sandbox module has no attribute {name!r}")
+        return attr
+
 
 class SandboxAbort(BaseException):
     # BaseException on purpose: a sandboxed ``except Exception`` must not be
@@ -48,7 +76,7 @@ def _make_globals() -> dict:
         "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
         "_write_": full_write_guard,
         "_print_": PrintCollector,
-        **_PREIMPORTED,
+        **{name: _SafeModule(mod) for name, mod in _PREIMPORTED.items()},
     }
 
 

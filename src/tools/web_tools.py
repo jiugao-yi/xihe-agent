@@ -196,7 +196,9 @@ def _serpapi_search(query: str, api_key: str, max_results: int) -> str:
             })
         return tool_result(results=results)
     except Exception as e:
-        return tool_error(f"SerpAPI search failed: {e}")
+        # raise_for_status's message embeds the full request URL — the api_key
+        # rides in it and would land in session history / logs / trace.
+        return tool_error(f"SerpAPI search failed: {_strip_secrets_from_url(str(e))}")
 
 
 def _bing_search(query: str, api_key: str, max_results: int) -> str:
@@ -292,6 +294,11 @@ def _extract_single_url(url: str, firecrawl_key: str | None = None) -> dict:
         resp = httpx.get(url, timeout=15, follow_redirects=True,
                          headers={"User-Agent": "Mozilla/5.0 (compatible; XiheAgent/1.0)"})
         resp.raise_for_status()
+        # Redirect re-check: the pre-fetch guard saw the original URL; a 30x
+        # into a cloud metadata endpoint must not slip through.
+        from core.support.url_guard import is_blocked_url
+        if is_blocked_url(str(resp.url)):
+            return {"url": url, "content": "", "error": "Blocked: redirected to a cloud metadata endpoint"}
         content_type = resp.headers.get("content-type", "")
 
         if "application/json" in content_type:

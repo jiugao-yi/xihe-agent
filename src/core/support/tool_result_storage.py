@@ -15,6 +15,7 @@ Three-layer defense (adapted from Hermes):
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -81,9 +82,15 @@ def _generate_preview(content: str, max_chars: int = DEFAULT_PREVIEW_SIZE) -> tu
 def _write_to_file(content: str, tool_use_id: str) -> Optional[str]:
     """Write content to a temp file. Returns file path on success, None on failure."""
     try:
+        from core.support.redact import redact_sensitive_text
         storage_dir = _ensure_storage_dir()
-        file_path = storage_dir / f"{tool_use_id}.txt"
-        file_path.write_text(content, encoding="utf-8")
+        # tool_use_id comes from model-controlled tool-call JSON — a raw join
+        # with separators/.. would write outside the store.
+        stem = re.sub(r"[^A-Za-z0-9._-]", "_", tool_use_id)[:120] or "result"
+        file_path = storage_dir / f"{stem}.txt"
+        # Spilled files outlive the turn in a shared temp dir — apply the same
+        # secret redaction the in-context preview gets.
+        file_path.write_text(redact_sensitive_text(content), encoding="utf-8")
         return str(file_path)
     except Exception as e:
         logger.warning("Failed to persist tool result %s: %s", tool_use_id, e)

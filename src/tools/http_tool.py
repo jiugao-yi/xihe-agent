@@ -14,9 +14,9 @@ internal services)."""
 
 import json as _json
 import logging
-import re
 import time
 
+from core.support.url_guard import is_blocked_url as _is_blocked_url
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
@@ -31,22 +31,9 @@ _DEFAULT_TIMEOUT = 30.0
 _MAX_BODY = 30000          # chars of body_text returned (head+tail truncation)
 _MAX_HEADERS = 50
 
-# Only block cloud metadata endpoints (the genuinely dangerous SSRF target).
-# Internal/private IPs are intentionally allowed — this agent calls internal APIs.
-_METADATA_HOSTS = (
-    "169.254.169.254", "metadata.google.internal",
-    "169.254.170.2", "169.254.170.3",            # ECS task metadata
-    "::ffff:169.254.169.254",                    # IPv4-mapped IPv6 bypass
-)
-_METADATA_HOST_RE = re.compile(r"(169\.254\.169\.254|metadata\.google\.internal)", re.I)
-
 
 def _check_http() -> bool:
     return _HTTPX_OK
-
-
-def _is_metadata(url: str) -> bool:
-    return bool(_METADATA_HOST_RE.search(url)) or any(h in url for h in _METADATA_HOSTS)
 
 
 def _truncate(text: str, limit: int = _MAX_BODY) -> str:
@@ -82,7 +69,7 @@ def _http(args: dict, **kw) -> str:
         return tool_error("url is required")
     if not url.lower().startswith(("http://", "https://")):
         return tool_error(f"url must start with http:// or https:// (got: {url})")
-    if _is_metadata(url):
+    if _is_blocked_url(url):
         return tool_error(
             "BLOCKED: cloud metadata endpoint (SSRF guard). "
             "Fetching instance metadata is not allowed."
@@ -126,6 +113,13 @@ def _http(args: dict, **kw) -> str:
         return tool_error(f"{method} {url} failed: {e}")
 
     elapsed_ms = int((time.monotonic() - start) * 1000)
+
+    # Redirect re-check: the pre-request guard saw the ORIGINAL url; a 30x to
+    # the metadata endpoint must not slip through follow_redirects.
+    if follow_redirects and _is_blocked_url(str(resp.url)):
+        return tool_error(
+            "BLOCKED: request redirected to a cloud metadata endpoint (SSRF guard)."
+        )
 
     try:
         body_text = resp.content.decode("utf-8", errors="replace")
