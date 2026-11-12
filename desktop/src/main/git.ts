@@ -145,10 +145,13 @@ export async function gitLsFiles(workdir: string): Promise<GitLsFiles> {
   try {
     const res = await execFileAsync(
       'git',
-      ['-C', workdir, '--no-optional-locks', 'ls-files'],
+      // -z: raw paths, no core.quotepath C-quoting — without it every CJK
+      // filename comes back as a literal "\346\226\207..." string the mention
+      // index can never open (gitStatus in this file does the same).
+      ['-C', workdir, '--no-optional-locks', 'ls-files', '-z'],
       { windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }
     )
-    const files = res.stdout.split('\n').filter(Boolean).slice(0, MAX_ENTRIES)
+    const files = res.stdout.split('\0').filter(Boolean).slice(0, MAX_ENTRIES)
     return { ok: true, files }
   } catch (err) {
     const e = err as { code?: unknown; stderr?: string }

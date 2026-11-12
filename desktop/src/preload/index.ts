@@ -24,6 +24,7 @@ const desktop = {
   movePath: (src: string, targetDir: string) => ipcRenderer.invoke('fs:move', src, targetDir),
   clipReadFiles: (): Promise<string[]> => ipcRenderer.invoke('clip:readFiles'),
   clipWriteFiles: (paths: string[]) => ipcRenderer.invoke('clip:writeFiles', paths),
+  clipReadText: (): Promise<string> => ipcRenderer.invoke('clip:readText'),
   workspaceLoad: () => ipcRenderer.invoke('workspace:load'),
   workspaceSave: (data: unknown) => ipcRenderer.invoke('workspace:save', data),
   // xihe config — main line-patches ~/.xihe-agent/config.yaml (single source).

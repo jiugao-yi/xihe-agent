@@ -9,7 +9,7 @@ import json
 import threading
 
 import tools.process_tool as pt
-from tools import _local_tap
+from core.services import local_tap as _local_tap
 
 
 class _FakeProc:

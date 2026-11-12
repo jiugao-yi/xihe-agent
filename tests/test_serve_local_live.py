@@ -10,7 +10,7 @@ import asyncio
 import json
 
 from gateway.serve import terminal as sr
-from tools import _local_tap
+from core.services import local_tap as _local_tap
 
 
 async def _recv_json(ws, timeout=3.0):

@@ -11,7 +11,7 @@ import json
 import pytest
 
 from gateway.serve import terminal as sr
-from tools import _ssh_tap as tap_mod
+from core.services import term_tap as tap_mod
 
 
 class FakeRequest:

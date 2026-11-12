@@ -1058,7 +1058,10 @@ export interface ServeStream {
     plan?: boolean,
     regenerate?: boolean,
     attachments?: { path: string; name: string; size?: number; desc?: string }[]
-  ) => void
+  ) => boolean
+  /** True while the underlying socket is OPEN — guards that must not treat a
+   *  stale replaced stream as live (orphaned pending-bubble checks). */
+  isOpen: () => boolean
   /** Re-attach this (new) socket to a conv whose turn is still running
    *  server-side after a reconnect — its deltas/complete resume flowing here.
    *  serve acks with an `attached` event carrying `running`; false means no
@@ -1099,14 +1102,16 @@ export function connectStream(
       onStatus(true)
       resolve({
         sendTurn: (convId, text, cwd, plan, regenerate, attachments) => {
-          if (ws.readyState !== WebSocket.OPEN) return
+          if (ws.readyState !== WebSocket.OPEN) return false
           const frame: Record<string, unknown> = { type: 'send', conv_id: convId, text }
           if (cwd) frame.cwd = cwd
           if (plan) frame.plan = true
           if (regenerate) frame.regenerate = true
           if (attachments?.length) frame.attachments = attachments
           ws.send(JSON.stringify(frame))
+          return true
         },
+        isOpen: () => ws.readyState === WebSocket.OPEN,
         interrupt: (convId) => {
           if (ws.readyState === WebSocket.OPEN)
             ws.send(JSON.stringify({ type: 'interrupt', conv_id: convId }))

@@ -707,6 +707,17 @@ function registerIpc(): void {
       return false
     }
   })
+  // Terminal paste. Read goes through main: it doesn't depend on the
+  // renderer's clipboard permission/activation semantics, and it keeps the
+  // text-clipboard surface beside clip:readFiles/clip:writeFiles.
+  ipcMain.handle('clip:readText', async (): Promise<string> => {
+    try {
+      return await clipboard.readText()
+    } catch (err) {
+      console.warn('[clipboard] readText failed:', err)
+      return ''
+    }
+  })
 
   // Rename: change *path*'s name to *newName* (same directory).
   ipcMain.handle('fs:rename', async (_e, path: unknown, newName: unknown) => {

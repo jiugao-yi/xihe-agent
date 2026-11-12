@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { RefreshCw, Square } from 'lucide-react'
 import {
@@ -15,6 +14,7 @@ import {
   type SshStream,
 } from '../lib/serveClient'
 import { useStore } from '../appStore'
+import { createTermView } from '../lib/termView'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
 
@@ -205,24 +205,10 @@ export function TerminalPanel({ className }: { className?: string }) {
     setDeadReason(null)
     deadRef.current = null
     setStreamOk(false)
-    const term = new Terminal({
-      cols: 100,
-      rows: 30,
-      fontFamily: 'Consolas, "Courier New", monospace',
-      fontSize: 12,
-      cursorBlink: true,
-      scrollback: 5000,
-      theme: {
-        background: '#0a0a0a',
-        foreground: '#d4d4d4',
-        cursor: '#d4d4d4',
-        selectionBackground: '#64748b',
-      },
-    })
+    // Interactive ssh tabs take paste; agent conv/proc channels are read-only
+    // viewers (no onData transport) — copy only.
+    const { term, fit, disposeClipboard } = createTermView(host, !isLocalKey(selected))
     termRef.current = term
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(host)
 
     // Fit the terminal to the panel and push the size to the pty — the pty
     // follows the VIEWER (resize_pty on the server), so wrapping is computed
@@ -408,6 +394,9 @@ export function TerminalPanel({ className }: { className?: string }) {
         if (closed) return
         const s = streamRef.current
         if (s && 'send' in s) s.send(d)
+        // Connect window: the chunk has nowhere to go — say so instead of
+        // silently eating a pasted/typed command.
+        else term.write('\r\n\x1b[90m[输入未送达：连接尚未建立]\x1b[0m\r\n')
       })
     }
 
@@ -415,6 +404,7 @@ export function TerminalPanel({ className }: { className?: string }) {
       alive = false
       if (retry) clearTimeout(retry)
       if (fitTimer) clearTimeout(fitTimer)
+      disposeClipboard()
       dataSub?.dispose()
       ro.disconnect()
       streamRef.current?.close()

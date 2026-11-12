@@ -8,7 +8,7 @@ import io
 import json
 
 import tools.terminal as term
-from tools import _local_tap
+from core.services import local_tap as _local_tap
 
 
 class _FakeProc:

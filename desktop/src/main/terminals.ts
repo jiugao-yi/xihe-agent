@@ -30,10 +30,12 @@ let nextId = 1
 
 function preferredShell(): { file: string; args: string[] } {
   // PowerShell first (PSReadLine gives ↑ history / better editing); cmd is the
-  // always-present fallback.
+  // always-present fallback. Process-level RemoteSigned so npm's .ps1 shims
+  // (claude, tsc, …) run despite the Windows-default Restricted policy;
+  // ignored on GPO-locked machines.
   const p = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
   return existsSync(p)
-    ? { file: p, args: ['-NoLogo'] }
+    ? { file: p, args: ['-NoLogo', '-ExecutionPolicy', 'RemoteSigned'] }
     : { file: 'cmd.exe', args: [] }
 }
 

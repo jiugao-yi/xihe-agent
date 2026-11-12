@@ -277,10 +277,27 @@ export class ServeSupervisor {
     // so the exit handler can distinguish "xihe 未安装" (terminal, no retry)
     // from a crash worth backing off on.
     let binMissing = false
+    // cmd.exe writes the localized "not recognized" message in the OEM
+    // codepage (GBK on zh-CN Windows), not UTF-8 — decode both, match either.
+    const gbkDecoder = new TextDecoder('gbk')
     child.stderr?.on('data', (d: Buffer | string) => {
-      const s = typeof d === 'string' ? d : d.toString('utf8')
-      if (s.includes('不是内部或外部命令') || s.includes('is not recognized')) {
+      if (typeof d === 'string') {
+        if (d.includes('不是内部或外部命令') || d.includes('is not recognized')) {
+          binMissing = true
+        }
+        return
+      }
+      const u8 = d.toString('utf8')
+      if (u8.includes('不是内部或外部命令') || u8.includes('is not recognized')) {
         binMissing = true
+        return
+      }
+      try {
+        if (gbkDecoder.decode(d).includes('不是内部或外部命令')) {
+          binMissing = true
+        }
+      } catch {
+        /* no gbk in ICU — utf8 path already covers English locales */
       }
     })
 
@@ -343,13 +360,22 @@ export class ServeSupervisor {
   }
 
   private scheduleReadiness(): void {
+    // Central single-timer-slot guard: a reschedule AFTER an await must not
+    // clobber a restart timer the exit handler armed when child went null.
+    if (this.owned && !this.child) return
     this.setTimer(() => void this.readinessTick(), READINESS_INTERVAL_MS)
   }
 
   private async readinessTick(): Promise<void> {
     if (this.stopped) return
+    // child===null on an owned serve → the exit handler armed a restart; any
+    // rescheduling here would clobber that single-timer-slot restart.
+    if (this.owned && !this.child) return
     const h = await this.probe(READINESS_FETCH_MS)
     if (this.stopped) return
+    // Post-await re-check: a probe in flight when the child died must not
+    // emit 'running' or reset the restart-failure breaker for a dead process.
+    if (this.owned && !this.child) return
     if (h) {
       this.backoffIdx = 0
       this.livenessFailures = 0
@@ -372,20 +398,30 @@ export class ServeSupervisor {
       this.emit('errored', {
         message: `xihe启动超时（${READINESS_TIMEOUT_MS / 1000}s 内未就绪）`,
       })
-      this.scheduleLiveness()
+      // child===null → the exit handler owns the lifecycle and armed a restart;
+      // rescheduling liveness would clobber that timer (single timer slot).
+      if (this.child) this.scheduleLiveness()
       return
     }
     this.scheduleReadiness()
   }
 
   private scheduleLiveness(): void {
+    // Same central guard as scheduleReadiness (single timer slot).
+    if (this.owned && !this.child) return
     this.setTimer(() => void this.livenessTick(), LIVENESS_INTERVAL_MS)
   }
 
   private async livenessTick(): Promise<void> {
     if (this.stopped) return
+    // Same single-timer-slot rule as readinessTick: while child===null the
+    // exit handler owns the lifecycle and its restart timer must survive.
+    if (this.owned && !this.child) return
     const h = await this.probe(LIVENESS_FETCH_MS)
     if (this.stopped) return
+    // Post-await re-check (probe raced the exit handler): without it a stale
+    // OK resets the restart-failure breaker and the circuit never opens.
+    if (this.owned && !this.child) return
     if (h) {
       this.backoffIdx = 0
       this.restartFailures = 0
@@ -409,7 +445,10 @@ export class ServeSupervisor {
           version: null,
         })
       }
-      this.scheduleLiveness()
+      // child===null → the exit handler armed a restart; rescheduling
+      // liveness here would clobber that pending restart timer (single
+      // timer slot) and the supervisor would probe a dead port forever.
+      if (this.child) this.scheduleLiveness()
     } else {
       // Adopted external serve dropped — don't spawn over the dev's port; just
       // re-probe slowly until it comes back.

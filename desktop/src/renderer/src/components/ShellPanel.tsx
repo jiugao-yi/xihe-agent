@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { Plus, X } from 'lucide-react'
 import { desktop, type TermEvent } from '../lib/desktop'
+import { createTermView } from '../lib/termView'
 import { useStore } from '../appStore'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
@@ -120,24 +120,8 @@ export function ShellPanel({ className }: { className?: string }) {
 
     let alive = true
 
-    const term = new Terminal({
-      cols: 100,
-      rows: 30,
-      fontFamily: 'Consolas, "Courier New", monospace',
-      fontSize: 12,
-      cursorBlink: true,
-      scrollback: 5000,
-      theme: {
-        background: '#0a0a0a',
-        foreground: '#d4d4d4',
-        cursor: '#d4d4d4',
-        selectionBackground: '#64748b',
-      },
-    })
+    const { term, fit, disposeClipboard } = createTermView(host, true)
     termRef.current = term
-    const fit = new FitAddon()
-    term.loadAddon(fit)
-    term.open(host)
 
     const applyFit = (): void => {
       try {
@@ -176,6 +160,7 @@ export function ShellPanel({ className }: { className?: string }) {
     return () => {
       alive = false
       if (fitTimer) clearTimeout(fitTimer)
+      disposeClipboard()
       dataSub.dispose()
       ro.disconnect()
       term.dispose()

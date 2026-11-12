@@ -92,6 +92,7 @@ xihe chat -q "summarize ."   # one-shot smoke test, non-interactive
 
 - Python ≥ 3.10
 - An OpenAI-compatible chat-completions endpoint (model name, `base_url`, `api_key`)
+- Required with the gateway: `lark-oapi` (Feishu adapter; `xihe gateway --platform feishu` hard-fails without it)
 - Optional, per feature: Playwright (browser tools), pyautogui + pywinauto (desktop control, Windows/macOS), PaddleOCR/PaddlePaddle (offline `image_ocr`), search API keys (`web_search`)
 
 ## Configuration
@@ -101,7 +102,7 @@ xihe chat -q "summarize ."   # one-shot smoke test, non-interactive
 | Key | Meaning |
 | --- | --- |
 | `model` / `base_url` / `api_key` | Main agent connection (OpenAI-compatible) |
-| `toolsets` / `skills` | Main agent roster: `[]` = no tools, `["*"]` = unrestricted, names = whitelist |
+| `toolsets` / `skills` | Main agent roster: `[]` = read-only base floor, `["*"]` = unrestricted, names = whitelist |
 | `models` | Model catalog: register `context_length` per model (beats the built-in table); the `/model` list = this section ∪ endpoint discovery |
 | `vision_model` | Multimodal model for `vision_analyze` (main model may be text-only) |
 | `max_iterations` / `compression_threshold` | Agent-loop budget and context-compression trigger |
@@ -194,7 +195,7 @@ Every tool self-registers at import time; `src/core/toolsets.py` groups them:
 
 | Toolset | Contents |
 | --- | --- |
-| `base` *(auto-included)* | `read_file`, `search_files`, `directory_tree`, `skills_list`, `skill_view`, memory reads, `kbs_search`, `todo`, `model_info`, `run_sandbox_code` (RestrictedPython) |
+| `base` *(auto-included)* | `read_file`, `search_files`, `directory_tree`, `skills_list`, `skill_view`, memory reads, `kbs_search`/`kbs_status`, `todo`, `model_info`, `office_read`, `pdf_to_images`, `run_sandbox_code` (RestrictedPython), `clarify` |
 | `web` | `web_search` / `web_extract` / `web_crawl` + the full `browser_*` automation suite (navigate, click, type, tabs, frames, cookies, screenshots, login-state save/load, action recording) |
 | `files` | `write_file`, `patch` |
 | `terminal` | `terminal`, `process` |
@@ -213,7 +214,7 @@ Every tool self-registers at import time; `src/core/toolsets.py` groups them:
 | `meta` | `request_tools` (ask for `web`/`media`/`scheduler` at runtime) |
 | `mcp` / `mcp-<server>` | all / one MCP server's tools |
 
-An agent's surface = **base ∪ roster − blocked**: every non-empty roster auto-includes the read-only `base` floor (file reads, skill index, memory reads, an in-process compute sandbox); write and heavy capabilities are granted per roster; recursion/user-face tools are stripped from all subagents. `check_fn` acts as an availability gate: browser tools vanish entirely when Playwright isn't importable; search tools vanish without an API key.
+An agent's surface = **base ∪ roster − blocked**: every roster — including `[]` — auto-includes the read-only `base` floor (file reads, skill index, memory reads, an in-process compute sandbox); write and heavy capabilities are granted per roster; recursion/user-face tools are stripped from all subagents. `check_fn` acts as an availability gate: browser tools vanish entirely when Playwright isn't importable; search tools vanish without an API key.
 
 ## Dangerous-operation approvals
 
@@ -306,7 +307,7 @@ The three run modes share one orchestration layer: each entrypoint parses its ow
 **Gotchas:**
 
 - Gateway and serve are long-running — restart to pick up code changes.
-- `enabled_toolsets=[]` means "no tools"; `None` means "everything". Don't collapse them with a truthiness check.
+- `enabled_toolsets=[]` means "read-only base floor"; `None` means "everything". Don't collapse them with a truthiness check.
 - Browser tools vanish entirely if Playwright isn't importable (`check_fn` gate).
 - Keep `requirements.txt` and `pyproject.toml` dependency lists consistent.
 

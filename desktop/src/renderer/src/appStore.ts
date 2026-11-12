@@ -939,6 +939,19 @@ export const useStore = create<DesktopState>()((set, get) => {
     const convId = get().activeConvId
     if (!convId || convId in get().sessions) return
     const mapped = await fetchHistory(convId)
+    // Post-await guard (same as refetchConv): a send that started mid-fetch
+    // appended optimistic bubbles — the stale snapshot must not wipe them;
+    // nor may a fetch for a conversation the user already left land. The
+    // defer only applies while a turn can still be LIVE (connected + open
+    // stream): a bubble orphaned by a dead socket must not block history
+    // loading forever.
+    if (convId !== get().activeConvId) return
+    const hasPending = (get().sessions[convId] ?? [])
+      .some((m) => m.role === 'assistant' && m.pending)
+    // `stream` is only ever replaced, never nulled — truthiness is vacuous.
+    // isOpen() is the real liveness: a bubble orphaned by a dead socket must
+    // not block history loading forever.
+    if (hasPending && get().serveConnected && stream?.isOpen()) return
     set((s) => ({ sessions: { ...s.sessions, [convId]: mapped } }))
   }
 
@@ -1144,15 +1157,20 @@ export const useStore = create<DesktopState>()((set, get) => {
         const workdir = wsId
           ? get().workspaces.find((w) => w.id === wsId)?.workdir
           : undefined
-        stream.sendTurn(convId, text, workdir, plan || undefined, regenerate || undefined, attachments?.length ? attachments : undefined)
-        // First send creates the session server-side → mark synced so a later
-        // delete knows to delete it there (not just locally).
-        set((s) => ({
-          conversations: s.conversations.map((c) =>
-            c.id === convId ? { ...c, synced: true } : c
-          ),
-        }))
-        return
+        const sent = stream.sendTurn(convId, text, workdir, plan || undefined, regenerate || undefined, attachments?.length ? attachments : undefined)
+        if (sent) {
+          // First send creates the session server-side → mark synced so a later
+          // delete knows to delete it there (not just locally).
+          set((s) => ({
+            conversations: s.conversations.map((c) =>
+              c.id === convId ? { ...c, synced: true } : c
+            ),
+          }))
+          return
+        }
+        // sendTurn refused (stale closed socket — `stream` is only ever
+        // replaced, never nulled, so it stays truthy) → fall through to the
+        // error branch instead of spinning forever.
       }
       // Not connected to serve — no mock fallback. Mark the pending bubble as
       // an error so the user sees the message didn't go through.

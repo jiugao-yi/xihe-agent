@@ -187,6 +187,8 @@ export interface DesktopAPI {
   /** Write file paths to the system clipboard (CF_HDROP) so Explorer and other
    *  apps can paste them. */
   clipWriteFiles: (paths: string[]) => Promise<boolean>
+  /** Plain-text read of the system clipboard — terminal paste. */
+  clipReadText: () => Promise<string>
   /** Load the workspace store file (empty on missing/corrupt). */
   workspaceLoad: () => Promise<WorkspaceStore>
   /** Persist the workspace store (atomic write). */
