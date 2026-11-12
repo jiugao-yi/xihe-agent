@@ -56,16 +56,24 @@ _EMPTY_RESPONSE_WARNING = (
 )
 
 
+# Tools that block on the process-wide mid-turn slot (clarify / approval
+# asks) — excluded from parallel read coalescing, which would race for
+# MidturnHub's single pending slot and answer the loser with 'busy'.
+_BLOCKING_SLOT_TOOLS = frozenset({"clarify"})
+
+
 def _strip_budget_warnings(messages: list[dict]) -> None:
     """Remove stale budget warnings from tool results in history.
 
     Budget warnings are turn-scoped signals. If left in replayed history,
     models interpret them as still-active instructions and avoid making
-    tool calls in ALL subsequent turns.
+    tool calls in ALL subsequent turns. Handles both the current top-level
+    ephemeral key and the legacy JSON-embedded form already in old DB rows.
     """
     for msg in messages:
         if msg.get("role") != "tool":
             continue
+        msg.pop("_budget_warning", None)
         content = msg.get("content", "")
         try:
             parsed = json.loads(content)
@@ -222,6 +230,16 @@ class XiheAgent:
                 aux=self.aux,
                 db=self.db,
             )
+        # Per-model compressors: a session-scoped model override (smaller
+        # context) must compress against ITS context length — the global
+        # compressor's threshold would let the turn sail past the override's
+        # limit until the provider rejects every request.
+        self._session_compressors: dict[str, ContextCompressor] = {
+            self.model: self.compressor}
+        # Consecutive no-op compress attempts: after two, stop re-attempting
+        # (and re-notifying) for the rest of the turn — a summary-only middle
+        # never gains foldable material from tool-row growth.
+        self._compress_noop_count = 0
 
     def _build_system_prompt(self, platform: str = "",
                              session_key: str | None = None) -> str:
@@ -350,6 +368,7 @@ class XiheAgent:
                 aux=self.aux,
                 db=self.db,
             )
+            self._session_compressors = {self.model: self.compressor}
             logger.info("Global model switched to %s (context=%d)", model_name, new_len)
         return True
 
@@ -444,11 +463,9 @@ class XiheAgent:
     @property
     def pending_approval(self) -> Optional[dict]:
         """当前等待人工审批的操作（无则 None）。浅拷贝、不含 Event，
-        供 serve/gateway/CLI 的路由层查询与展示。"""
-        p = self._midturn.pending
-        if p is None or p.get("kind") != "approval":
-            return None
-        return {"id": p["id"], "tool": p.get("tool"), "summary": p.get("summary")}
+        供 serve/gateway/CLI 的路由层查询与展示。kind-exact：clarify
+        占槽时不遮蔽审批视图。"""
+        return self._midturn.approval_view()
 
     def request_approval(self, tool: str, summary: str,
                          args: str = "") -> tuple[bool, str, bool]:
@@ -510,10 +527,13 @@ class XiheAgent:
         CLI 输入经 try_resolve_steer 调用）。approval_id 为空时匹配当前唯一
         pending；always=True 随"批准"一起传（"本会话不再询问"）。
         Returns True 表示决议已送达。"""
-        return self._midturn.resolve(
-            approval_id,
-            {"approved": bool(approved), "always": bool(always),
-             "note": note or ("用户批准" if approved else "用户拒绝")})
+        answer = {"approved": bool(approved), "always": bool(always),
+                  "note": note or ("用户批准" if approved else "用户拒绝")}
+        if approval_id:
+            return self._midturn.resolve(approval_id, answer)
+        # 无 id（CLI/steer 文本路径）：只投最老 pending 审批——resolve(None)
+        # 现在仅指 clarify 槽，审批 verdict 不能误投澄清。
+        return self._midturn.resolve_oldest_approval(answer)
 
     def _notify_approval_result(self, info: dict, approved: bool,
                                 reason: str) -> None:
@@ -531,13 +551,9 @@ class XiheAgent:
 
     @property
     def pending_clarify(self) -> Optional[dict]:
-        """当前等待用户回答的澄清问题（无则 None），供路由层查询。"""
-        p = self._midturn.pending
-        if p is None or p.get("kind") != "clarify":
-            return None
-        return {"id": p["id"], "question": p.get("question"),
-                "options": p.get("options") or [],
-                "multi_select": bool(p.get("multi_select"))}
+        """当前等待用户回答的澄清问题（无则 None），供路由层查询。
+        kind-exact：审批占 _approvals 时不遮蔽澄清视图。"""
+        return self._midturn.clarify_view()
 
     def request_clarification(self, question: str,
                               options: list | None = None,
@@ -615,7 +631,22 @@ class XiheAgent:
     def _get_context_length(self, model: str) -> int:
         return self._get_context_length_static(self.config, model)
 
-    def _should_compress(self, messages: list[dict]) -> bool:
+    def _compressor_for(self, session_key: str | None) -> ContextCompressor:
+        """Compressor matching the session's effective model context length."""
+        model = self._effective_model(session_key)
+        comp = self._session_compressors.get(model)
+        if comp is None:
+            comp = ContextCompressor(
+                context_length=self._get_context_length(model),
+                threshold_percent=self.config.get("compression_threshold", 0.75),
+                aux=self.aux,
+                db=self.db,
+            )
+            self._session_compressors[model] = comp
+        return comp
+
+    def _should_compress(self, messages: list[dict],
+                         session_key: str | None = None) -> bool:
         """Real usage from the last API call beats any character estimate:
         CJK-heavy prompts are undercounted ~2-3x by chars/4, which once let a
         turn sail past the threshold until the gateway answered with empty
@@ -624,12 +655,12 @@ class XiheAgent:
         iteration and can only disagree by overcounting there. The estimate
         still covers cold start (no usage yet) and the gray zone ≥80%, where
         one iteration's tool results could bridge the remaining margin."""
-        threshold = self.compressor.threshold_tokens
+        threshold = self._compressor_for(session_key).threshold_tokens
         if self._last_prompt_tokens >= threshold:
             return True
         if self._last_prompt_tokens > 0 and self._last_prompt_tokens < threshold * 0.8:
             return False
-        return self.compressor.should_compress(messages)
+        return self._compressor_for(session_key).should_compress(messages)
 
     @staticmethod
     def _notify_compressing(stream_delta_callback: Callable | None) -> None:
@@ -828,23 +859,6 @@ class XiheAgent:
 
         messages = self.db.load_context_messages(session_id)
 
-        # Inject context from previous round after reset: load_previous_round
-        # returns None when there is no previous round (truly new session), so
-        # the guard `prev is not None` correctly distinguishes "fresh session"
-        # (first message ever) from "reset session" (resuming after a reset).
-        # Compaction rows for the previous round are deleted by
-        # load_previous_round_messages so the raw view is consistent with
-        # load_context_messages (no compression in either case).
-        if not self.is_subagent and not messages:
-            try:
-                prev = self.db.load_previous_round_messages(session_key)
-                if prev:
-                    messages = prev
-                    logger.info("Loaded %d messages from previous round (%s)",
-                                len(prev), session_key)
-            except Exception:
-                logger.debug("previous round context injection skipped", exc_info=True)
-
         # Seed the compression trigger with the session's last real usage —
         # gateway/serve build a fresh agent per message, so an instance field
         # alone always starts at 0 and the usage shortcut never fires there.
@@ -855,6 +869,9 @@ class XiheAgent:
 
         messages = self._repair_dangling_tool_calls(messages)
         messages = self._inject_recovery_hint(messages)
+        # Legacy rows may carry a JSON-embedded budget warning (pre-2026-11
+        # injection format) — keep it out of this turn's API view.
+        _strip_budget_warnings(messages)
 
         # Auto-title UPFRONT: fire on the session's first user message, before
         # the model replies, so the session is named even if this turn is later
@@ -904,14 +921,14 @@ class XiheAgent:
         messages.append({"role": "user", "content": user_message,
                          **({"_attachments": attachments} if attachments else {})})
 
-        if self._should_compress(messages):
+        if self._should_compress(messages, session_key):
             self._notify_compressing(cb.stream_delta)
-            messages = self.compressor.compress(messages, session_key=session_key,
-                                                session_id=session_id)
+            messages = self._compressor_for(session_key).compress(
+                messages, session_key=session_key, session_id=session_id)
             # Reset file dedup cache — original content is lost after compression
             try:
                 from tools.file_tools import reset_file_dedup
-                reset_file_dedup()
+                reset_file_dedup(session_key)
             except Exception:
                 logger.debug("file dedup reset skipped", exc_info=True)
             # Rebuild system prompt after compression (memory snapshot may be stale).
@@ -933,6 +950,7 @@ class XiheAgent:
         self._turn_usage = {"prompt": 0, "completion": 0, "total": 0, "calls": 0}
         self._last_prompt_tokens = 0
         self._last_exit_reason = None
+        self._compress_noop_count = 0  # per-turn gate state
 
         iteration = 0
         empty_retries = 0
@@ -953,11 +971,12 @@ class XiheAgent:
                 subagent=self.is_subagent,
             )
             
-            if session_key and session_key.startswith("cron_"):
+            if source.platform == "cron":
                 from core.services.scheduler import is_session_cancelled, clear_cancel_flag
                 if is_session_cancelled(session_key):
                     clear_cancel_flag(session_key)
                     logger.info("Session %s cancelled by user request", session_key)
+                    self._persist_messages(session_id, messages)
                     self._last_exit_reason = "cancelled"
                     return "Job cancelled by user."
 
@@ -992,10 +1011,12 @@ class XiheAgent:
                         cb.stream_delta)
             except TimeoutError as e:
                 logger.error("API call timed out: %s", e)
+                self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_timeout"
                 return f"API timeout: {e}"
             except Exception as e:
                 logger.error("API call failed: %s", e)
+                self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_error"
                 return f"API error: {e}"
 
@@ -1060,7 +1081,7 @@ class XiheAgent:
                 if non_read_called:
                     try:
                         from tools.file_tools import notify_other_tool_call
-                        notify_other_tool_call()
+                        notify_other_tool_call(session_key)
                     except Exception:
                         logger.debug("file dedup notify skipped", exc_info=True)
 
@@ -1085,32 +1106,37 @@ class XiheAgent:
                     else:
                         budget_msg = None
                     if budget_msg and messages and messages[-1].get("role") == "tool":
-                        last_content = messages[-1]["content"]
-                        try:
-                            parsed = json.loads(last_content)
-                            if isinstance(parsed, dict):
-                                parsed["_budget_warning"] = budget_msg
-                                messages[-1]["content"] = json.dumps(parsed, ensure_ascii=False)
-                            else:
-                                messages[-1]["content"] = last_content + f"\n\n{budget_msg}"
-                        except (json.JSONDecodeError, TypeError):
-                            messages[-1]["content"] = last_content + f"\n\n{budget_msg}"
+                        # Top-level ephemeral key: folded into the API view by
+                        # _prepare_api_messages, never persisted — a JSON-
+                        # embedded nudge used to become a permanent transcript
+                        # row replayed into later turns as a standing "no more
+                        # tool calls" instruction.
+                        messages[-1]["_budget_warning"] = budget_msg
 
                 # Persist messages after each tool iteration so that
                 # crash/interrupt doesn't lose in-progress work.
                 self._persist_messages(session_id, messages)
 
-                if self._should_compress(messages):
+                if self._should_compress(messages, session_key) \
+                        and self._compress_noop_count < 2:
                     self._notify_compressing(cb.stream_delta)
-                    messages = self.compressor.compress(messages, session_key=session_key,
-                                                        session_id=session_id)
-                    turn_base = 0
-                    # Strip stale budget warnings from compressed history
-                    _strip_budget_warnings(messages)
-                    if not self.system_prompt_override:
-                        new_prompt = self._build_system_prompt(source.platform, session_key)
-                        if messages and messages[0].get("role") == "system":
-                            messages[0]["content"] = new_prompt
+                    compressed = self._compressor_for(session_key).compress(
+                        messages, session_key=session_key, session_id=session_id)
+                    if compressed is messages:
+                        # No-op (≤7 rows / head≥tail / summary-only middle) —
+                        # bounded: after two fruitless attempts, stop
+                        # re-notifying every remaining iteration.
+                        self._compress_noop_count += 1
+                    else:
+                        messages = compressed
+                        turn_base = 0
+                        self._compress_noop_count = 0
+                        # Strip stale budget warnings from compressed history
+                        _strip_budget_warnings(messages)
+                        if not self.system_prompt_override:
+                            new_prompt = self._build_system_prompt(source.platform, session_key)
+                            if messages and messages[0].get("role") == "system":
+                                messages[0]["content"] = new_prompt
             else:
                 # Empty content with no tool calls is a gateway/model hiccup,
                 # not a completion — two known shapes: thinking models burning
@@ -1140,8 +1166,8 @@ class XiheAgent:
                         self._last_prompt_tokens)
                     messages.append(assistant_msg)
                     self._notify_compressing(cb.stream_delta)
-                    messages = self.compressor.compress(messages, session_key=session_key,
-                                                        session_id=session_id)
+                    messages = self._compressor_for(session_key).compress(
+                        messages, session_key=session_key, session_id=session_id)
                     turn_base = 0
                     _strip_budget_warnings(messages)
                     messages.append({"role": "user", "content": _EMPTY_NUDGE})
@@ -1187,7 +1213,8 @@ class XiheAgent:
         groups: list[list[int]] = []   # index groups into tool_calls
         groups_read: list[bool] = []
         for i, tc in enumerate(tool_calls):
-            _is_ro = registry.is_read_only(tc["name"])
+            _is_ro = (registry.is_read_only(tc["name"])
+                      and tc["name"] not in _BLOCKING_SLOT_TOOLS)
             if groups and groups_read[-1] and _is_ro:
                 groups[-1].append(i)
             else:
@@ -1439,12 +1466,12 @@ class XiheAgent:
     def _prepare_api_messages(self, messages: list[dict]) -> list[dict]:
         """Return an API-only copy of ``messages`` with ephemeral injections that
         never reach session history: memory-context appended to the system
-        message, a prefill assistant message, underscore-prefixed internal
-        keys (e.g. ``_reasoning``) stripped, and the attachment hint block
-        folded into its user message (``_attachments`` rides the history
-        unpersisted; the stored user row stays the literal input). Old large
-        tool outputs are placeholder-pruned on this copy only (micro-prune:
-        recent 20 tool results keep their content, older ones collapse)."""
+        message, underscore-prefixed internal keys (e.g. ``_reasoning``)
+        stripped, and the attachment hint block folded into its user message
+        (``_attachments`` rides the history unpersisted; the stored user row
+        stays the literal input). Old large tool outputs are
+        placeholder-pruned on this copy only (micro-prune: recent 20 tool
+        results keep their content, older ones collapse)."""
         from core.agent.compressor import ContextCompressor
         messages = ContextCompressor.lightweight_prune(messages)
         _src = messages
@@ -1454,6 +1481,9 @@ class XiheAgent:
             messages = [{k: v for k, v in m.items() if not k.startswith("_")}
                         for m in messages]
             for m, src_m in zip(messages, _src):
+                warn = src_m.get("_budget_warning")
+                if warn and m.get("role") == "tool":
+                    m["content"] = f"{m.get('content', '')}\n\n{warn}"
                 if m.get("role") != "user":
                     continue
                 atts = src_m.get("_attachments")
@@ -1483,21 +1513,7 @@ class XiheAgent:
                 )
             messages[0] = {**sys0, "content": injected}
 
-        prefill_cfg = self.config.get("prefill", {})
-        if not prefill_cfg:
-            return messages
-
-        has_assistant = any(m.get("role") == "assistant" for m in messages)
-        if has_assistant:
-            return messages
-
-        text = prefill_cfg.get("text", "")
-        if not text:
-            return messages
-
-        result = list(messages)
-        result.append({"role": "assistant", "content": text})
-        return result
+        return messages
 
     def _streaming_call(self, model: str, messages: list[dict],
                         tool_schemas: list[dict] | None,
