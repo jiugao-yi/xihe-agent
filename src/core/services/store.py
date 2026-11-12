@@ -304,7 +304,7 @@ def _manual_entries(seen: set, catalog_items: list) -> list:
         seen.add(("mcp", name))
 
     try:
-        from tools.skills_tool import _scan_skills, _USER_SKILLS_DIR
+        from tools.skills_tool import _scan_skills
         led = _load_ledger()
         ledger_names = {str(r.get("name") or k) for k, r in led["skill"].items()}
         for s in _scan_skills():

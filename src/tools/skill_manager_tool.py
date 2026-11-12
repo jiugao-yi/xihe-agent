@@ -135,7 +135,7 @@ def _find_skill(name: str) -> Optional[Dict[str, Any]]:
     User skills take priority (can override bundled).
     Returns {"path": Path} or None.
     """
-    for skills_dir in (_USER_SKILLS_DIR, _BUNDLED_SKILLS_DIR):
+    for skills_dir in (USER_SKILLS_DIR, BUNDLED_SKILLS_DIR):
         if not skills_dir.exists():
             continue
         for skill_md in skills_dir.rglob("SKILL.md"):
@@ -188,7 +188,7 @@ def _create_skill(name: str, content: str) -> Dict[str, Any]:
             "error": f"A skill named '{name}' already exists at {existing['path']}.",
         }
 
-    skill_dir = _USER_SKILLS_DIR / name
+    skill_dir = USER_SKILLS_DIR / name
     skill_dir.mkdir(parents=True, exist_ok=True)
 
     skill_md = skill_dir / "SKILL.md"
@@ -315,7 +315,7 @@ def _delete_skill(name: str) -> Dict[str, Any]:
 
     # Clean up empty category directories
     parent = skill_dir.parent
-    if parent != _USER_SKILLS_DIR and parent != _BUNDLED_SKILLS_DIR:
+    if parent != USER_SKILLS_DIR and parent != BUNDLED_SKILLS_DIR:
         if parent.exists() and not any(parent.iterdir()):
             parent.rmdir()
 

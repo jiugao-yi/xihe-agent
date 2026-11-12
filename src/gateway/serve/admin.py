@@ -27,7 +27,8 @@ class AdminMixin:
             {"servers": await loop.run_in_executor(None, get_mcp_status)})
 
     async def skills(self, request):
-        from tools.skills_tool import _scan_skills, _USER_SKILLS_DIR
+        from tools.skills_tool import _scan_skills
+        from core.support.skills_index import USER_SKILLS_DIR as _USER_SKILLS_DIR
 
         def work():
             user_prefix = str(_USER_SKILLS_DIR)

@@ -17,8 +17,6 @@ Directory Structure:
 """
 
 import logging
-import platform
-import re
 from pathlib import Path
 from typing import Optional
 
@@ -26,6 +24,7 @@ from core.config import expand_agent_vars
 from core.support.skills_index import (
     BUNDLED_SKILLS_DIR,
     USER_SKILLS_DIR,
+    _EXCLUDED,
     parse_skill_frontmatter,
 )
 from tools import registry, tool_error, tool_result
@@ -89,7 +88,7 @@ def _scan_skills() -> list[dict]:
         if not skills_dir.exists():
             continue
         for skill_md in skills_dir.rglob("SKILL.md"):
-            if any(part in _EXCLUDED_DIRS for part in skill_md.parts):
+            if any(part in _EXCLUDED for part in skill_md.parts):
                 continue
             try:
                 content = skill_md.read_text(encoding="utf-8")[:4000]
