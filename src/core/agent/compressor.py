@@ -463,6 +463,7 @@ class ContextCompressor:
                                 "role": "tool",
                                 "content": "[Result from earlier conversation — see summary above]",
                                 "tool_call_id": cid,
+                                "_synthetic": True,  # view-only: must never INSERT as a real row
                             })
             messages = patched
 

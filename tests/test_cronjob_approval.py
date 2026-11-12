@@ -62,8 +62,13 @@ def test_execute_job_with_channel_wires_callbacks(monkeypatch):
     job = {"id": "j-1", "name": "deploy", "prompt": "hi",
            "origin": {"platform": "wecom", "chat_id": "chat-9"}}
     cron._execute_job(job)
-    assert "approval_request_callback" in fake.kwargs
-    assert "approval_result_callback" in fake.kwargs
+    # chat() takes a TurnCallbacks object now (the flat approval_*_callback
+    # kwargs were removed from its signature — passing them raises TypeError
+    # and the job died before its prompt ran).
+    cb = fake.kwargs.get("callbacks")
+    assert cb is not None
+    assert cb.approval_request is not None
+    assert cb.approval_result is not None
 
 
 def test_no_delivery_channel_returns_no_callbacks(monkeypatch):

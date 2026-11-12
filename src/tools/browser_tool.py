@@ -46,15 +46,11 @@ import time
 import urllib.request
 from pathlib import Path
 from tools import registry, tool_error, tool_result
+from core.support.browser_env import PLAYWRIGHT_OK as _PW_OK
+from core.support.browser_env import find_system_chrome as _find_system_chrome
 from core.support.interrupt import is_interrupted
 
 logger = logging.getLogger(__name__)
-
-try:
-    from playwright.sync_api import sync_playwright
-    _PW_OK = True
-except ImportError:
-    _PW_OK = False
 
 
 from core.config import AGENT_HOME
@@ -204,7 +200,7 @@ def _check_browser_vision() -> bool:
     if not _check_browser():
         return False
     try:
-        from tools.vision_tools import _check_vision
+        from core.agent.vision import check_vision as _check_vision
         return _check_vision()
     except Exception:
         return False
@@ -388,34 +384,6 @@ def _cleanup_browser():
     _context = None
     _page = None
     _mode = None
-
-
-# Candidate system Chrome/Edge executables, in preference order.
-_CHROME_CANDIDATES = [
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    str(Path.home() / r"AppData\Local\Google\Chrome\Application\chrome.exe"),
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-]
-
-
-def _find_system_chrome():
-    """Locate a system Chrome or Edge executable. Returns absolute path or None.
-
-    Preference order: well-known install paths, then PATH lookup (which/where).
-    """
-    for cand in _CHROME_CANDIDATES:
-        try:
-            if Path(cand).is_file():
-                return cand
-        except Exception:
-            continue
-    for name in ("chrome.exe", "chrome", "msedge.exe", "msedge"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return None
 
 
 def _cdp_port_open(timeout=0.75):
@@ -1112,7 +1080,7 @@ def _browser_vision(args: dict, **kw) -> str:
     # LLM analysis runs on the agent thread so it does NOT occupy the single
     # browser worker while a slow vision call is in flight.
     try:
-        from tools.vision_tools import _vision_analyze
+        from core.agent.vision import analyze_image as _vision_analyze
         result = json.loads(_vision_analyze({"image": captured["path"], "prompt": prompt}))
         if result.get("success") or result.get("analysis"):
             analysis = result.get("analysis", result.get("error", ""))

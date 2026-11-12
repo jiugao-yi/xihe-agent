@@ -641,8 +641,12 @@ class ChatMixin:
             # A bare y/n while an approval is pending is the user's verdict,
             # not a steer for the model.
             from core.support.approvals import try_resolve_steer
+            from core.support.interaction import try_resolve_clarify
             if try_resolve_steer(agent, str(text)):
                 logger.info("conv=%s: steer consumed as approval reply", conv_id)
+                return
+            if try_resolve_clarify(agent, str(text)):
+                logger.info("conv=%s: steer consumed as clarify answer", conv_id)
                 return
             try:
                 agent.steer(str(text))

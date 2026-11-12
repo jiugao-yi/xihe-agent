@@ -68,10 +68,11 @@ class SharedContext:
                 http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
             )
 
-        from tools import (session_search_tool, vision_tools,
+        from tools import (session_search_tool,
                            image_generation_tool, tts_tool)
+        from core.agent import vision as core_vision
         session_search_tool.set_session_db(self.db)
-        vision_tools.set_auxiliary(self.aux)
+        core_vision.set_auxiliary(self.aux)
         image_generation_tool.set_auxiliary(self.aux)
         tts_tool.set_auxiliary(self.aux)
 
@@ -106,7 +107,8 @@ class SharedContext:
         )
 
 
-def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None) -> None:
+def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None,
+                      start_scheduler: bool = True) -> None:
     """Process-level composition root — every mode entrypoint calls this
     once, explicitly (SharedContext construction is side-effect-free, so
     tests can build one without spawning threads).
@@ -124,10 +126,18 @@ def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None) ->
     sync_specialist_agent_tools()
 
     from core.services.scheduler import (
-        set_agent_factory, set_platform_adapter, start_scheduler,
+        set_agent_factory, set_platform_adapter, set_scheduler_allowed,
+        start_scheduler,
     )
     set_agent_factory(ctx.create_agent)
-    start_scheduler()
+    # start_scheduler=False for entrypoints that must NOT run the recurring
+    # loop: `xihe cron run` bootstraps only for the agent factory — its loop
+    # thread would re-fire the inline job (or unrelated due jobs) in a
+    # process that dies mid-turn when cmd_cron returns. The flag also gates
+    # the cronjob tool's check_fn auto-restart.
+    set_scheduler_allowed(start_scheduler)
+    if start_scheduler:
+        start_scheduler()
     if adapter is not None:
         from tools import send_message_tool
         send_message_tool.set_adapter(adapter)

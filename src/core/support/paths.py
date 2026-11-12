@@ -48,6 +48,15 @@ def agent_base_dir(parent_agent: Optional[Any]) -> Optional[Path]:
     return None
 
 
+def child_cwd_hint(parent_agent: Optional[Any]) -> Optional[str]:
+    """CWD a child/specialist agent should run in: agent_base_dir plus an
+    is_dir() guard, so a child never inherits a non-existent directory.
+    Lives beside agent_base_dir — the hint's change-reason is path policy,
+    not delegation mechanics."""
+    base = agent_base_dir(parent_agent)
+    return str(base) if base and base.is_dir() else None
+
+
 def resolve_path(path: Union[str, os.PathLike],
                  parent_agent: Optional[Any]) -> Path:
     """Resolve a user-supplied path against the agent's working directory.

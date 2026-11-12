@@ -11,6 +11,7 @@ dependencies = [
     "mcp>=1.2.0,<2",
     "playwright>=1.40",
     "paramiko>=3.0",
+    "lark-oapi>=1.0.0",
     "prompt_toolkit>=3.0",
     "RestrictedPython>=8.0",
     "textual>=0.8",
@@ -27,9 +28,12 @@ dependencies = [
     "python-docx>=1.1",
     "pypdf>=6.0",
     "pymupdf>=1.26",
-    # Test dependency. Kept in the main list so `pip install -e .` in a dev
-    # environment pulls it; mirrored in requirements.txt.
+    "olefile>=0.47",
+    # Test dependencies. Kept in the main list so `pip install -e .` in a dev
+    # environment pulls them (pytest-xdist: addopts injects `-n auto`);
+    # mirrored in requirements.txt.
     "pytest>=7.0",
+    "pytest-xdist>=3.0",
     "mypy>=1.0",
 ]
 
