@@ -116,15 +116,36 @@ _read_tracker_lock = threading.RLock()
 _read_tracker: dict = {}
 
 
+def _task_key(context: dict | None) -> str:
+    """Tracker key: per-conversation in gateway/serve (handlers receive
+    context); 'default' for direct/test callers without one. The trackers are
+    process-global — keying everything 'default' leaked dedup stubs and
+    read-loop counters across conversations."""
+    return str((context or {}).get("session_key") or "default")
+
+
+_TRACKER_CAP = 64
+
+
 def _get_task_tracker(task_id: str = "default") -> dict:
     with _read_tracker_lock:
+        if task_id in _read_tracker:
+            # LRU touch (pop+reinsert): the cap must evict least-recently-USED
+            # buckets — plain insertion order would evict a still-active
+            # conversation that was merely created early.
+            data = _read_tracker.pop(task_id)
+            _read_tracker[task_id] = data
+        elif len(_read_tracker) >= _TRACKER_CAP:
+            for old in list(_read_tracker)[:_TRACKER_CAP // 2]:
+                _read_tracker.pop(old, None)
         return _read_tracker.setdefault(task_id, {
             "last_key": None, "consecutive": 0,
             "dedup": {}, "read_timestamps": {},
         })
 
 
-def _check_read_loop(key: tuple, task_id: str = "default") -> int:
+def _check_read_loop(key: tuple, context: dict | None = None) -> int:
+    task_id = _task_key(context)
     with _read_tracker_lock:
         data = _get_task_tracker(task_id)
         if data["last_key"] == key:
@@ -135,8 +156,10 @@ def _check_read_loop(key: tuple, task_id: str = "default") -> int:
         return data["consecutive"]
 
 
-def _check_read_dedup(filepath: str, offset: int, limit, task_id: str = "default") -> str | None:
+def _check_read_dedup(filepath: str, offset: int, limit,
+                      context: dict | None = None) -> str | None:
     """Return dedup stub if the file was already read unchanged, or None."""
+    task_id = _task_key(context)
     try:
         resolved = str(Path(filepath).expanduser().resolve())
     except (OSError, ValueError):
@@ -164,7 +187,9 @@ def _check_read_dedup(filepath: str, offset: int, limit, task_id: str = "default
     return None
 
 
-def _record_read_mtime(filepath: str, offset: int = 0, limit=None, task_id: str = "default"):
+def _record_read_mtime(filepath: str, offset: int = 0, limit=None,
+                       context: dict | None = None):
+    task_id = _task_key(context)
     try:
         resolved = str(Path(filepath).expanduser().resolve())
         mtime = os.path.getmtime(resolved)
@@ -177,7 +202,8 @@ def _record_read_mtime(filepath: str, offset: int = 0, limit=None, task_id: str 
         data["dedup"][dedup_key] = mtime
 
 
-def _check_staleness(filepath: str, task_id: str = "default") -> str | None:
+def _check_staleness(filepath: str, context: dict | None = None) -> str | None:
+    task_id = _task_key(context)
     try:
         resolved = str(Path(filepath).expanduser().resolve())
     except (OSError, ValueError):
@@ -197,7 +223,8 @@ def _check_staleness(filepath: str, task_id: str = "default") -> str | None:
     return None
 
 
-def _update_read_timestamp(filepath: str, task_id: str = "default"):
+def _update_read_timestamp(filepath: str, context: dict | None = None):
+    task_id = _task_key(context)
     try:
         resolved = str(Path(filepath).expanduser().resolve())
         mtime = os.path.getmtime(resolved)
@@ -208,13 +235,16 @@ def _update_read_timestamp(filepath: str, task_id: str = "default"):
         data["read_timestamps"][resolved] = mtime
 
 
-def _require_prior_read(filepath: str, task_id: str = "default") -> str | None:
+def _require_prior_read(filepath: str, context: dict | None = None) -> str | None:
     """Return an error message if the file EXISTS but wasn't read this session.
 
     Enforces read-before-edit discipline: prevents blind edits to files the agent
     hasn't examined. New-file creation (path doesn't exist) is allowed without a
-    prior read.
+    prior read. Must use the SAME tracker key the reads recorded under
+    (_task_key(context)) — a 'default' lookup here can never see a real
+    conversation's reads.
     """
+    task_id = _task_key(context)
     try:
         resolved = str(Path(filepath).expanduser().resolve())
     except (OSError, ValueError):
@@ -232,35 +262,36 @@ def _require_prior_read(filepath: str, task_id: str = "default") -> str | None:
     return None
 
 
-def notify_other_tool_call(task_id: str = "default"):
+def notify_other_tool_call(session_key: str | None = None):
     """Reset consecutive read/search counter when a non-read tool is called.
 
     This prevents false positives where the agent reads a file, does
     something else (write, patch, terminal), then reads again — which
-    is fine and shouldn't trigger the loop detector.
+    is fine and shouldn't trigger the loop detector. None resets every
+    conversation's counter (legacy direct callers).
     """
     with _read_tracker_lock:
-        data = _read_tracker.get(task_id)
-        if data:
-            data["last_key"] = None
-            data["consecutive"] = 0
+        trackers = ([_read_tracker.get(session_key)] if session_key
+                    else list(_read_tracker.values()))
+        for data in trackers:
+            if data:
+                data["last_key"] = None
+                data["consecutive"] = 0
 
 
-def reset_file_dedup(task_id: str = None):
+def reset_file_dedup(session_key: str | None = None):
     """Clear the deduplication cache after context compression.
 
     After compression, original content is lost so the model needs
-    full content if it reads the same file again.
+    full content if it reads the same file again. None clears every
+    conversation (legacy direct callers).
     """
     with _read_tracker_lock:
-        if task_id:
-            data = _read_tracker.get(task_id)
+        trackers = ([_read_tracker.get(session_key)] if session_key
+                    else list(_read_tracker.values()))
+        for data in trackers:
             if data and "dedup" in data:
                 data["dedup"].clear()
-        else:
-            for data in _read_tracker.values():
-                if "dedup" in data:
-                    data["dedup"].clear()
 
 
 # Similar file suggestions (adapted from Hermes)
@@ -378,7 +409,8 @@ def _read_file(args: dict, **kw) -> str:
         limit = int(args.get("limit", 0) or 0)
         limit = limit if limit > 0 else None
 
-        dedup_result = _check_read_dedup(str(p), offset, limit)
+        dedup_result = _check_read_dedup(str(p), offset, limit,
+                                         context=kw.get("context"))
         if dedup_result is not None:
             return dedup_result
 
@@ -421,13 +453,13 @@ def _read_file(args: dict, **kw) -> str:
             )
 
         read_key = ("read", str(p), offset, limit)
-        count = _check_read_loop(read_key)
+        count = _check_read_loop(read_key, context=kw.get("context"))
         if count >= 4:
             return tool_error(f"BLOCKED: You have read this file region {count} times. The content has NOT changed. Stop re-reading and proceed.")
         if count >= 3:
             content += f"\n\n[WARNING: You have read this file region {count} times consecutively. The content has not changed.]"
 
-        _record_read_mtime(str(p), offset, limit)
+        _record_read_mtime(str(p), offset, limit, context=kw.get("context"))
 
         result = {
             "path": str(p),
@@ -456,7 +488,7 @@ def _write_file(args: dict, **kw) -> str:
     if _is_write_denied(path):
         return tool_error(f"Write denied: '{path}' is a protected system/credential file. Use terminal with sudo if you need to modify system files.")
 
-    prior_err = _require_prior_read(path)
+    prior_err = _require_prior_read(path, context=kw.get("context"))
     if prior_err:
         return tool_error(prior_err)
 
@@ -480,7 +512,7 @@ def _write_file(args: dict, **kw) -> str:
         except (OSError, UnicodeDecodeError):
             old_text = None
 
-        stale_warning = _check_staleness(str(p))
+        stale_warning = _check_staleness(str(p), context=kw.get("context"))
         # Overwrite destroys whatever landed in the file since our last read
         # (external edit / concurrent agent) — refuse and make the agent
         # re-read, force is the explicit escape hatch. Append only adds, so
@@ -499,7 +531,7 @@ def _write_file(args: dict, **kw) -> str:
             with open(p, "w", encoding=encoding) as f:
                 f.write(content)
 
-        _update_read_timestamp(str(p))
+        _update_read_timestamp(str(p), context=kw.get("context"))
 
         result = {"success": True, "path": str(p), "bytes_written": len(content.encode(encoding))}
         if stale_warning:
@@ -542,7 +574,7 @@ def _search_files(args: dict, **kw) -> str:
         max_results = int(args.get("max_results", 30))
 
         search_key = ("search", pattern, str(root))
-        count = _check_read_loop(search_key)
+        count = _check_read_loop(search_key, context=kw.get("context"))
         if count >= 4:
             return tool_error(f"BLOCKED: You have run this exact search {count} times. Results have NOT changed. Stop re-searching.")
 
@@ -748,7 +780,7 @@ def _patch(args: dict, **kw) -> str:
     if _is_write_denied(path):
         return tool_error(f"Write denied: '{path}' is a protected system/credential file.")
 
-    prior_err = _require_prior_read(path)
+    prior_err = _require_prior_read(path, context=kw.get("context"))
     if prior_err:
         return tool_error(prior_err)
 
@@ -760,7 +792,7 @@ def _patch(args: dict, **kw) -> str:
         if p.stat().st_size > 5 * 1024 * 1024:
             return tool_error(f"File too large: {p.stat().st_size} bytes (max 5MB)")
 
-        stale_warning = _check_staleness(str(p))
+        stale_warning = _check_staleness(str(p), context=kw.get("context"))
 
         content = p.read_text(encoding="utf-8")
 
@@ -798,7 +830,7 @@ def _patch(args: dict, **kw) -> str:
 
         p.write_text(new_content, encoding="utf-8")
 
-        _update_read_timestamp(str(p))
+        _update_read_timestamp(str(p), context=kw.get("context"))
 
         diff = list(difflib.unified_diff(
             content.splitlines(keepends=True),

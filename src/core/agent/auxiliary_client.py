@@ -213,6 +213,14 @@ class AuxiliaryClient:
             http_client=llm_http_client(httpx.Timeout(60.0, connect=10.0)),
         ) if base_url and api_key else None
 
+    def with_default_model(self, model: str) -> "AuxiliaryClient":
+        """A separate instance with a different default model. Delegate children
+        must clone instead of mutating the shared instance — the parent's
+        compression/title/memory read the same object for the whole process."""
+        return AuxiliaryClient(
+            base_url=self._base_url, api_key=self._api_key,
+            model=model, config=self._config)
+
     _TASK_CONFIG_KEYS = {
         "vision": "vision_model",
     }

@@ -8,7 +8,8 @@ import subprocess
 import sys
 import threading
 import time
-from tools import _local_tap, registry, tool_error, tool_result
+from core.services import local_tap as _local_tap
+from tools import registry, tool_error, tool_result
 from core.support.approvals import detect_dangerous_command as _detect_dangerous_command
 
 logger = logging.getLogger(__name__)
@@ -209,7 +210,7 @@ def _execute_terminal(command: str = "", timeout: int = 120, cwd: str = None, **
 
         if len(output) > 30000:
             head = output[:12000]
-            tail = output[-15000]
+            tail = output[-15000:]
             omitted = len(output) - 27000
             output = head + f"\n\n... [OUTPUT TRUNCATED - {omitted:,} chars omitted] ...\n\n" + tail
 
