@@ -85,6 +85,7 @@ class FakeChild:
 
 
 def test_bridge_labels_child_events(monkeypatch):
+    import core.services.delegation as delegation
     rec = _Rec()
     parent = SimpleNamespace(
         _active_stream_delta_cb=rec.fn("stream"),
@@ -92,7 +93,7 @@ def test_bridge_labels_child_events(monkeypatch):
         _active_tool_call_cb=rec.fn("done"),
         _active_tool_result_cb=rec.fn("result"),
     )
-    monkeypatch.setattr(dt, "_extract_tool_trace", lambda child, source: [])
+    monkeypatch.setattr(delegation, "_extract_tool_trace", lambda child, source: [])
 
     entry = dt._run_single_child(0, "goal", FakeChild(), parent,
                                  source=object(), label="itsm")

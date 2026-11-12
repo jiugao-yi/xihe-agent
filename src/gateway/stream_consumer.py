@@ -34,6 +34,10 @@ _CUT = object()
 # emoji tool-activity lines. The first content delta replaces the whole body
 # with the reply — process visible while it happens, final message clean.
 _PROCESS_HEADER = "🧠 处理中（完成后展示回复）"
+# Frozen (finished) process frames keep the feed as-is (💭 gists + ⌨️/✅ tool
+# lines — the same records the desktop trace panel shows) under a terminal
+# header: parity with desktop, only the live "处理中" wording retires.
+_PROCESS_DONE_HEADER = "🧠 执行过程"
 _REASONING_GIST = 80   # chars shown per thinking run (its first line)
 _FEED_LINES = 10       # process lines kept in the frame
 
@@ -123,6 +127,11 @@ class StreamConsumer:
         self._already_sent = False
         self._last_send_time = 0.0
         self._message_id: Optional[str] = None
+        # Text delivered as OVERSIZE-CHUNK fragments this segment (replace-
+        # semantics transports show fragments as previews; the finish frame
+        # must therefore carry the FULL reply, not just the last fragment).
+        # Reset by cut() alongside _accumulated.
+        self._delivered: str = ""
 
         self._use_wecom_stream = hasattr(adapter, 'send_stream')
         self._use_edit = hasattr(adapter, 'edit_message')
@@ -193,15 +202,14 @@ class StreamConsumer:
         self._queue.put(_DONE)
 
     def cut(self) -> None:
-        """Thread-safe. Freeze the current platform message so the next event
-        opens a fresh one (new stream id / new edit target).
+        """Thread-safe. Close the current platform message (finish=True) and
+        rotate to a fresh one (new stream id / new edit target).
 
         Used when approval cards must sit between the pre- and post-approval
         progress: without the cut, the post-approval feed keeps mutating the
-        message sitting ABOVE the cards — the chat reads out of order. The old
-        message keeps its last body and is deliberately NOT finished: the reply
-        channel stays open for the cards and the continuation (finish-then-
-        reopen on one req is unproven against the WeCom gateway).
+        message sitting ABOVE the cards — the chat reads out of order. Each
+        segment owns its own stream id, so the frozen message is properly
+        finished — an unfinished one would show "generating" forever.
 
         Blocks until run() has flushed the old segment's final update, so the
         approval card sent right after cut() can never jump AHEAD of the frozen
@@ -241,6 +249,25 @@ class StreamConsumer:
                             cut_ev = item[1]
                             break
                         if item is _PROCESS_BEGIN:
+                            # Phase transition rotates the frame: a content
+                            # frame being open means narration text was being
+                            # streamed — the replace-per-frame process feed
+                            # would otherwise ABSORB it (the narration
+                            # vanishes the moment the tool call starts).
+                            # Freeze it complete, then open a fresh process
+                            # segment below — chronological order preserved.
+                            if not in_process_phase and self._accumulated:
+                                try:
+                                    await self._send_update(self._accumulated,
+                                                            finish=True)
+                                except Exception:
+                                    logger.debug("narration frame freeze failed",
+                                                 exc_info=True)
+                                self._delivered = ""
+                                self._accumulated = ""
+                                self._frame_open = False
+                                self._message_id = None
+                                self._stream_id = f"stream-{uuid.uuid4().hex}"
                             in_process_phase = True
                             continue
                         if item is _CONTENT_BEGIN:
@@ -254,21 +281,23 @@ class StreamConsumer:
                         break
 
                 if got_cut:
-                    # Last update on the old segment, then a fresh one: new
-                    # stream id / edit target, empty feed. Items queued after
-                    # the cut belong to the new segment and are drained on the
-                    # next pass. _content_sent is kept — it gates the gateway's
-                    # final-send dedup for the whole turn, not per segment.
+                    # Freeze the old segment AND close it (finish=True): each
+                    # segment owns a fresh stream id now, so the frozen frame
+                    # would otherwise show "generating" forever in WeCom.
+                    # Items queued after the cut belong to the new segment and
+                    # are drained on the next pass. _content_sent is kept — it
+                    # gates the gateway's final-send dedup for the whole turn,
+                    # not per segment.
                     try:
                         if in_process_phase and self._feed:
-                            body = "\n".join(
-                                [_PROCESS_HEADER, *self._feed[-_FEED_LINES:]])
-                            await self._send_update(body, finish=False)
+                            await self._send_update(self._frozen_process_body(),
+                                                    finish=True)
                         elif self._accumulated:
                             await self._send_update(self._accumulated,
-                                                    finish=False)
+                                                    finish=True)
                     finally:
                         self._accumulated = ""
+                        self._delivered = ""
                         self._feed = []
                         self._pending_gist = ""
                         self._frame_open = False
@@ -296,9 +325,11 @@ class StreamConsumer:
                         last_feed_len = len(self._feed)
                         self._last_send_time = time.monotonic()
                     if got_done:
-                        # process-only turn (interrupted mid-run): close the
-                        # frame; the gateway's normal send path still delivers
-                        # the final text (content_delivered stays False).
+                        # Process-only turn: close the frame with the terminal
+                        # body — an open frame would hang "generating" forever
+                        # (the gateway's normal send covers the reply text).
+                        await self._send_update(self._frozen_process_body(),
+                                                finish=True)
                         return
                     await asyncio.sleep(0.05)
                     continue
@@ -315,20 +346,36 @@ class StreamConsumer:
                         chunks = self._split_text(self._accumulated, _safe_limit)
                         for chunk in chunks:
                             await self._send_update(chunk, finish=False)
+                        # chunks are lossy previews (_split_text drops the
+                        # separator newline between parts) — remember the
+                        # pre-split original so the closing frame carries the
+                        # full reply.
+                        self._delivered += self._accumulated
                         self._accumulated = ""
                         self._last_send_time = time.monotonic()
                     else:
-                        is_final = got_done and not got_segment_break
-                        await self._send_update(
-                            self._accumulated, finish=is_final)
+                        # Preview of the accumulated tail; finalization is
+                        # handled centrally in the got_done block below.
+                        await self._send_update(self._accumulated, finish=False)
                         self._last_send_time = time.monotonic()
-                        if is_final:
-                            self._accumulated = ""
-                            return
 
                 if got_done:
-                    if self._accumulated:
-                        await self._send_update(self._accumulated, finish=True)
+                    # The closing frame must carry the FULL reply: WeCom's
+                    # send_stream body is REPLACE-per-frame and capped at
+                    # _safe_limit — so the tail of an oversize reply closes
+                    # it (the visible state during chunked previews was the
+                    # tail too); the edit transport has no cap concern
+                    # (full-body edits pre-date this code) and one final edit
+                    # with everything is what completes the message. Empty
+                    # content is rejected by the WeCom gateway — a zero-event
+                    # turn sends nothing, as before this block existed.
+                    full = self._delivered + self._accumulated
+                    if self._use_wecom_stream:
+                        if full:
+                            await self._send_update(full[-_safe_limit:],
+                                                    finish=True)
+                    elif full:
+                        await self._send_update(full, finish=True)
                     return
 
                 # Add a newline after each segment (tool-call boundary) so
@@ -341,9 +388,24 @@ class StreamConsumer:
                 await asyncio.sleep(0.05)
 
         except asyncio.CancelledError:
-            if self._accumulated:
+            if in_process_phase and self._feed:
                 try:
-                    await self._send_update(self._accumulated, finish=True)
+                    await self._send_update(self._frozen_process_body(),
+                                            finish=True)
+                except Exception:
+                    logger.warning("process frame close lost on cancel",
+                                   exc_info=True)
+                return
+            # Cancel-close carries the FULL reply too (same contract as the
+            # got_done tail): delivered chunk fragments + undelivered tail.
+            full = self._delivered + self._accumulated
+            if full:
+                try:
+                    if self._use_wecom_stream:
+                        await self._send_update(full[-_safe_limit:],
+                                                finish=True)
+                    else:
+                        await self._send_update(full, finish=True)
                 except Exception:
                     logger.warning("final accumulated message lost on cancel",
                                    exc_info=True)
@@ -365,8 +427,18 @@ class StreamConsumer:
             chunks.append(text)
         return chunks
 
+    def _frozen_process_body(self) -> str:
+        """Terminal body for a finished process frame: the feed AS-IS
+        (💭 reasoning gists + ⌨️/✅ tool lines) under a terminal header —
+        mirroring what the desktop trace panel shows for the turn. WeCom
+        bubbles have no collapsible fold, so parity = same lines, terminal
+        wording."""
+        return "\n".join([_PROCESS_DONE_HEADER, *self._feed[-_FEED_LINES:]])
+
     async def _send_update(self, content: str, finish: bool) -> None:
-        """Send a stream update using the appropriate transport."""
+        """Send a stream update using the appropriate transport. Content that
+        cleans to empty is skipped — an empty stream frame would blank the
+        user's message (and the WeCom gateway rejects it)."""
         content = self._clean_for_display(content)
         if not content.strip():
             return

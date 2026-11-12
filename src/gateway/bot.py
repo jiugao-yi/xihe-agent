@@ -358,7 +358,7 @@ def run_gateway(args):
                             session_key)
                 return True
             # 澄清优先级低于审批批复（裸 y/n/a 更像批复）：整条文本就是答案。
-            from tools.clarify_tool import try_resolve_clarify
+            from core.support.interaction import try_resolve_clarify
             if try_resolve_clarify(agent, event.text):
                 logger.info("Clarify resolved from inbound message (session=%s)",
                             session_key)
@@ -457,16 +457,19 @@ def run_gateway(args):
                     "*" if shared_ctx.main_skills is None
                     else sorted(shared_ctx.main_skills))
 
-        # Track as active agent for this session (for interrupt)
-        with _active_agents_lock:
-            _active_agents[session_key] = agent
-
         was_interrupted = False  # set True if this turn ends via user /stop
+        lock_acquired = False
         try:
             # Serialize same-chat turns so the previous turn's late reply
             # can't interleave with this turn's ACK/replies.
             session_lock = _get_session_lock(session_key)
             await session_lock.acquire()
+            lock_acquired = True
+            # Track as active agent AFTER the lock: a queued second task that
+            # registered first would overwrite the entry of the turn actually
+            # holding the lock, and /stop / steer would hit the idle pretender.
+            with _active_agents_lock:
+                _active_agents[session_key] = agent
             logger.info("Processing: session=%s model=%s text=%s",
                         session_key, agent._effective_model(session_key),
                         text[:100])
@@ -830,13 +833,17 @@ def run_gateway(args):
                              reply_to_msg_id=event.msg_id)
         finally:
             with _active_agents_lock:
-                _active_agents.pop(session_key, None)
-            # Release the per-session turn lock (acquired above). Safe even if
-            # acquire never ran (AttributeError guard).
-            try:
+                # Pop only OUR entry: a turn cancelled while still queued on
+                # the session lock never registered — popping unconditionally
+                # would remove the entry of the turn that holds the lock.
+                if _active_agents.get(session_key) is agent:
+                    _active_agents.pop(session_key, None)
+            # Release the per-session turn lock ONLY if this turn acquired
+            # it: a turn cancelled while queued never did, and releasing
+            # here would unlock a lock still held by the running turn
+            # (asyncio.Lock.release does not raise in that case).
+            if lock_acquired:
                 session_lock.release()
-            except (AssertionError, UnboundLocalError):
-                pass
 
         # Handle steered messages this turn never consumed.
         _remaining = agent._drain_steer()
@@ -889,9 +896,14 @@ def run_gateway(args):
     logger.info("Gateway initialized: model=%s base_url=%s", config.get("model"), config.get("base_url"))
 
     async def _run():
-        # Store main event loop for tools that need to schedule async work
+        # Store main event loop for tools that need to schedule async work,
+        # and for the scheduler's cron-delivery threads (asyncio.run there
+        # builds a throwaway loop whose cross-loop futures never resolve).
         from tools import send_message_tool
-        send_message_tool.set_loop(asyncio.get_event_loop())
+        from core.services import scheduler
+        _loop = asyncio.get_event_loop()
+        send_message_tool.set_loop(_loop)
+        scheduler.set_main_loop(_loop)
 
         connected = await platform_adapter.start()
         if not connected:

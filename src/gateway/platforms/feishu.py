@@ -234,13 +234,29 @@ class FeishuAdapter(BasePlatformAdapter):
         logger.info("[Feishu] %s from %s: %s (media=%d)",
                     "Group" if is_group else "DM", chat_id, text[:100], len(media_urls))
 
-        await self._emit_message(MessageEvent(
+        event = MessageEvent(
             text=text, chat_id=chat_id, msg_id=message_id,
             sender_id=user_id, is_group=is_group,
             chat_type=effective_chat_type,
             raw=data,
             media_urls=media_urls, media_types=media_types,
-        ))
+        )
+        # Out-of-band control plane (same as WeCom): a stop intent interrupts
+        # the running turn directly; any other mid-turn message steers it.
+        # Going straight to the queue would KILL the running turn instead —
+        # handle_message interrupts first. Steer-False = no active turn, fall
+        # through so a normal turn starts.
+        from gateway.commands import is_stop_intent
+        if is_stop_intent(text) and self._on_interrupt is not None:
+            await self._on_interrupt(event)
+            return
+        if self._on_steer is not None:
+            try:
+                if await self._on_steer(event):
+                    return
+            except Exception as e:
+                logger.warning("[Feishu] Steer handler failed: %s", e)
+        await self._emit_message(event)
 
     @staticmethod
     def _extract_text(message_type: str, raw_content: str) -> str:

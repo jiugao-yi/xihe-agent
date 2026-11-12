@@ -670,6 +670,11 @@ class WeComAdapter(BasePlatformAdapter):
         if self._is_duplicate(msg_id):
             return
         self._reply_req_ids[msg_id] = self._payload_req_id(payload)
+        # Bounded: one entry per inbound message would grow for the process
+        # lifetime on a months-long gateway — evict the oldest half at the cap.
+        if len(self._reply_req_ids) > DEDUP_MAX:
+            for old in list(self._reply_req_ids)[:DEDUP_MAX // 2]:
+                self._reply_req_ids.pop(old, None)
 
         sender = body.get("from") if isinstance(body.get("from"), dict) else {}
         sender_id = str(sender.get("userid") or "").strip()

@@ -108,6 +108,73 @@ def test_final_finished_message_contains_only_content():
     assert finished[-1] == "the actual reply"
 
 
+def test_oversize_reply_closes_with_tail_window():
+    """WeCom stream: content is REPLACE-per-frame and capped — previews are
+    lossy chunks and the closing frame carries the tail window with
+    finish=True (pre-fix this path never sent finish at all → the message
+    was stuck "generating")."""
+    adapter = _FakeAdapter()
+    c = StreamConsumer(adapter, chat_id="c1",
+                       config=StreamConsumerConfig(max_message_length=600))
+    reply = ("A" * 420) + "\n\n" + ("B" * 420) + "\n\ntail-marker"
+    c.on_delta(reply, kind="content")
+    _run(c)
+
+    previews = [t for t, fin in adapter.updates if not fin]
+    assert previews, "oversize reply must stream capped previews"
+    assert all(len(t) <= 500 for t in previews)
+    finished = [t for t, fin in adapter.updates if fin]
+    assert finished and finished[-1] == reply[-500:]  # capped tail window
+    assert "tail-marker" in finished[-1]
+
+
+def test_oversize_reply_edit_transport_sends_full_body():
+    """Edit transport (no send_stream): the final edit must carry the FULL
+    pre-split original — chunk previews replace each other, so anything not
+    re-sent in the closing edit is lost from the delivered message."""
+    class _EditAdapter:
+        def __init__(self):
+            self.bodies = []
+
+        async def send(self, chat_id, content, reply_to_msg_id=None):
+            from gateway.platforms.base import SendResult
+            self.bodies.append(content)
+            return SendResult(success=True, message_id="m1")
+
+        async def edit_message(self, chat_id, message_id, content):
+            from gateway.platforms.base import SendResult
+            self.bodies.append(content)
+            return SendResult(success=True)
+
+    adapter = _EditAdapter()
+    c = StreamConsumer(adapter, chat_id="c1",
+                       config=StreamConsumerConfig(max_message_length=600))
+    reply = ("A" * 420) + "\n\n" + ("B" * 420) + "\n\ntail-marker"
+    c.on_delta(reply, kind="content")
+    _run(c)
+
+    assert adapter.bodies[-1] == reply  # head intact — nothing lost
+    assert "tail-marker" in adapter.bodies[-1]
+
+
+def test_process_only_turn_closes_with_frozen_body():
+    """Process-only turn (no content phase): the frame must CLOSE with the
+    terminal body — an open frame hangs "generating" forever in WeCom; the
+    frozen body drops the reasoning gist (intermediate noise once the reply
+    exists) and keeps the tool record (2026-11 review)."""
+    adapter = _FakeAdapter()
+    c = StreamConsumer(adapter, chat_id="c1",
+                       config=StreamConsumerConfig(edit_interval=0.05))
+    c.on_tool_start("terminal", '{"command": "Clear-RecycleBin -Force"}')
+    _run(c)
+
+    finished = [t for t, fin in adapter.updates if fin]
+    assert finished, "process-only turn must close its frame"
+    assert finished[-1].startswith("🧠 执行过程")  # terminal header
+    assert "处理中" not in finished[-1]
+    assert "terminal" in finished[-1]              # feed kept as-is (desktop parity)
+
+
 def test_pure_content_has_no_process_frame():
     adapter = _FakeAdapter()
     c = StreamConsumer(adapter, chat_id="c1",
@@ -191,7 +258,12 @@ def test_cut_freezes_message_and_continuation_opens_a_new_one():
 
     frozen_id = adapter.ids[0]
     assert "terminal" in adapter.updates[0][0]
-    assert adapter.updates[0][1] is False          # frozen, not finished
+    assert adapter.updates[0][1] is False          # pre-cut live preview
+    # The cut's closing flush: same stream, finish=True — the frozen frame is
+    # finished (an unfinished frame would hang "generating" forever in WeCom).
+    assert "terminal" in adapter.updates[1][0]
+    assert adapter.updates[1][1] is True
+    assert adapter.ids[1] == frozen_id
     # cut flushes the pending body once on the old stream, then rotates the id:
     # only that flush may follow the pre-cut update
     assert frozen_id not in adapter.ids[2:], "old stream must stay dead"

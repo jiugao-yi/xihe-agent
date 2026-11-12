@@ -44,6 +44,12 @@ def _check_send_message() -> bool:
     return _adapter is not None
 
 
+def _check_media_send() -> bool:
+    """Media/file delivery needs an adapter that can carry attachments — the
+    gateway platforms do; serve's text-only conversation bridge does not."""
+    return _adapter is not None and bool(getattr(_adapter, "supports_media", False))
+
+
 def _run_async(coro, timeout: float = 30.0):
     """Run an async coroutine from a sync worker thread via the main event loop."""
     import asyncio
@@ -195,38 +201,6 @@ def _send_file(args: dict, **kw) -> str:
 
 
 registry.register(
-    name="send_file",
-    schema={
-        "type": "function",
-        "function": {
-            "name": "send_file",
-            "description": (
-                "Send a local file (report.xlsx / report.docx / archive...) to "
-                "the current chat or a specific chat. If chat_id is not "
-                "provided, sends to the current conversation."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "file_path": {"type": "string",
-                                  "description": "Local path of the file to send"},
-                    "chat_id": {"type": "string",
-                                "description": "Target chat ID (optional, uses current chat if not provided)"},
-                    "caption": {"type": "string",
-                                "description": "Optional caption sent before the file"},
-                },
-                "required": ["file_path"],
-            },
-        },
-    },
-    handler=lambda args, **kw: _send_file(args, **kw),
-    path_params=("file_path",),
-    check_fn=_check_send_message,
-    toolset="communication",
-    subagent_blocked=True,
-)
-
-registry.register(
     name="send_message",
     schema={
         "type": "function",
@@ -285,7 +259,7 @@ registry.register(
     },
     handler=lambda args, **kw: _send_image(args, **kw),
     path_params=("image_path",),
-    check_fn=_check_send_message,
+    check_fn=_check_media_send,
     toolset="communication",
     subagent_blocked=True,
 )
@@ -325,7 +299,7 @@ registry.register(
     },
     handler=lambda args, **kw: _send_file(args, **kw),
     path_params=("file_path",),
-    check_fn=_check_send_message,
+    check_fn=_check_media_send,
     toolset="communication",
     subagent_blocked=True,
 )

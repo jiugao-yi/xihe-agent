@@ -95,6 +95,10 @@ class BasePlatformAdapter(ABC):
 
     # Subclass sets this — used for config lookup and logging
     name: str = "base"
+    # Media/file delivery capability (send_image / send_document). Serve's
+    # text-only conversation bridge overrides this to False, which hides the
+    # media send tools there via their check_fn.
+    supports_media: bool = True
 
     def __init__(self, config: dict, on_message: MessageCallback = None):
         """
