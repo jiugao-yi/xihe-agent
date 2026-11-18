@@ -2,6 +2,10 @@
 
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
+## 已搁置：网络抓包 capability（2026-11-17 整体回退，需求错位）
+
+[[0069_network-capture-capability-design]] 承载全部设计结论、踩坑清单与重启蓝图（supervisor/worker 子进程模型修 mitmproxy ctx 单例；proxy/local/reverse 三模式；local spec 进程匹配语法真相；DNS/CA/全机拦截事故）。回退原因：用户真实需求是**传输层连接 + 全量报文内容**，已实现的 HTTP 语义面不覆盖；TCP 观测的 payload 策略（SSH/TLS 密文 vs 明文协议）未定义。CA 已装（CurrentUser\Root）且 mitmproxy 12.3.1 仍在环境；代码副本在仓库外临时归档（非永久）。重启前必须先定需求边界（HTTP 面 vs 传输层+payload）。
+
 ## 已完成：全项目审查加固 38 项 + R3 tool↔tool 归零 + 企微时间线重设计（2026-11-11，pytest 660 绿 + tsc/build 绿）
 
 [[0066]] [[0067]] [[0068]] 三页沉淀。**企微时间线契约**：帧旋转（相位切换/审批定格时旧帧 finish=True + 新段新 stream_id，任何正文不再被改写）、终态过程帧（🧠 执行过程，💭 去除、工具行保留）、收尾帧携带全量体（WeCom 尾窗/edit 全量）；**MidturnHub 双存储**（clarify 单槽 + 审批 id 共存——并行读组/子代理不再互答 busy）；**审批 cwd 双候选**（RESOLVED 绝对 + cwd 相对，fail-closed）。**加固要点**：sandbox _SafeModule（RP safer_getattr default=None 静默退化陷阱）、execute_code deny-stub、config allowlist 补 web/browser/cli/redact、agent 早退持久化/压缩计数门、cron set_main_loop + TurnCallbacks + CLI 内联 + set_scheduler_allowed 哨兵、desktop supervisor 守卫/剪贴板/git -z。**R3**：tool↔tool import 归零（term_tap/local_tap/delegation/vision/browser_env/url_guard 迁 core）。**已知边界**：企微气泡无原生折叠（单行摘要为等价形态）；/reset 不清长期记忆（memories.json）。

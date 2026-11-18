@@ -2,6 +2,11 @@
 
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
+
+## 2026-11-17
+
+- **新增 Insight + 功能回退** [[0069_network-capture-capability-design]] — 网络抓包 capability（HTTP/HTTPS/WS 出入参；proxy/local/reverse 三模式，嵌入 mitmproxy 12.3.1）端到端验证通过后**整体回退**（需求错位：用户要传输层连接+全量报文内容，HTTP 面不覆盖）。insight 保留重启蓝图与踩坑清单：**mitmproxy ctx.master 进程全局单例**（一进程一 master → 每实例一 worker 子进程 + session-dir 文件协议 proxy.json/stats.json/flows.jsonl/stop.flag）；**local spec 语法真相 = 进程匹配**（名后缀/pid/正则/!排除，无 host/port 过滤，写错静默 0 流量；@后缀=监听地址）；**DNS 三层修法**（Chrome 内置 resolver UDP:53 被截 → xihe 浏览器 --disable-async-dns；dns_name_servers 不能在 Options ctor 期传——KeyError；留空走 addon 自动探测系统 DNS）；**CA 仅 CurrentUser\Root 即可**（LocalMachine 是误判，须核对指纹防陈旧信任）；**全机拦截事故**（远程桌面掉线/内网访问中断 → 浏览器场景一律 proxy 模式）；**孤儿防护**（worker 父进程看门狗 + 孤儿清扫 + stop.flag 统一优雅关停）。回退保留：browser_tool 的 sync_playwright lazy import（9c01a11 回归修复）；副本在仓库外临时归档。mitmproxy 12.3.1 仍在环境未卸载。
+
 ## 2026-11-11
 
 - **新增 Change** [[0066_wecom-stream-timeline-redesign]] [[0067_full-project-review-hardening]] [[0068_tool-import-zero-refactor]] + **订正 15 处**（0037 共存语义/cwd 双候选 ×5、0013 base 12→14、0046/0016 tap 路径、0042 下划线模块加注、0011 TurnCallbacks、0038 扁平 kwarg 加注、0009 cron 三机制加注、0023 allowlist 四段、index 0037 行）+ **缺口**：0066 页沉淀企微时间线、0067 沉淀审查加固、0068 沉淀 R3 重构（此前 wiki 零覆盖）。源头 = 全项目 review（6 角角 × 10 轮收敛）38 项修复 + 用户实测企微审批时间线反馈。pytest 652→660 绿 + tsc/build 绿。

@@ -227,6 +227,7 @@ def _start_pw():
     """Start a fresh Playwright instance. Returns the instance or None."""
     global _pw
     try:
+        from playwright.sync_api import sync_playwright
         _pw = sync_playwright().start()
         logger.info("Playwright started")
         return _pw

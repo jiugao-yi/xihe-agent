@@ -2,6 +2,9 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-11-17
+
+- **新增 Insight**: [[0069_network-capture-capability-design]] — 网络抓包 capability 回退复盘回写（用户明确"把上面相关的讨论和主要结论存储到wiki"；功能整体回退，代码副本存仓库外临时归档）。沉淀：supervisor/worker 子进程模型（mitmproxy ctx.master 全局单例根因）、session-dir 文件协议、proxy/local/reverse 三模式矩阵、local spec 进程匹配语法真相（无 host/port 过滤、@后缀=监听地址）、DNS 三层修法、CA CurrentUser\Root 结论、全机拦截事故（远程桌面/内网中断）、孤儿防护双保险、传输层 TCP 观测评估结论。同步 index.md（0069 行 + 页面数 67→68）、active.md（已搁置条目）、recent.md、lint-status.json。工作树仅余 browser_tool.py 的 sync_playwright lazy import（9c01a11 回归修复，保留）。
 ## 2026-11-02
 
 - **新增 Change**: [[0065_desktop-image-lightbox]] — 桌面全屏看图落地回写（用户明确"更新下wiki,把mermaid全屏这个坑记进去"）。功能面（lightbox 组件 + 四类图源接入）+ 核心踩坑（mermaid svg 含 `<br>` void 标签进 `<img>` 被 XML 严格解析拒载,XMLSerializer 重序列化 DOM 节点修复;Playwright+mermaid dist 复现方法存档;svg-as-image 外部资源安全边界）。[[0051_visualization-image-render]] 踩坑存档加指针 + frontmatter 关联。同步 index.md（0065 行,页面数 62→64 顺带修正 0064 漏更）、recent.md。total_pages 64。
