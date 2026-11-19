@@ -139,7 +139,7 @@ MCP_GUIDANCE = (
     "connect servers yourself."
 )
 
-# Items 1-7 — item 8 is appended by _coding_guidance() so its delegate_task
+# Items 1-8 — item 9 is appended by _coding_guidance() so its delegate_task
 # half never reaches agents that cannot call it.
 CODING_GUIDANCE = (
     "# Coding discipline\n\n"
@@ -157,7 +157,11 @@ CODING_GUIDANCE = (
     "hardcoded secrets). Validate untrusted inputs.\n"
     "7. **User consent before changes** — before editing, tell the user the "
     "changes you plan to make and why; implement only after they agree. "
-    "Read-only investigation needs no consent."
+    "Read-only investigation needs no consent.\n"
+    "8. **Write inside the workspace** — file writes default to the current "
+    "workspace: use relative paths, which anchor to it. Go outside ONLY when "
+    "the user explicitly gives an absolute path. Recalled memories suggesting "
+    "an output directory never override this default."
 )
 
 BEHAVIOR_RULES = (
@@ -429,9 +433,9 @@ def _coding_guidance(ctx: PromptCtx) -> Optional[str]:
         return None
     delegate = ("; delegate_task for multi-step or parallel work"
                 if "delegate_task" in ctx.tools else "")
-    item8 = ("8. **Plan + track** — todo for 3+ step tasks"
+    item9 = ("9. **Plan + track** — todo for 3+ step tasks"
              f"{delegate}. Self-review high-stakes conclusions before answering.")
-    return CODING_GUIDANCE + "\n" + item8
+    return CODING_GUIDANCE + "\n" + item9
 
 
 def _behavior_rules(ctx: PromptCtx) -> str:
