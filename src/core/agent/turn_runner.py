@@ -8,28 +8,19 @@ lives here, once:
 - agent construction (+ the api_key-missing diagnosis)
 - approval-key bucketing (workspace-bound conversations share the
   "approve and don't ask again" memory)
-- plan-mode outcome handling: persisting the approved plan, producing the
-  execution-turn message
 - late-steer policy is a pure decision here too (see LateSteer), while the
   entrypoint decides how to act on it (serve drops, gateway re-queues)
 
 Usage:
     runner = AgentTurnRunner(ctx, params, callbacks)
     result = runner.run()                       # blocks; thread-safe to call
-    if runner.plan_outcome:                     # plan turn approved
-        plan_path, exec_text = runner.plan_outcome
 """
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from core.agent.turn_layers import (
-    REGENERATE_HINT,
-    execution_message,
-    save_plan,
-)
+from core.agent.turn_layers import REGENERATE_HINT
 from core.session import SessionSource
 
 if TYPE_CHECKING:
@@ -69,14 +60,6 @@ class TurnResult:
         """Exit-reason-tagged closing text for non-completed turns (api
         errors / max-iterations return their message in ``text``)."""
         return self.text or ""
-
-
-@dataclass
-class PlanOutcome:
-    """An approved plan, persisted and packaged for an execution turn."""
-    body: str
-    path: Path | None
-    exec_text: str                    # send this as the next user message
 
 
 class AgentTurnRunner:
@@ -131,27 +114,3 @@ class AgentTurnRunner:
             logger.exception("turn failed (session=%s)", p.source.chat_id)
             self.result = TurnResult(error=str(e))
             return self.result
-
-    # ---- plan-mode outcome ----------------------------------------------
-
-    @property
-    def plan_approved(self) -> bool:
-        return bool(self.params.plan and self.agent is not None
-                    and getattr(self.agent, "plan_approved", False))
-
-    def plan_outcome(self) -> PlanOutcome | None:
-        """Persist the approved plan and package the execution turn. None
-        when this turn was not an approved plan turn (the plan text is the
-        turn's final reply, captured by run())."""
-        if not self.plan_approved:
-            return None
-        body = (self.result.text or "").strip() if self.result else ""
-        if not body:
-            return None
-        try:
-            path = save_plan(body)
-        except Exception:
-            logger.exception("plan save failed")
-            path = None
-        return PlanOutcome(body=body, path=path,
-                           exec_text=execution_message(body, path))

@@ -550,12 +550,6 @@ def run_turns_threaded(
                 cprint(f"Error: {e}", Ansi.RED, emit_func=emit_func)
                 final_result = None
             emitter.flush_buffer()
-            # Approved plan → persist it and queue the full-surface execution
-            # turn (the loop continues with the normal toolset restored).
-            outcome = runner.plan_outcome()
-            if outcome:
-                cprint("... executing approved plan", Ansi.DIM, emit_func=emit_func)
-                message_queue.append(outcome.exec_text)
 
             if on_turn_done:
                 on_turn_done(final_result)

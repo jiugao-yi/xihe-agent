@@ -15,7 +15,6 @@ from openai import OpenAI
 from core.agent.auxiliary_client import AuxiliaryClient
 from core.agent.compressor import ContextCompressor
 from core.agent.turn_layers import (
-    PLAN_SUBMIT_OPTIONS,
     PLAN_MODE_LAYER,
     REGENERATE_HINT,
 )
@@ -137,11 +136,8 @@ class XiheAgent:
             self.enabled_toolsets.add("base")
         # Turn-scoped prompt layer (core/agent/turn_layers.py); None on normal
         # turns. Set at chat() entry, injected at the API boundary, cleared in
-        # its finally. plan_approved/_plan_mode_live: the structured approval
-        # state for plan turns (see resolve_clarification).
+        # its finally.
         self._turn_layer: str | None = None
-        self.plan_approved = False
-        self._plan_mode_live = False
         self.delegate_depth = delegate_depth
         self.is_subagent = is_subagent
         self.system_prompt_override = system_prompt_override
@@ -582,11 +578,6 @@ class XiheAgent:
         """Deliver the user's answer (serve clarify frame / gateway inbound /
         CLI input). Empty id matches the single pending."""
         answer = str(answer).strip()
-        # Plan-mode approval: a structured click on the submit options, while
-        # a plan turn is live — recorded as a flag, never parsed from model
-        # text.
-        if self._plan_mode_live and answer == PLAN_SUBMIT_OPTIONS[0]:
-            self.plan_approved = True
         return self._midturn.resolve(question_id, answer)
 
     def _notify_clarify_result(self, qid: str, status: str,
@@ -782,8 +773,6 @@ class XiheAgent:
         stored user message stays the user's literal input.
         """
         self._turn_layer = PLAN_MODE_LAYER if plan_mode else turn_layer
-        self.plan_approved = False
-        self._plan_mode_live = plan_mode
         if plan_mode:
             saved_toolsets = self.enabled_toolsets
             self.enabled_toolsets = {"base"}
@@ -801,7 +790,6 @@ class XiheAgent:
             return final
         finally:
             self._turn_layer = None
-            self._plan_mode_live = False
             if plan_mode:
                 self.enabled_toolsets = saved_toolsets
 

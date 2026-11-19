@@ -568,17 +568,6 @@ class ChatMixin:
                         done["reason"] = exit_reason
                     if usage:
                         done["usage"] = usage
-                    outcome = runner.plan_outcome()
-                    if outcome:
-                        saved = f"\n\n📄 计划已保存：{outcome.path}" if outcome.path else ""
-                        done["text"] = (outcome.body + saved
-                                        + "\n\n▶ 开始按计划执行…")
-                        # The execution turn re-enters _handle_send (same
-                        # turn lock serializes it after this one): full
-                        # tool surface, plan as the contract.
-                        exec_cmd = dict(cmd, type="send", plan=False,
-                                        text=outcome.exec_text)
-                        asyncio.create_task(self._handle_send(ws, exec_cmd))
                     await self._safe_send(target, done)
             finally:
                 self._running_convs.discard(conv_id)

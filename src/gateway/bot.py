@@ -805,27 +805,6 @@ def run_gateway(args):
                 except Exception as e:
                     logger.exception("Failed to send queued media %s", item["path"])
 
-            # Approved plan → persist + auto-start the execution turn as a
-            # fresh message (full tool surface, plan as the contract).
-            outcome = runner.plan_outcome() if plan_requested else None
-            if outcome:
-                try:
-                    plan_path = outcome.path
-                    await platform_adapter.send(
-                        event.chat_id, f"📄 计划已保存：{plan_path}\n▶ 开始按计划执行…",
-                        reply_to_msg_id=event.msg_id)
-                except Exception:
-                    plan_path = None
-                _exec_event = MessageEvent(
-                    text=outcome.exec_text,
-                    chat_id=event.chat_id,
-                    msg_id=f"plan-exec-{time.monotonic_ns()}",
-                    sender_id=event.sender_id,
-                    is_group=event.is_group,
-                    chat_type=event.chat_type,
-                )
-                asyncio.create_task(handle_message(_exec_event))
-
         except Exception as e:
             logger.exception("Agent error")
             # Try reply first, then proactive
