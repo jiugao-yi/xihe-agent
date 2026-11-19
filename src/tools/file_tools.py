@@ -580,13 +580,17 @@ def _search_files(args: dict, **kw) -> str:
 
         if search_type == "filename":
             results = []
-            for f in interruptible_iter(root.rglob(pattern), every=64):
-                if len(results) >= max_results + search_offset:
-                    break
-                if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
-                    continue
-                rel = str(f.relative_to(root))
-                results.append({"path": rel, "type": "dir" if f.is_dir() else "file"})
+            if root.is_file():
+                if root.match(pattern):
+                    results.append({"path": root.name, "type": "file"})
+            else:
+                for f in interruptible_iter(root.rglob(pattern), every=64):
+                    if len(results) >= max_results + search_offset:
+                        break
+                    if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
+                        continue
+                    rel = str(f.relative_to(root))
+                    results.append({"path": rel, "type": "dir" if f.is_dir() else "file"})
 
             total = len(results)
             results = results[search_offset:search_offset + max_results]
@@ -605,13 +609,20 @@ def _search_files(args: dict, **kw) -> str:
             include_globs = [g.strip() for g in file_pattern.split(",") if g.strip()]
             context_lines = int(args.get("context", 2))
 
+            # A file target searches just that file — rglob only walks
+            # directories and would silently return nothing for a file path.
+            # Naming a file is explicit intent: skip-dir/include filters are
+            # bypassed, the binary/size guards still apply.
+            single_file = root.is_file()
+            candidates = [root] if single_file else root.rglob("*")
+
             if output_mode == "files_only":
                 results = []
                 seen = set()
-                for f in interruptible_iter(root.rglob("*"), every=16):
+                for f in interruptible_iter(candidates, every=16):
                     if len(results) >= max_results + search_offset:
                         break
-                    if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
+                    if not single_file and any(part in _SKIP_SEARCH_DIRS for part in f.parts):
                         continue
                     if not f.is_file():
                         continue
@@ -633,12 +644,12 @@ def _search_files(args: dict, **kw) -> str:
                         else:
                             exact_names.add(g.lower())  # exact filename
                     file_ext = f.suffix.lower().lstrip(".")
-                    if has_star or file_ext in suffixes or f.name.lower() in exact_names:
+                    if single_file or has_star or file_ext in suffixes or f.name.lower() in exact_names:
                         try:
                             with open(f, "r", encoding="utf-8", errors="replace") as fh:
                                 for line in fh:
                                     if regex.search(line):
-                                        rel = str(f.relative_to(root))
+                                        rel = root.name if single_file else str(f.relative_to(root))
                                         if rel not in seen:
                                             seen.add(rel)
                                             results.append({"path": rel})
@@ -659,8 +670,8 @@ def _search_files(args: dict, **kw) -> str:
 
             if output_mode == "count":
                 counts = {}
-                for f in interruptible_iter(root.rglob("*"), every=16):
-                    if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
+                for f in interruptible_iter(candidates, every=16):
+                    if not single_file and any(part in _SKIP_SEARCH_DIRS for part in f.parts):
                         continue
                     if not f.is_file():
                         continue
@@ -682,12 +693,12 @@ def _search_files(args: dict, **kw) -> str:
                         else:
                             exact_names.add(g.lower())  # exact filename
                     file_ext = f.suffix.lower().lstrip(".")
-                    if has_star or file_ext in suffixes or f.name.lower() in exact_names:
+                    if single_file or has_star or file_ext in suffixes or f.name.lower() in exact_names:
                         try:
                             with open(f, "r", encoding="utf-8", errors="replace") as fh:
                                 c = sum(1 for line in fh if regex.search(line))
                                 if c > 0:
-                                    counts[str(f.relative_to(root))] = c
+                                    counts[root.name if single_file else str(f.relative_to(root))] = c
                         except Exception:
                             continue
                 if is_interrupted():
@@ -711,19 +722,22 @@ def _search_files(args: dict, **kw) -> str:
                 else:
                     exact_names.add(g.lower())
 
-            match_files = []
-            for f in interruptible_iter(root.rglob("*"), every=64):
-                if len(results) >= max_results + search_offset:
-                    break
-                if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
-                    continue
-                if not f.is_file():
-                    continue
-                file_ext = f.suffix.lower().lstrip(".")
-                if has_star or file_ext in suffixes or f.name.lower() in exact_names:
-                    if f not in seen_files:
-                        seen_files.add(f)
-                        match_files.append(f)
+            if single_file:
+                match_files = [root]
+            else:
+                match_files = []
+                for f in interruptible_iter(root.rglob("*"), every=64):
+                    if len(results) >= max_results + search_offset:
+                        break
+                    if any(part in _SKIP_SEARCH_DIRS for part in f.parts):
+                        continue
+                    if not f.is_file():
+                        continue
+                    file_ext = f.suffix.lower().lstrip(".")
+                    if has_star or file_ext in suffixes or f.name.lower() in exact_names:
+                        if f not in seen_files:
+                            seen_files.add(f)
+                            match_files.append(f)
 
             for f in interruptible_iter(match_files, every=16):
                 if len(results) >= max_results + search_offset:
@@ -738,7 +752,7 @@ def _search_files(args: dict, **kw) -> str:
                 except Exception:
                     continue
 
-                rel = str(f.relative_to(root))
+                rel = root.name if single_file else str(f.relative_to(root))
                 for i, line in enumerate(file_lines):
                     if regex.search(line):
                         start = max(0, i - context_lines)
@@ -1018,6 +1032,7 @@ registry.register(
             "name": "search_files",
             "description": (
                 "Search file contents (regex) or find files by name (glob pattern). "
+                "path may be a directory or a single file. "
                 "Use this instead of grep/rg/find in terminal. "
                 "For exploring project structure, use directory_tree instead."
             ),
@@ -1025,7 +1040,7 @@ registry.register(
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "description": "Search pattern (regex for content, glob for filename)"},
-                    "path": {"type": "string", "description": "Root directory to search (default: .)"},
+                    "path": {"type": "string", "description": "Directory to search; a single file searches just that file (default: .)"},
                     "type": {"type": "string", "enum": ["content", "filename"], "description": "Search type (default: content)"},
                     "include": {"type": "string", "description": "File glob patterns, comma-separated (default: common code files)"},
                     "max_results": {"type": "integer", "description": "Max results (default: 30)"},

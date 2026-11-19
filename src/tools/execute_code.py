@@ -138,7 +138,7 @@ _TOOL_STUBS = {
     "search_files": (
         "search_files",
         'pattern: str, path: str = ".", search_type: str = "content"',
-        '"""Search files by content (regex) or filename (glob)."""',
+        '"""Search files by content (regex) or filename (glob). path may be a directory or a single file."""',
         '{"pattern": pattern, "path": path, "type": search_type}',
     ),
     "patch": (
