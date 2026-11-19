@@ -3,6 +3,10 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-11-19
+
+- **新增 Change + 订正 ×2** [[0070_plan-mode-contract-redesign]] — **plan mode 契约重设计**（事故驱动：plan 轮 30 迭代打满时用户点「批准执行」，模型没机会输出计划正文，cap 兜底文案被 `plan_outcome` 不加校验地 `save_plan` 成"已批准的计划"并自动启动执行轮，执行轮靠同会话历史自愈自行实现——[[0053]] 已知边界预言应验且权重定错）。新契约：**方案=轮最终回复直接给用户**（不自动落盘、不自动启动执行轮、无 clarify 提交门；落盘/执行只在用户后续消息明确要求时发生）；**内容密度=大方案**（`PLAN_MODE_LAYER` 重写：方向+关键决策+取舍，少量定向读，不深挖文件/行级细节）；删除 save_plan/execution_message/PlanOutcome/plan_approved + 三入口自动执行段。roster 保持 base（曾做 plan_base=base−todo−run_sandbox_code，用户定调 base 全只读后撤销）。**沙箱绕过洞知情接受存档**：run_sandbox_code 的 RPC 面=SANDBOX_ALLOWED_TOOLS∩模型传参（空则全量白名单），roster 不参与；approvals mode:auto/allow 规则/审批记忆下 plan 轮可经沙箱写文件，波及所有受限 roster——用户定调靠审批配置兜底不改 execute_code。顺带确认并同日修复 search_files 对文件路径静默 0 结果 bug（content 分支 root.rglob 对非目录返回空迭代器，假阴性——修法=四种模式对单文件目标直接搜该文件，绕过 skip-dir/include 过滤，binary/size 守卫保留；L1 用例 6 项）。订正 0052（plan_outcome/执行轮发起表行/决策 3/决策 6/排查指引五处改写为新契约）+ 0053（页首 ⚠️ 注记 + 已知边界标注 2026-11-18 应验）。test_plan_mode 重写 4 项；pytest 656 绿。需重启 serve/gateway。
+
 ## 2026-11-17
 
 - **新增 Insight + 功能回退** [[0069_network-capture-capability-design]] — 网络抓包 capability（HTTP/HTTPS/WS 出入参；proxy/local/reverse 三模式，嵌入 mitmproxy 12.3.1）端到端验证通过后**整体回退**（需求错位：用户要传输层连接+全量报文内容，HTTP 面不覆盖）。insight 保留重启蓝图与踩坑清单：**mitmproxy ctx.master 进程全局单例**（一进程一 master → 每实例一 worker 子进程 + session-dir 文件协议 proxy.json/stats.json/flows.jsonl/stop.flag）；**local spec 语法真相 = 进程匹配**（名后缀/pid/正则/!排除，无 host/port 过滤，写错静默 0 流量；@后缀=监听地址）；**DNS 三层修法**（Chrome 内置 resolver UDP:53 被截 → xihe 浏览器 --disable-async-dns；dns_name_servers 不能在 Options ctor 期传——KeyError；留空走 addon 自动探测系统 DNS）；**CA 仅 CurrentUser\Root 即可**（LocalMachine 是误判，须核对指纹防陈旧信任）；**全机拦截事故**（远程桌面掉线/内网访问中断 → 浏览器场景一律 proxy 模式）；**孤儿防护**（worker 父进程看门狗 + 孤儿清扫 + stop.flag 统一优雅关停）。回退保留：browser_tool 的 sync_playwright lazy import（9c01a11 回归修复）；副本在仓库外临时归档。mitmproxy 12.3.1 仍在环境未卸载。

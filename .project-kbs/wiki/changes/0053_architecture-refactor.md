@@ -24,6 +24,8 @@ related_insights:
 
 # 架构重构——plan mode/turn_layers/AgentTurnRunner 三层收敛 + office 工具集 + 技能/终端整备
 
+> ⚠️ **2026-11-19**：plan mode 契约已重设计——clarify 结构化批准、批准后自动执行轮、计划落盘（`save_plan`/`PlanOutcome`）全部删除，plan 轮以方案文本直接回复用户为终点，见 [[0070_plan-mode-contract-redesign]]。本文第 4/9 批次、关键决策「结构化批准」节与「已知边界」描述的是旧契约。
+
 ## 摘要
 
 多轮推进的架构整备批次（2026-09-15/17，六个提交）：harness 级 plan mode（roster 物理限制 + 结构化批准）、turn 级提示层统一机制（turn_layers）、三模式 turn 编排收敛（AgentTurnRunner）、chat() 巨型函数拆分、office 工具集（Excel/Word）、终端体系整备（agent 终端收敛 + ShellPanel 本地终端）、技能体系重整（visualization/code-review 落地，software-development 7→4 再并入）。pytest 584 绿 + tsc 0 错 + 桌面 build 绿。分层设计见 [[0052_three-mode-architecture]]。
@@ -61,4 +63,4 @@ pytest 584 passed / 20 skipped（含新增 test_serve_assembly 启动冒烟、te
 ## 已知边界
 
 - serve 组装路径（add_routes）原为 pytest 盲区——已补真实启动冒烟，但更细的逐端点行为仍靠 E2E。
-- Runner.plan_outcome 依赖 chat 返回文本即计划正文；模型若在批准后追加非计划文本会一并落盘（低危，文案约束兜底）。
+- Runner.plan_outcome 依赖 chat 返回文本即计划正文；模型若在批准后追加非计划文本会一并落盘（低危，文案约束兜底）。**2026-11-18 应验且更重**：迭代上限恰在批准时耗尽，cap 兜底文案被当计划落盘并自动启动执行轮——契约重设计见 [[0070_plan-mode-contract-redesign]]。

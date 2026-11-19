@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 68 · 原始快照: 10
+- 页面数: 69 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -64,6 +64,7 @@ _暂无_
 - [0066 企微时间线重设计](changes/0066_wecom-stream-timeline-redesign.md) — 相位旋转（内容帧完结再开过程帧，叙述不再被吸收）+ cut 定格 finish=True + 终态过程帧（🧠 执行过程，原样 feed 对齐桌面 trace）+ 收尾帧全量体（WeCom 尾窗/edit 全量）+ MidturnHub 双存储（clarify 单槽 + 审批 id 共存）（2026-11-11）
 - [0067 全项目审查加固](changes/0067_full-project-review-hardening.md) — 6 角角 review × 10 轮收敛，38 项闭环：沙箱 _SafeModule 逃逸封死（RP safer_getattr default=None 退化陷阱）、execute_code deny-stub、config allowlist 补 5 节 + prefill 移除、审批 cwd 双候选、agent 早退持久化/压缩计数门/per-session compressor、cron set_main_loop + TurnCallbacks + 内联执行 + 哨兵、desktop supervisor 守卫/剪贴板/git -z（2026-11-11）
 - [0068 R3 重构——tool↔tool import 归零](changes/0068_tool-import-zero-refactor.md) — 10 条边消除：term_tap/local_tap/delegation/vision/browser_env/url_guard 迁 core、interaction.ask_clarify 扩展；原则=语义域整搬不拆散、消费方别名零改动、无兼容 shim（2026-11-11）
+- [0070 plan mode 契约重设计](changes/0070_plan-mode-contract-redesign.md) — 事故（cap 撞批准，兜底文案被当计划落盘并自动执行）驱动：方案=轮最终回复直接给用户，删除 clarify 提交门/save_plan/自动执行轮；PLAN_MODE_LAYER 重写为大方案密度；roster 保持 base；沙箱 roster 绕过洞知情接受存档（2026-11-19）
 - [0021 CLI hybrid TUI](changes/0021_cli-hybrid-tui.md) — **功能点**:hybrid REPL(空闲 prompt-toolkit + 处理中 msvcrt steer)、cwd 注入、fresh-by-default、来晚 steer 自动续跑、CODING_GUIDANCE 7 点、日志 file_level、新依赖 prompt_toolkit+textual(2026-07-31)
 - [0027 xihe-desktop ClaudeRunner 长驻 stream-json 重写](changes/0027_desktop-claude-longlived-rewrite.md) — **重构**:每轮新进程 → 一会话一长驻进程(stdin 跨轮喂 NDJSON)，省 ~5s 启动 + 复用 prompt-cache；热路径(stdin 多轮) + 冷路径(进程死后 `--resume` 续同会话)双路径实测通过；新增 dispose 补 deleteConversation 缺口(2026-08-12)
 - [0033 专家 Agent 落地 + 工具集目录重构](changes/0033_specialist-toolset-overhaul.md) — **功能点**:agents section → 每专家一文件 + serve CRUD + 桌面编辑器(chips/待重启徽标)；skills「不选=不配置」空集语义修复；工具集 14 平铺组(删组合预设/includes/browser_scripts、core 四拆、agent 拆 skills)；itsm.yaml 迁移；e2e 28 项 + pytest 12 + 桌面 build 全绿(2026-08-16)

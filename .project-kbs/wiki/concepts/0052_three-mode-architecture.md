@@ -14,9 +14,10 @@ tags:
   - refactor
 status: active
 created: 2026-09-17
-updated: 2026-09-17
+updated: 2026-11-19
 related_pages:
   - wiki/changes/0053_architecture-refactor.md
+  - wiki/changes/0070_plan-mode-contract-redesign.md
   - wiki/concepts/0046_shared-session-terminal.md
   - wiki/concepts/0025_desktop-control-plane.md
 ---
@@ -32,7 +33,7 @@ related_pages:
    │  解析出 AgentTurnParams + TurnCallbacks
    ▼
 AgentTurnRunner（core/agent/turn_runner.py，147 行）
-   │  build_agent / run / plan_outcome
+   │  build_agent / run
    ▼
 XiheAgent（core/agent/agent.py）
    │  chat() 门面 → _chat_turn() 轮体 → _dispatch_tools()
@@ -63,7 +64,7 @@ SharedContext（core/context.py）
 - `AgentTurnParams`：入口解析产出的统一输入（source/text/cwd/plan/regenerate/approval_key）。
 - `__init__(ctx, params, callbacks, agent=None)`：**构造即就绪**——传入 agent 则复用（CLI 长生命周期实例交接）；未传则**立即**经 `ctx.create_agent` 构造（构造错误即刻暴露，serve 据此发 onboarding WS 事件）。构造好的 Runner 恒处可 run 状态，无"未就绪"中间态。
 - `run() -> TurnResult`：调 `agent.chat`，结果归一（text/exit_reason/usage/error）。
-- `plan_outcome() -> PlanOutcome | None`：plan 轮批准后（结构化批准——用户点 clarify 卡「批准执行」，`resolve_clarification` 置位 `plan_approved`，**零文本解析**）落盘计划到 `AGENT_HOME/scratch/plans/` 并产出执行轮消息文本。
+- plan 轮无批准后编排（2026-11-19 契约，[[0070_plan-mode-contract-redesign]]；旧 `plan_outcome()`/`PlanOutcome` 已删除）：**方案=轮最终回复直接给用户**，不落盘、不自动启动执行轮；落盘/执行由用户后续消息驱动。
 - Runner **不实现任何 turn 内逻辑**——它把 params/callbacks 接到 agent 上跑一轮，归一结果。
 
 ### 入口层——协议翻译与投递
@@ -74,25 +75,24 @@ SharedContext（core/context.py）
 | 回调载体 | Emitter（→队列→WS） | _CliEmitter（→console） | 闭包（→跨线程适配器投递） |
 | turn 串行化 | `_turn_lock` | 单线程 | `_get_session_lock` |
 | 流式 | Emitter→WS 帧 | 缓冲→markdown 渲染 | StreamConsumer→平台消息编辑 |
-| plan 执行轮发起 | `create_task` 重入 _handle_send | `message_queue.append` | 合成 MessageEvent 重入 |
 | 特有 | attach/grace/断线宽限 | 消息队列续跑 | ACK/late-steer 重排队 |
 
 ## 关键决策与理由
 
 1. **构造即就绪（不在 Runner 上留 build_agent 两步仪式）**：serve 需要构造错误提前发 WS onboarding 事件——从 `__init__` 抛与从 `prepare()` 抛对 try/catch 无区别，两步仪式纯增噪音。CLI 复用长实例走 `agent=` 参数，构造器单一形态。
 2. **turn 层 API 边界注入而非改 messages[0]**：messages[0] 会被持久化——曾因 plan layer 借道 messages[0] 而泄漏进历史（后续普通轮把轮级指令当常驻指令读）。与 memory 快照同机制后，崩溃/中断也不泄漏。
-3. **plan 批准走结构化 clarify 而非文本标记**：旧协议模型输出 `PLAN_APPROVED` 行 + 入口正则解析——模型服从性依赖 + 正文引用误触发。新协议：模型调 clarify 提交，用户点击产生**确定性输入**，`resolve_clarification` 仅在 plan 轮存活期且答案精确等于选项时置位标志。
+3. **plan 批准机制两代均废弃（2026-11-19 终态）**：第一代文本标记（`PLAN_APPROVED` 行 + 入口正则）有模型服从性依赖；第二代结构化 clarify（点「批准执行」置位 `plan_approved`，零文本解析）消灭了服从性问题，却引入新事故面——**批准与迭代上限相撞**时兜底文案被当计划落盘并自动执行（2026-11-18 实际发生）。终态：无批准环节，方案=轮最终回复直接给用户（[[0070_plan-mode-contract-redesign]]）。
 4. **CLI 保持长生命周期 agent**（不模仿 gateway per-message）：request_tools 扩权、todo 内存、steer 队列边界是 REPL 需要的实例态；gateway 的 per-message + hydrate 是 webhook 场景的 workaround，不是理想形态。构造门脸统一（同走 ctx 工厂），生命周期差异只是调用次数。
 5. **gateway late-steer 重排队 vs serve 丢弃**：消息渠道的 late steer 是真实用户输入必须回答；桌面的 late steer 多为多余（用户已转向）。政策不同是业务事实，注释已在两处说明。
-6. **gateway 三条发起新轮路径（send/steer 重排/plan-exec）不强制合并**：各自清理语义不同（steer 重排队无 pending 清理、plan-exec 继承 plan 标志关闭），合并需旗标参数反而劣化。
+6. **gateway 两条发起新轮路径（send/steer 重排）不强制合并**：各自清理语义不同（steer 重排队无 pending 清理），合并需旗标参数反而劣化。（原三条含 plan-exec，2026-11-19 随 plan 契约重设计删除，[[0070_plan-mode-contract-redesign]]）
 
 ## 排查指引
 
-- **plan 轮批准没反应**：检查 runner 所在入口是否读了 `agent.plan_approved`；模型是否调了 clarify（看轮 trace）；自由文本回答=修订意见不是批准。
+- **plan 轮没有批准环节**（2026-11-19 起）：方案=轮最终回复直接给用户；要执行/落盘需用户在会话里明确说（普通轮，方案在会话历史里）。方案没产出（迭代上限/中断）时重新发消息让模型出稿即可，无残留状态。
 - **重新生成答"我刚答过"**：确认走的是 `runner` 带 `regenerate=True`（桌面按钮两段确认后触发），REGENERATE_HINT 在 system 尾部。
 
 ## 相关
 
-- 变更记录：[[0053_architecture-refactor]]
-- 轮级层细节：core/agent/turn_layers.py（PLAN_MODE_LAYER/REGENERATE_HINT/PLAN_SUBMIT_OPTIONS）
+- 变更记录：[[0053_architecture-refactor]] / [[0070_plan-mode-contract-redesign]]
+- 轮级层细节：core/agent/turn_layers.py（PLAN_MODE_LAYER/REGENERATE_HINT）
 - 终端面板（agent 侧通道）：[[0046_shared-session-terminal]]

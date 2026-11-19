@@ -116,6 +116,8 @@ Forbidden (delete on sight, in existing code and in review): paraphrasing adjace
 
 核心逻辑（agent loop、后台/异步线程、静默降级路径）必须有日志，失败路径尤其如此——daemon 线程和 try/except 静默跳过的代码若不打日志，故障就完全不可见。级别约定：正常业务动作（触发了什么、写入了什么）`info`；失败/降级/丢弃 `warning`（带原因）；纯调试细节才用 `debug`。
 
+**print 禁令**：库代码（`core/`、`tools/`、gateway/serve 内部逻辑）的诊断输出一律走 `logging`，禁止 `print`。`print`/`cprint` 只允许出现在**交付面**——输出是给用户看的内容而非给开发者看的诊断：CLI 交互输出（`cli/cli.py` 的 cprint/TUI 渲染）、`app/main.py` 子命令与版本输出、`doctor.py` 诊断报告、`/resume` 交互选单、serve 启动 banner、logging 尚未配置前的 stderr 致命错误（如 api_key 缺失即退）。判断标准：这段文本是"交付内容"就 print/cprint，是"诊断信息"就 logging（带级别）。`scripts/`（独立工具）与测试不受此限。
+
 ## 项目知识库
 
 本项目使用 `.project-kbs/` 维护项目知识（架构决策、设计规范、踩坑经验）。**会话开始时请先阅读**：

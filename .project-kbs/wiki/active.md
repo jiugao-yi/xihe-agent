@@ -2,6 +2,10 @@
 
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
+## 已完成：plan mode 契约重设计（2026-11-19，pytest 656 绿）
+
+[[0070_plan-mode-contract-redesign]] 承载事故复盘与新契约。**plan 轮产出=方案文本直接回复用户**：不自动落盘（scratch/plans 机制删除）、不自动启动执行轮（三入口自动执行段删除）、无 clarify 提交门（plan_approved 机制删除）；落盘/执行由用户后续消息驱动。内容密度=大方案（PLAN_MODE_LAYER 重写：方向+关键决策+取舍，少量定向读）。roster 保持 base；**沙箱 roster 绕过洞知情接受**（approvals mode:auto/allow 规则下 plan 轮可经沙箱写文件，波及所有受限 roster，靠审批配置兜底——用户定调）。需重启 serve/gateway。
+
 ## 已搁置：网络抓包 capability（2026-11-17 整体回退，需求错位）
 
 [[0069_network-capture-capability-design]] 承载全部设计结论、踩坑清单与重启蓝图（supervisor/worker 子进程模型修 mitmproxy ctx 单例；proxy/local/reverse 三模式；local spec 进程匹配语法真相；DNS/CA/全机拦截事故）。回退原因：用户真实需求是**传输层连接 + 全量报文内容**，已实现的 HTTP 语义面不覆盖；TCP 观测的 payload 策略（SSH/TLS 密文 vs 明文协议）未定义。CA 已装（CurrentUser\Root）且 mitmproxy 12.3.1 仍在环境；代码副本在仓库外临时归档（非永久）。重启前必须先定需求边界（HTTP 面 vs 传输层+payload）。

@@ -2,6 +2,10 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-11-19
+
+- **新增 Change + 订正 ×2**: [[0070_plan-mode-contract-redesign]] — plan mode 契约重设计回写（用户明确"wiki更新下"；事故=2026-11-18 plan 轮迭代上限撞批准，cap 兜底文案被 plan_outcome 当计划落盘并自动启动执行轮）。新契约沉淀：方案=轮最终回复直接给用户（不落盘/不自动执行/无 clarify 门）+ 大方案内容密度 + roster 保持 base + 沙箱 roster 绕过洞知情接受（RPC 面=SANDBOX_ALLOWED_TOOLS∩模型传参，approvals auto/allow 规则/审批记忆下受限 roster 可经沙箱写文件，靠审批配置兜底——用户定调，不是遗漏）。订正 concept 0052（plan_outcome 节/执行轮发起表行/决策 3/决策 6/排查指引五处）+ change 0053（页首 ⚠️ 注记 + 已知边界标注 2026-11-18 应验）。同步 index.md（0070 行 + 页面数 68→69）、active.md、recent.md、lint-status.json。同批顺带修复 search_files 单文件目标静默 0 结果（file_tools.py 四模式直搜该文件 + schema/stub 描述 + tests/test_search_files.py 6 项），0070 页"附带确认"节同步为已修。
+
 ## 2026-11-17
 
 - **新增 Insight**: [[0069_network-capture-capability-design]] — 网络抓包 capability 回退复盘回写（用户明确"把上面相关的讨论和主要结论存储到wiki"；功能整体回退，代码副本存仓库外临时归档）。沉淀：supervisor/worker 子进程模型（mitmproxy ctx.master 全局单例根因）、session-dir 文件协议、proxy/local/reverse 三模式矩阵、local spec 进程匹配语法真相（无 host/port 过滤、@后缀=监听地址）、DNS 三层修法、CA CurrentUser\Root 结论、全机拦截事故（远程桌面/内网中断）、孤儿防护双保险、传输层 TCP 观测评估结论。同步 index.md（0069 行 + 页面数 67→68）、active.md（已搁置条目）、recent.md、lint-status.json。工作树仅余 browser_tool.py 的 sync_playwright lazy import（9c01a11 回归修复，保留）。
