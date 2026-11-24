@@ -84,6 +84,9 @@ class Emitter:
         # the tool_call frame's id for exact client-side pairing. Per-turn
         # Emitter, so the map dies with the turn (no unbounded growth).
         self._call_ring: dict[str, int] = {}
+        # Live span events buffered for the same flush cadence as deltas —
+        # one span_frames frame per tick instead of one frame per event.
+        self._span_buffer: list = []
 
     def on_delta(self, text, **kw) -> None:
         # ``text is None`` is the agent's segment-boundary sentinel (fired before
@@ -122,13 +125,13 @@ class Emitter:
         while True:
             time.sleep(0.05)
             with self._lock:
-                if not self._pending:
+                if not self._pending and not self._span_buffer:
                     return
                 if time.monotonic() - self._last_flush >= _DELTA_INTERVAL_S:
                     self._flush_locked()
 
     def _flush_locked(self) -> None:
-        """Emit + clear all buffered deltas. Caller holds ``_lock``."""
+        """Emit + clear all buffered deltas and span frames. Caller holds ``_lock``."""
         for (etype, by), chunks in self._pending.items():
             text = "".join(chunks)
             if not text:
@@ -144,7 +147,26 @@ class Emitter:
             event["turn_id"] = self._turn_id
             self._q.put(event)
         self._pending.clear()
+        if self._span_buffer:
+            frames = [self._build_span_frame(ev) for ev in self._span_buffer]
+            self._span_buffer.clear()
+            self._q.put({"type": "span_frames", "conv_id": self._conv_id,
+                         "turn_id": self._turn_id, "frames": frames})
         self._last_flush = time.monotonic()
+
+    @staticmethod
+    def _build_span_frame(ev: dict) -> dict:
+        frame = {"phase": ev["phase"], "seq": ev["seq"]}
+        if ev["phase"] == "start":
+            frame.update({"parent_seq": ev.get("parent_seq"), "kind": ev["kind"],
+                          "name": ev.get("name"), "started_at": ev.get("started_at")})
+            if ev.get("tool_goal"):
+                frame["tool_goal"] = ev["tool_goal"]
+        else:
+            frame["duration_ms"] = ev.get("duration_ms")
+        if ev.get("by"):
+            frame["by"] = ev["by"]
+        return frame
 
     def _emit(self, event: dict) -> None:
         with self._lock:
@@ -155,7 +177,7 @@ class Emitter:
             self._q.put(event)
 
     def on_tool_start(self, name: str, args: str, by: str = None,
-                      tool_call_id: str = None) -> None:
+                      tool_call_id: str = None, tool_goal: str = None) -> None:
         # `args` arrives FULL from the agent — slice for the wire, ring the
         # full copy for GET /toolargs (desktop fetches on expand). The ring
         # id rides both the tool_call and its tool_result frame so the desktop
@@ -165,15 +187,19 @@ class Emitter:
             self._call_ring[tool_call_id] = i
         event = {"type": "tool_call", "conv_id": self._conv_id,
                  "name": name, "args": args[:_WS_ARGS_LIMIT], "id": i}
+        if tool_goal:
+            event["tool_goal"] = tool_goal
         if by:
             event["by"] = by
         self._emit(event)
 
     def on_tool_result(self, name: str, result: str, elapsed: float,
-                       by: str = None, tool_call_id: str = None) -> None:
+                       by: str = None, tool_call_id: str = None,
+                       tool_goal: str = None) -> None:
         # Carries the tool's actual output (truncated), not the input summary.
         # `id` echoes the tool_call frame's ring id — the desktop pairs on it
-        # exactly (parallel same-name tools don't cross-match).
+        # exactly (parallel same-name tools don't cross-match). tool_goal rides the
+        # tool_call frame only; this param exists for gateway consumers.
         text = result if isinstance(result, str) else str(result)
         if len(text) > _WS_RESULT_LIMIT:
             text = text[:_WS_RESULT_LIMIT]
@@ -219,6 +245,31 @@ class Emitter:
         self._emit({"type": "clarify_resolved", "conv_id": self._conv_id,
                     "id": info.get("id"), "status": info.get("status"),
                     "answer": info.get("answer")})
+
+    def on_turn_trace(self, record: dict) -> None:
+        # Compact live timing event; the full span tree loads lazily via
+        # GET /convs/{conv_id}/timing/{turn_id} (same pattern as tool trace).
+        self._emit({"type": "turn_trace", "conv_id": self._conv_id,
+                    "turn_id": record.get("turn_id"),
+                    "total_ms": record.get("total_ms"),
+                    "status": record.get("status"),
+                    "attribution": record.get("attribution")})
+
+    def on_span_event(self, ev: dict) -> None:
+        # Live span events — buffered and flushed on the delta cadence (one
+        # span_frames frame per tick). Attached subagent subtrees skip the
+        # wire (they land post-hoc at child finish).
+        if ev.get("attach"):
+            return
+        with self._lock:
+            self._span_buffer.append(ev)
+            if len(self._span_buffer) >= 8:
+                self._flush_locked()
+            elif self._flusher is None or not self._flusher.is_alive():
+                self._flusher = threading.Thread(
+                    target=self._flush_loop, daemon=True,
+                    name=f"ws-span-flush-{self._turn_id[:8]}")
+                self._flusher.start()
 
     def finish(self) -> None:
         with self._lock:

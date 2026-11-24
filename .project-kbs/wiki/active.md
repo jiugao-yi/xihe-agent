@@ -2,6 +2,10 @@
 
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
+## 已完成：时序追踪功能 + goal 展示字段（2026-11-24，pytest 全量绿 + tsc 0 错）
+
+[[0071_timing-trace-feature]] 承载实现与数据模型（turn_traces 单事件表：kind 判别 + 稀疏 tool_call_id 关联键 + 双口径 duration/owned；goal 单一归宿 messages.tool_goal，时序表零冗余）。功能：live span_frames 实时时间线（子代理经 delegation 桥转发,`subagent-N/` 归属）、归因占比、瀑布/树形双视图、goal 全链路（schema required 注入 + 教学段 + messages 列 + JOIN 组装）、CLI 摘要与 `xihe trace`。[[0072_optional-meta-field-emission]] 沉淀三条教训（提示词教学承重/回放剥离致行为漂移/改名扫 keyword 失配——delegate 并行路径 TypeError 事故）。基线数据：最新一轮 378s=模型 304.7s(80.6%,26 调用)+工具 72.8s(单条 pytest 47.8s)+gap 0.45s——系统侧零浪费。需重启 serve/gateway。
+
 ## 已完成：plan mode 契约重设计（2026-11-19，pytest 656 绿）
 
 [[0070_plan-mode-contract-redesign]] 承载事故复盘与新契约。**plan 轮产出=方案文本直接回复用户**：不自动落盘（scratch/plans 机制删除）、不自动启动执行轮（三入口自动执行段删除）、无 clarify 提交门（plan_approved 机制删除）；落盘/执行由用户后续消息驱动。内容密度=大方案（PLAN_MODE_LAYER 重写：方向+关键决策+取舍，少量定向读）。roster 保持 base；**沙箱 roster 绕过洞知情接受**（approvals mode:auto/allow 规则下 plan 轮可经沙箱写文件，波及所有受限 roster，靠审批配置兜底——用户定调）。需重启 serve/gateway。

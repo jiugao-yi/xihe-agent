@@ -180,7 +180,7 @@ export function TurnTrace({
   return (
     <div
       onClick={onPanelClick}
-      className="w-full cursor-pointer rounded-xl border border-line bg-panel/60 text-xs text-ink-3"
+      className="w-full min-w-[500px] cursor-pointer rounded-xl border border-line bg-panel/60 text-xs text-ink-3"
     >
       <button
         type="button"
@@ -447,6 +447,9 @@ const ToolItem = memo(function ToolItem({ ev, child }: { ev: ToolEv; child?: boo
           )}>
             {ev.name}
           </span>
+          {ev.tool_goal && (
+            <span className="text-[11px] text-ink-3">{ev.tool_goal}</span>
+          )}
           {ev.approval ? <ApprovalBadge approval={ev.approval} /> : null}
           {ev.status === 'interrupted' ? (
             <span className="text-[10px] text-warning">已中断</span>

@@ -25,6 +25,7 @@ import { detectLanguage } from '../lib/lang'
 import { copyText } from '../lib/clipboard'
 import { localImgUrl } from '../lib/localImage'
 import { TurnTrace } from './TurnTrace'
+import { TimingTrace } from './TimingTrace'
 import { Markdown } from './Markdown'
 import { FileMention, type MentionCandidate } from './FileMention'
 import logoUrl from '../assets/logo.png'
@@ -667,9 +668,10 @@ function RegenButton({ index, pending, onRegenerate }: {
   )
 }
 
-const AssistantRow = memo(function AssistantRow({ m, i, running, pending, isRaw, copied, cbs }: {
+const AssistantRow = memo(function AssistantRow({ m, i, convId, running, pending, isRaw, copied, cbs }: {
   m: Message
   i: number
+  convId: string
   running: boolean
   pending: boolean
   isRaw: boolean
@@ -704,6 +706,10 @@ const AssistantRow = memo(function AssistantRow({ m, i, running, pending, isRaw,
             anchor={m.traceAnchor}
             onLoadTrace={cbs.onLoadTrace}
           />
+        )}
+        {m.timing && ((m.timing.totalMs ?? 0) > 0 ||
+                      (pending && (m.timing.spans?.length ?? 0) > 0)) && (
+          <TimingTrace convId={convId} timing={m.timing} />
         )}
         {m.pendingApproval && (
           <ApprovalCard
@@ -1229,9 +1235,9 @@ export function ChatPanel() {
   }
 
   /** Build (or reuse) the workspace's flat file+dir index: git ls-files first
-   *  (tracked files only — build noise stays out; dirs derive from path
-   *  prefixes), recursive listDir walk as the not-a-repo / no-git fallback.
-   *  Cached until fsVersion moves. */
+   *  (tracked + untracked-not-ignored — gitignore keeps build noise out; dirs
+   *  derive from path prefixes), recursive listDir walk as the not-a-repo /
+   *  no-git fallback. Cached until fsVersion moves. */
   async function mentionIndex(): Promise<{ files: string[]; dirs: string[] }> {
     const ws = mentionWs
     if (!ws) return { files: [], dirs: [] }
@@ -1473,6 +1479,7 @@ export function ChatPanel() {
                 <AssistantRow
                   m={m}
                   i={i}
+                  convId={activeConvId ?? ''}
                   running={running}
                   pending={pending}
                   isRaw={rawIds.has(m.id)}

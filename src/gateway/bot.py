@@ -650,8 +650,16 @@ def run_gateway(args):
                 except Exception as e:
                     logger.warning("clarify verdict send failed: %s", e)
 
-            def _tool_done_log(name, args, elapsed):
-                logger.info("Tool %s completed (%.1fs)", name, elapsed)
+            def _tool_done_log(name, args, elapsed, tool_goal=None):
+                logger.info("Tool %s completed (%.1fs)%s", name, elapsed,
+                            f" — {tool_goal}" if tool_goal else "")
+
+            # turn_complete fires inside the agent thread before chat() returns,
+            # so the record is ready when the join below completes.
+            _timing_record: list = []
+
+            def _turn_complete_cb(record):
+                _timing_record.append(record)
 
             def _run_agent():
                 nonlocal agent_result, agent_exception
@@ -667,6 +675,7 @@ def run_gateway(args):
                         approval_result=_approval_result_cb,
                         clarify_request=_clarify_request_cb,
                         clarify_result=_clarify_result_cb,
+                        turn_complete=_turn_complete_cb,
                     )
                     result = runner.run()
                     agent_result = result.text
@@ -738,6 +747,17 @@ def run_gateway(args):
                                 and stream_consumer.content_delivered)
             was_interrupted = getattr(agent, "_last_exit_reason", None) == "interrupted"
 
+            # Timing 摘要并入回复尾部（不独立发消息，避免刷屏/计费）；
+            # 阈值门控 —— 短轮次（默认 <10s）不出。
+            timing_tail = ""
+            if _timing_record:
+                from core.agent.trace import format_summary_line, should_show
+                rec = _timing_record[0]
+                if should_show(rec):
+                    line = format_summary_line(rec)
+                    if line:
+                        timing_tail = "\n\n" + line
+
             if was_interrupted:
                 # The turn was interrupted. Send a clear stop confirmation — the
                 # /stop ack already said "stopping"; this closes the loop once it
@@ -753,8 +773,9 @@ def run_gateway(args):
             elif not stream_delivered:
                 media_paths, clean_response = _extract_media_from_response(response)
 
-                if clean_response:
-                    for i, chunk in enumerate(_split_response(clean_response)):
+                body = (clean_response or "") + timing_tail
+                if body.strip():
+                    for i, chunk in enumerate(_split_response(body)):
                         # If ACK was sent, don't use reply_to (callback expired)
                         reply_to = event.msg_id if (i == 0 and not ack_sent) else None
                         await _send_text(event.chat_id, chunk,
@@ -775,6 +796,13 @@ def run_gateway(args):
                                                                  reply_to_msg_id=reply_to)
                     except Exception as e:
                         logger.warning("Failed to send media %s: %s", media_path, e)
+
+            elif timing_tail and stream_delivered:
+                # 流式已投递正文——摘要作为一条短消息收尾（仅超阈值慢轮次出现）
+                try:
+                    await _send_text(event.chat_id, timing_tail.strip())
+                except Exception as e:
+                    logger.warning("timing tail send failed: %s", e)
 
             from tools.send_message_tool import get_pending_media
             pending_items = get_pending_media()

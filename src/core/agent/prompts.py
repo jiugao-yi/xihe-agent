@@ -84,10 +84,10 @@ SESSION_SEARCH_GUIDANCE = (
 
 DELEGATE_GUIDANCE = (
     "# Delegation\n\n"
-    "Complex independent subtasks → delegate_task. Pass all context — subagents "
+    "Complex independent subtasks → delegate_sub_agent. Pass all context — subagents "
     "have no memory of your conversation.\n"
     "Multi-step work with no specialist covering it (refactor + tests, whole-file "
-    "translation, batch edits across files) → delegate_task too: every extra "
+    "translation, batch edits across files) → delegate_sub_agent too: every extra "
     "iteration in YOUR loop re-sends the full system prompt plus accumulated "
     "history, while a child's tool loop stays out of your context. Do it yourself "
     "only when it is a couple of direct calls."
@@ -109,7 +109,7 @@ EXTERNAL_AGENT_GUIDANCE = (
     "GPT/codex-style take or wants a second engine on the same problem.\n"
     "- Otherwise prefer external engines for deep reasoning, code/architecture "
     "review, or a second opinion you'd rather hand off.\n"
-    "- delegate_task (internal subagent) is the right pick for parallel work that "
+    "- delegate_sub_agent (internal subagent) is the right pick for parallel work that "
     "needs YOUR tools (browser/ssh/mcp/skills) — external engines do NOT have those."
 )
 
@@ -139,7 +139,7 @@ MCP_GUIDANCE = (
     "connect servers yourself."
 )
 
-# Items 1-8 — item 9 is appended by _coding_guidance() so its delegate_task
+# Items 1-8 — item 9 is appended by _coding_guidance() so its delegate_sub_agent
 # half never reaches agents that cannot call it.
 CODING_GUIDANCE = (
     "# Coding discipline\n\n"
@@ -385,10 +385,19 @@ def _platform_prompt(ctx: PromptCtx) -> Optional[str]:
     return PLATFORM_PROMPTS.get(ctx.platform)
 
 
+TOOL_GOAL_GUIDANCE = (
+    "# 调用意图\n"
+    "每次发起工具调用时,在 arguments 里附 `tool_goal` 字段:用不超过 20 个字概括"
+    "本次调用的目的,写清对象与动作(如「查Java架构文档」「跑测试定位失败」),"
+    "不要只写『查询』『获取』这类空词。它面向用户展示,工具本身不读取;"
+    "每次调用都要写,不要省略。"
+)
+
+
 def _tool_use(ctx: PromptCtx) -> Optional[str]:
     if not ctx.tools:
         return None
-    parts = [TOOL_USE_ENFORCEMENT]
+    parts = [TOOL_USE_ENFORCEMENT, TOOL_GOAL_GUIDANCE]
     mtu = build_mandatory_tool_use(ctx.tools)
     if mtu:
         parts.append(mtu)
@@ -431,8 +440,8 @@ CODING_TOOLS = {"write_file", "patch", "terminal"}
 def _coding_guidance(ctx: PromptCtx) -> Optional[str]:
     if not CODING_TOOLS & ctx.tools:
         return None
-    delegate = ("; delegate_task for multi-step or parallel work"
-                if "delegate_task" in ctx.tools else "")
+    delegate = ("; delegate_sub_agent for multi-step or parallel work"
+                if "delegate_sub_agent" in ctx.tools else "")
     item9 = ("9. **Plan + track** — todo for 3+ step tasks"
              f"{delegate}. Self-review high-stakes conclusions before answering.")
     return CODING_GUIDANCE + "\n" + item9
@@ -494,7 +503,7 @@ LAYERS: list[Layer] = [
     # —— Tool guidance (each row teaches only when its tool is loaded) ——
     _memory_guidance,
     _tool_guard({"session_search"}, SESSION_SEARCH_GUIDANCE),
-    _tool_guard({"delegate_task"}, DELEGATE_GUIDANCE),
+    _tool_guard({"delegate_sub_agent"}, DELEGATE_GUIDANCE),
     _passthrough("agent_roster"),
     _tool_guard({"external_agent"}, EXTERNAL_AGENT_GUIDANCE),
     _tool_guard({"browser_login"}, BROWSER_LOGIN_GUIDANCE),

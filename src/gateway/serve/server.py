@@ -19,7 +19,7 @@ try:
 except ImportError:  # aiohttp < 3.10 kept it in helpers
     from aiohttp.helpers import AccessLogger
 
-from gateway.serve import admin, browser, conversations, knowledge, system, terminal
+from gateway.serve import admin, browser, conversations, knowledge, system, terminal, timing
 from gateway.serve._common import _PLATFORM
 from gateway.serve.admin import AdminMixin
 from gateway.serve.browser import BrowserMixin
@@ -214,6 +214,7 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     conversations.add_routes(aio.router, app_obj)
     admin.add_routes(aio.router, app_obj)
     browser.add_routes(aio.router, app_obj)
+    timing.add_routes(aio.router, app_obj)
     knowledge.add_routes(aio.router)
     terminal.add_routes(aio.router)
 

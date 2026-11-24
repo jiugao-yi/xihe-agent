@@ -92,7 +92,7 @@ TOOLSETS = {
     "agent": {
         "label": "委派",
         "description": "子任务委派（todo/model_info 在 base 组）",
-        "tools": ["delegate_task"],
+        "tools": ["delegate_sub_agent"],
     },
     "external_agents": {
         "label": "外置 agent",
@@ -183,14 +183,14 @@ CONDITIONAL_TOOLSETS = {
 # Subagents (delegate children + specialists) never see these, regardless of
 # roster — registry flags are the enforcement, this set is the documented
 # source of truth that tests assert against. Rationale per group:
-#   recursion:        delegate_task, run_*_agent (dynamic, not listed here)
+#   recursion:        delegate_sub_agent, run_*_agent (dynamic, not listed here)
 #   user face:        clarify, send_message, send_image, send_file
 #   escalation / persistent mutation:
 #                     cronjob (cron jobs run unrestricted), skill_manage,
 #                     kbs_init, web_record, browser_record*, browser_state_delete
 #                     (shared login-state asset)
 SUBAGENT_BLOCKED_TOOLS = {
-    "delegate_task", "clarify", "send_message", "send_image", "send_file",
+    "delegate_sub_agent", "clarify", "send_message", "send_image", "send_file",
     "cronjob", "skill_manage", "kbs_init",
     "web_record", "browser_record", "browser_record_start",
     "browser_record_stop", "browser_state_delete",

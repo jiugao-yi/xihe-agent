@@ -218,4 +218,4 @@ def test_roster_prompt_declares_routing_ladder(monkeypatch):
     p = sat.build_roster_prompt()
     assert "WRAPS" in p and "run_claude_agent" in p
     assert p.index("Trivial") < p.index("specialist's domain")
-    assert p.index("specialist's domain") < p.index("delegate_task")
+    assert p.index("specialist's domain") < p.index("delegate_sub_agent")

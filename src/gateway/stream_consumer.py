@@ -184,15 +184,19 @@ class StreamConsumer:
         self._pending_gist = ""
 
     def on_tool_start(self, name: str, args_summary: str, by: str = None,
-                      tool_call_id: str = None) -> None:
+                      tool_call_id: str = None, tool_goal: str = None) -> None:
         self._flush_gist()
         if not self._content_sent:
             self._open_process_frame()
             tag = f"[{by}] " if by else ""
-            self._feed.append(f"{tag}{_tool_emoji(name)} {name}({_arg_gist(args_summary)})")
+            gist = f"{name}({_arg_gist(args_summary)})"
+            if tool_goal:
+                gist += f" · {tool_goal}"
+            self._feed.append(f"{tag}{_tool_emoji(name)} {gist}")
 
     def on_tool_result(self, name: str, result: str, elapsed: float,
-                       by: str = None, tool_call_id: str = None) -> None:
+                       by: str = None, tool_call_id: str = None,
+                       tool_goal: str = None) -> None:
         if not self._content_sent:
             self._open_process_frame()
             self._feed.append(f"✅ {_result_gist(result)}")

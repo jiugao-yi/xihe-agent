@@ -106,6 +106,10 @@ All `browser_*` tools share **module-global** state (`_page`, `_context`, `_brow
 - Cron delivery: outbound senders are **channels** (`register_channel` in `core/services/scheduler.py`; contract `async send(target, message) -> bool`), routed by target platform name with the gateway adapter as legacy fallback (adapter success = "didn't raise", channels return bool). The `*Adapter` suffix is reserved for `BasePlatformAdapter` subclasses. serve registers `DesktopChannel` under both `desktop` and `serve`, so `deliver: origin` on desktop-created jobs pushes a `cron_result` WS event to the creating conversation; `deliver` accepts comma-separated or list multi-targets (partial failures logged, never fail the run). All cron files live under `AGENT_HOME/cron/` (`jobs.json`, `output/`, `scripts/`, `scheduler.lock`).
 - Keep `requirements.txt` and `pyproject.toml` dep lists consistent.
 
+## 代码风格
+
+**可读性与可维护性优先于复杂度**——代码不是写得越复杂越好。重构选最直白易懂的形式（哪怕多几行）；引入新机制（包装器/抽象层/共享组件）必须有明确收益，否则就地修一行。方法与代码块的插入、挪动要确认落点；**大段重构后必须跑行为测试（pytest），不能只 py_compile**——结构截断类错误编译器不报，只有行为测试能暴露。
+
 ## Code comments
 
 Comments transfer context the reader cannot get from the code itself. **Default to none**; add one only when the code alone cannot convey: **why** a decision was made, what **invariant** must hold, a **trap** that isn't visible locally, or links to issues / RFCs / design notes. Keep each comment as short as the context allows — if removing it loses no context, it shouldn't exist.

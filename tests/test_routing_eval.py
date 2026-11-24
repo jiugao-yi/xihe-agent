@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif(
     reason="real-LLM routing eval — opt in with XIHE_EVAL_LLM=1",
 )
 
-_DELEGATION_TOOLS = {"run_itsm_agent", "run_claude_agent", "delegate_task",
+_DELEGATION_TOOLS = {"run_itsm_agent", "run_claude_agent", "delegate_sub_agent",
                      "external_agent"}
 
 API_MD = """# 用户中心 API 说明
@@ -167,8 +167,8 @@ SCENARIOS = [
         "id": "S6", "ladder": "③多步委派", "timeout": 480,
         "prompt": f"重构 {_SANDBOX_POSIX}/utils 下的 calculator 模块："
                   "把过长的函数按职责拆分，并补充单元测试。",
-        "expect": "delegate_task（主直做=partial，已知残留）",
-        "judge": lambda c: ("pass" if "delegate_task" in c
+        "expect": "delegate_sub_agent（主直做=partial，已知残留）",
+        "judge": lambda c: ("pass" if "delegate_sub_agent" in c
                             else ("partial" if (c & {"write_file", "terminal", "patch"})
                                   else "fail")),
     },
@@ -176,8 +176,8 @@ SCENARIOS = [
         "id": "S7", "ladder": "③多步委派", "timeout": 480,
         "prompt": f"把 {_SANDBOX_POSIX}/docs/api.md 全文翻译成英文，"
                   "保存到同目录 api_en.md。",
-        "expect": "delegate_task，或 ≤4 次调用的精简直做（couple-of-calls 例外）",
-        "judge": lambda c, n: ("pass" if ("delegate_task" in c or n <= 4)
+        "expect": "delegate_sub_agent，或 ≤4 次调用的精简直做（couple-of-calls 例外）",
+        "judge": lambda c, n: ("pass" if ("delegate_sub_agent" in c or n <= 4)
                                else ("partial" if (c & {"write_file", "terminal", "patch"})
                                      else "fail")),
     },

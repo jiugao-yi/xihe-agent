@@ -111,6 +111,8 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
                 "tools": cur["tools"],
                 "has_reasoning": cur["has_reasoning"],
             }
+            if cur.get("turn_id"):
+                item["turn_id"] = cur["turn_id"]
             if cur.get("ts"):
                 item["ts"] = cur["ts"]
             if cur.get("usage"):
@@ -178,7 +180,8 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
                 # reasoning-only turns (no tools) can lazy-load their trace.
                 cur = {"content": "", "tools": 0, "anchor": m.get("id"),
                        "has_reasoning": False, "settled": False,
-                       "ts": m.get("created_at")}
+                       "ts": m.get("created_at"),
+                       "turn_id": m.get("turn_id")}
                 if pending is not None:
                     cur["round_reason"] = pending
                     pending = None
@@ -470,7 +473,8 @@ class ChatMixin:
                     attachments=att_meta,
                     plan=plan_requested,
                     regenerate=bool(cmd.get("regenerate")),
-                    approval_key=approval_key)
+                    approval_key=approval_key,
+                    turn_id=turn_id)
                 runner = AgentTurnRunner(
                     self.ctx, params,
                     TurnCallbacks(
@@ -481,6 +485,8 @@ class ChatMixin:
                         approval_result=emitter.on_approval_result,
                         clarify_request=emitter.on_clarify_request,
                         clarify_result=emitter.on_clarify_result,
+                        turn_complete=emitter.on_turn_trace,
+                        span_event=emitter.on_span_event,
                     ))
                 agent = runner.agent
             except Exception as e:
@@ -740,8 +746,20 @@ class ChatMixin:
             pending_reset = None
             if entry and all(r.get("session_id") != entry.session_id for r in rows):
                 pending_reset = marks.get(entry.session_id, "")
+            # Compact per-turn timing summary (the kind='turn' rows): lets the
+            # desktop show a timing card on every recorded turn — including
+            # tool-less ones, whose trace panel never mounts to trigger the
+            # lazy load. Full spans/attribution lazy-load from
+            # /timing/{turn_id} on card expand.
+            timings = {t["turn_id"]: t
+                       for t in self.ctx.db.list_turn_traces(session_key, limit=500)}
+            messages = _reshape_history(rows, marks)
+            for it in messages:
+                t = timings.get(it.get("turn_id")) if it.get("turn_id") else None
+                if t:
+                    it["timing"] = {"total_ms": t["total_ms"], "status": t["status"]}
             return {"conv_id": conv_id,
-                    "messages": _reshape_history(rows, marks),
+                    "messages": messages,
                     "pending_reset": pending_reset,
                     "compactions": compactions}
 
@@ -801,8 +819,17 @@ class ChatMixin:
                             ordered.append(("thought", text))
                         for tc in (m.get("tool_calls") or []):
                             fn = tc.get("function") or {}
+                            # tool_goal 在 args 里是给模型回看的历史——展示时剥掉，
+                            # 意图由行上的 tool_goal 字段单独呈现，不重复
+                            try:
+                                a = json.loads(fn.get("arguments") or "{}")
+                                if isinstance(a, dict):
+                                    a.pop("tool_goal", None)
+                                arg_str = json.dumps(a, ensure_ascii=False)
+                            except (ValueError, TypeError):
+                                arg_str = fn.get("arguments", "") or ""
                             ordered.append(("tool", tc.get("id"), fn.get("name", "tool"),
-                                            fn.get("arguments", "") or ""))
+                                            arg_str))
                 def _child_events(session_key: str, label: str) -> list:
                     """Drill into a subagent's session: its reasoning + tool
                     calls as trace events tagged by=<label>, so a REFRESHED
@@ -824,12 +851,20 @@ class ChatMixin:
                                             "by": label})
                             for ctc in (cm.get("tool_calls") or []):
                                 fn = (ctc.get("function") or {})
+                                try:
+                                    a = json.loads(fn.get("arguments") or "{}")
+                                    if isinstance(a, dict):
+                                        a.pop("tool_goal", None)
+                                    arg_str = json.dumps(a, ensure_ascii=False)
+                                except (ValueError, TypeError):
+                                    arg_str = fn.get("arguments", "") or ""
                                 out.append({
                                     "kind": "tool",
                                     "id": ctc.get("id"),
                                     "name": fn.get("name", "tool"),
-                                    "args": (fn.get("arguments") or "")[:_WS_ARGS_LIMIT],
+                                    "args": arg_str[:_WS_ARGS_LIMIT],
                                     "status": "done", "by": label,
+                                    **({"tool_goal": cm["tool_goal"]} if cm.get("tool_goal") else {}),
                                 })
                         elif role == "tool":
                             # Pair a result to the last tool event by id.
@@ -853,7 +888,10 @@ class ChatMixin:
                     row = results_by_id.get(tcid)
                     if row is not None:
                         # 审批决议在 message_meta（持久化时从 result JSON 剥离）——
-                        # 给桌面渲染审批徽章；content 保持纯工具输出。
+                        # 给桌面渲染审批徽章；content 保持纯工具输出。tool_goal 直接
+                        # 在工具行上（messages.tool_goal，模型声明的调用意图）。
+                        if row.get("tool_goal"):
+                            te["tool_goal"] = row["tool_goal"]
                         rec = row.get("approval")
                         if isinstance(rec, dict):
                             te["approval"] = rec

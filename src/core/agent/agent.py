@@ -1,5 +1,6 @@
 """Core agent loop — OpenAI-compatible tool-calling agent."""
 
+import contextlib
 import json
 import logging
 import threading
@@ -14,6 +15,7 @@ from openai import OpenAI
 
 from core.agent.auxiliary_client import AuxiliaryClient
 from core.agent.compressor import ContextCompressor
+from core.agent.trace import TraceCollector
 from core.agent.turn_layers import (
     PLAN_MODE_LAYER,
     REGENERATE_HINT,
@@ -39,6 +41,13 @@ class TurnCallbacks:
     approval_result: Callable[[dict, bool, str], None] | None = None
     clarify_request: Callable[[dict], None] | None = None
     clarify_result: Callable[[dict], None] | None = None
+    # Fires once per turn with the trace record (total_ms / attribution /
+    # spans). Every mode applies its own noise gate (CLI/gateway threshold);
+    # child agents get callbacks without it, which is the render suppression.
+    turn_complete: Callable[[dict], None] | None = None
+    # Live span frames (phase start/end) — the desktop timing card grows
+    # during the turn. CLI/gateway don't wire it (declared degradation).
+    span_event: Callable[[dict], None] | None = None
 
 
 
@@ -90,6 +99,7 @@ class XiheAgent:
                  enabled_toolsets: list[str] | None = None,
                  delegate_depth: int = 0,
                  is_subagent: bool = False,
+                 parent_agent: Optional['XiheAgent'] = None,
                  system_prompt_override: str | None = None,
                  identity_override: str | None = None,
                  skills_allowed: Optional[Iterable[str]] = None,
@@ -140,6 +150,10 @@ class XiheAgent:
         self._turn_layer: str | None = None
         self.delegate_depth = delegate_depth
         self.is_subagent = is_subagent
+        # Parent link for subagent trace hand-up: the child's span tree
+        # attaches to the parent's open delegate tool span instead of getting
+        # its own turn_traces row (design doc 3.7).
+        self.parent_agent = parent_agent
         self.system_prompt_override = system_prompt_override
         # Replaces only the identity layer of the layered prompt (persona
         # agents); system_prompt_override replaces the whole prompt.
@@ -169,6 +183,9 @@ class XiheAgent:
 
         self._turn_usage = {"prompt": 0, "completion": 0, "total": 0, "calls": 0}
         self._last_prompt_tokens = 0
+        self._trace: TraceCollector | None = None
+        self._trace_pending: list = []   # buffered span events → flushed at iteration boundaries
+        self._current_turn_id: str | None = None
         # The streaming response currently being consumed by _streaming_call
         # (None outside one). interrupt() closes it to abort a thinking-phase
         # request instead of waiting minutes for the next chunk.
@@ -483,10 +500,16 @@ class XiheAgent:
         timeout_allows = str(cfg.get("timeout_action") or "deny").strip().lower() == "allow"
 
         payload = {"tool": tool, "summary": summary, "args": args}
+        # Span wraps ONLY the blocking wait — busy/no-callback paths resolve
+        # instantly and read as ~0ms instead of polluting the attribution.
+        _asp = self._trace.begin("approval_wait", "approval", tool=tool) \
+            if self._trace else None
         q = self._midturn.request(
             "approval", payload,
             on_request=self._approval_shared["request_cb"],
             timeout=timeout)
+        if _asp is not None:
+            self._trace.end(status=q.status)
         info = {"id": q.id, **payload}
 
         if q.status == "busy":
@@ -560,11 +583,14 @@ class XiheAgent:
         except (TypeError, ValueError):
             timeout = 300.0
 
+        _csp = self._trace.begin("clarify_wait", "clarify") if self._trace else None
         q = self._midturn.request(
             "clarify", {"question": question, "options": options or [],
                         "multi_select": bool(multi_select)},
             on_request=self._clarify_shared["request_cb"],
             timeout=timeout)
+        if _csp is not None:
+            self._trace.end(status=q.status)
 
         if q.status == "answered":
             self._notify_clarify_result(q.id, "answered", str(q.answer or ""))
@@ -761,7 +787,8 @@ class XiheAgent:
              approval_key: str | None = None,
              plan_mode: bool = False,
              turn_layer: str | None = None,
-             attachments: list | None = None) -> str:
+             attachments: list | None = None,
+             turn_id: str | None = None) -> str:
         """Run a full conversation turn and return the final response.
 
         Thin entry: arms the plan-mode roster swap, then runs _chat_turn (the
@@ -770,16 +797,23 @@ class XiheAgent:
         the API boundary, never persisted. ``attachments`` (serve/desktop
         uploads) is metadata persisted alongside the user row; the model sees
         the hint block built from it only via API-boundary injection, so the
-        stored user message stays the user's literal input.
+        stored user message stays the user's literal input. ``turn_id``: the
+        caller's WS-level turn identity (serve); absent → generated here so
+        CLI/gateway/cron turns are traceable too.
         """
         self._turn_layer = PLAN_MODE_LAYER if plan_mode else turn_layer
         if plan_mode:
             saved_toolsets = self.enabled_toolsets
             self.enabled_toolsets = {"base"}
+        self._current_turn_id = turn_id or uuid.uuid4().hex
+        cb = callbacks or TurnCallbacks()
+        trace = TraceCollector(self._current_turn_id,
+                               on_event=self._trace_event_sink(cb))
+        self._trace = trace
         try:
             final = self._chat_turn(
                 source, user_message,
-                callbacks=callbacks or TurnCallbacks(),
+                callbacks=cb,
                 max_iterations=max_iterations,
                 approval_key=approval_key,
                 attachments=attachments)
@@ -792,6 +826,70 @@ class XiheAgent:
             self._turn_layer = None
             if plan_mode:
                 self.enabled_toolsets = saved_toolsets
+            self._finalize_trace(trace, cb)
+            self._trace = None
+
+    def _trace_event_sink(self, cb: TurnCallbacks):
+        """WS delivery stays immediate (the live timeline must not wait for a
+        flush tick); DB persistence buffers and flushes in ONE transaction at
+        each iteration boundary — per-event commits would serialize every
+        SessionDB writer in the process on _db_lock (delegate subagents share
+        the connection). Subagents persist nothing of their own; their events
+        stream into the parent collector via delegation."""
+        persist = not self.is_subagent
+
+        def _sink(ev: dict) -> None:
+            if not ev.get("attach") and cb.span_event is not None:
+                try:
+                    cb.span_event(ev)
+                except Exception:
+                    logger.warning("span_event callback failed", exc_info=True)
+            if persist:
+                self._trace_pending.append(ev)
+
+        return _sink
+
+    def _flush_trace_events(self) -> None:
+        pending = self._trace_pending
+        if not pending:
+            return
+        self._trace_pending = []
+        try:
+            self.db.flush_span_events(pending)
+        except Exception:
+            logger.warning("span event flush failed", exc_info=True)
+
+    def _finalize_trace(self, trace: TraceCollector,
+                        callbacks: TurnCallbacks) -> None:
+        """Close the collector and route its record: subagents hand the tree
+        up to the parent's collector (no own DB rows, no rendering); main
+        agents finalize the turn row (total/status/gap + per-row owned_ms)
+        and fire turn_complete."""
+        if trace is None:
+            return
+        record = trace.finish(status=self._last_exit_reason or "completed")
+        if self.is_subagent:
+            ptrace = getattr(self.parent_agent, "_trace", None) \
+                if self.parent_agent is not None else None
+            if ptrace is not None:
+                try:
+                    ptrace.attach_child(record, label=self.identity_override)
+                except Exception:
+                    logger.warning("child trace attach failed", exc_info=True)
+            else:
+                logger.warning("child trace dropped (no parent collector active)")
+            return
+        self._flush_trace_events()
+        try:
+            self.db.finalize_turn(record)
+        except Exception:
+            logger.warning("turn trace finalize failed", exc_info=True)
+        cb = callbacks.turn_complete if callbacks is not None else None
+        if cb is not None:
+            try:
+                cb(record)
+            except Exception:
+                logger.warning("turn_complete callback failed", exc_info=True)
 
     def _chat_turn(self, source: SessionSource, user_message: str,
                    callbacks: TurnCallbacks,
@@ -826,6 +924,20 @@ class XiheAgent:
 
         session_id = self.db.get_or_create_session(source)
         session_key = self.db.build_key(source)
+        if self._trace is not None:
+            self._trace.session_key = session_key
+            self._trace.session_id = session_id
+            # Turn row lands at turn START (not finish) — a killed turn is
+            # visible in the table as a row with NULL duration/status.
+            # Subagents write no rows of their own; their spans stream into
+            # the parent's turn via the delegation bridge.
+            if not self.is_subagent:
+                try:
+                    self.db.insert_turn_row(self._current_turn_id, session_key,
+                                            session_id,
+                                            started_at=self._trace.epoch0)
+                except Exception:
+                    logger.warning("turn row insert skipped", exc_info=True)
 
         # 会话记忆按顶层会话隔离：只有顶层 chat 写键（子代理 chat 不覆盖），
         # 子代理经共享引用读到用户所在会话，记忆才对得上桶。approval_key
@@ -911,8 +1023,9 @@ class XiheAgent:
 
         if self._should_compress(messages, session_key):
             self._notify_compressing(cb.stream_delta)
-            messages = self._compressor_for(session_key).compress(
-                messages, session_key=session_key, session_id=session_id)
+            with self._traced("compression", "compress"):
+                messages = self._compressor_for(session_key).compress(
+                    messages, session_key=session_key, session_id=session_id)
             # Reset file dedup cache — original content is lost after compression
             try:
                 from tools.file_tools import reset_file_dedup
@@ -989,24 +1102,36 @@ class XiheAgent:
                 logger.info("Injected %d steered message(s) at iteration %d",
                             len(_steered), iteration)
             
+            _mspan = self._trace.begin("model_call", "model") if self._trace else None
+            _u0 = dict(self._turn_usage) if _mspan is not None else None
             try:
                 if use_streaming:
                     content, tool_calls, reasoning = self._streaming_call(
-                        effective_model, messages, tool_schemas, cb.stream_delta)
+                        effective_model, messages, tool_schemas, cb.stream_delta,
+                        span=_mspan)
                 else:
                     content, tool_calls, reasoning = self._non_streaming_call(
                         effective_model, messages, tool_schemas,
-                        cb.stream_delta)
+                        cb.stream_delta, span=_mspan)
             except TimeoutError as e:
+                if _mspan is not None:
+                    self._trace.close_span(_mspan, error="timeout")
                 logger.error("API call timed out: %s", e)
                 self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_timeout"
                 return f"API timeout: {e}"
             except Exception as e:
+                if _mspan is not None:
+                    self._trace.close_span(_mspan, error=str(e)[:300])
                 logger.error("API call failed: %s", e)
                 self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_error"
                 return f"API error: {e}"
+
+            if _mspan is not None:
+                u = self._turn_usage
+                self._trace.close_span(_mspan, prompt_tokens=u["prompt"] - _u0["prompt"],
+                                       completion_tokens=u["completion"] - _u0["completion"])
 
             content = content or ""
             if content.strip().startswith("[System:") and content.strip().endswith("]"):
@@ -1036,6 +1161,9 @@ class XiheAgent:
             # otherwise "sanitises" the empty string into a
             # "[System: Empty message content sanitised to satisfy protocol]" note
             # that leaks into the chat stream.
+            if tool_calls:
+                self._strip_tool_goals(tool_calls,
+                                  self._tool_goal_names(tool_schemas))
             assistant_msg: dict = {"role": "assistant", "content": None}
             if tool_calls and not content.strip():
                 assistant_msg["content"] = None
@@ -1108,8 +1236,11 @@ class XiheAgent:
                 if self._should_compress(messages, session_key) \
                         and self._compress_noop_count < 2:
                     self._notify_compressing(cb.stream_delta)
-                    compressed = self._compressor_for(session_key).compress(
-                        messages, session_key=session_key, session_id=session_id)
+                    with self._traced("compression", "compress") as _csp:
+                        compressed = self._compressor_for(session_key).compress(
+                            messages, session_key=session_key, session_id=session_id)
+                        if _csp is not None and compressed is messages:
+                            _csp.attrs["noop"] = True
                     if compressed is messages:
                         # No-op (≤7 rows / head≥tail / summary-only middle) —
                         # bounded: after two fruitless attempts, stop
@@ -1154,8 +1285,9 @@ class XiheAgent:
                         self._last_prompt_tokens)
                     messages.append(assistant_msg)
                     self._notify_compressing(cb.stream_delta)
-                    messages = self._compressor_for(session_key).compress(
-                        messages, session_key=session_key, session_id=session_id)
+                    with self._traced("compression", "compress"):
+                        messages = self._compressor_for(session_key).compress(
+                            messages, session_key=session_key, session_id=session_id)
                     turn_base = 0
                     _strip_budget_warnings(messages)
                     messages.append({"role": "user", "content": _EMPTY_NUDGE})
@@ -1178,6 +1310,85 @@ class XiheAgent:
         return (f"已达到单轮处理上限（本轮共 {iter_limit} 次迭代，任务可能未完成）。"
                 f"中间过程已保存，可让我继续，或换个思路重试。")
 
+    @staticmethod
+    def _tool_goal_names(tool_schemas: list[dict]) -> set[str]:
+        """Tools whose schema carries the injected display-intent param — the
+        param NAME is the discriminator. Tools with a semantic tool_goal of their
+        own (delegate_sub_agent 的任务描述) don't declare tool_goal, so the
+        injection skips them and their arguments pass through untouched."""
+        out: set[str] = set()
+        for s in tool_schemas or []:
+            fn = s.get("function") or {}
+            if "tool_goal" in ((fn.get("parameters") or {}).get("properties") or {}):
+                out.add(fn.get("name"))
+        return out
+
+    @staticmethod
+    def _strip_tool_goals(tool_calls: list[dict],
+                     strippable: set[str]) -> None:
+        """Split each tool_call's arguments into two views:
+
+        - ``arguments`` stays ORIGINAL (tool_goal included) — it feeds the
+          assistant message that gets replayed to the model, so the model
+          keeps seeing its own past intents and the habit survives history
+        - ``clean_arguments`` drops tool_goal — this is what dispatches to
+          handlers and what the display callbacks show (goal renders as its
+          own field; it must not duplicate inside args)
+
+        Only tools whose schema carries the injected display param are split.
+        Malformed model JSON leaves both views = the raw arguments."""
+        for tc in tool_calls:
+            tc["tool_goal"] = None
+            if tc["name"] not in strippable:
+                continue
+            try:
+                parsed = json.loads(tc["arguments"])
+                if not isinstance(parsed, dict):
+                    continue
+                g = parsed.pop("tool_goal", None)
+                if isinstance(g, str) and g.strip():
+                    tc["tool_goal"] = g.strip()
+                tc["clean_arguments"] = json.dumps(parsed, ensure_ascii=False)
+            except (ValueError, TypeError):
+                pass
+            tc.setdefault("clean_arguments", tc["arguments"])
+
+
+    def _traced(self, name: str, kind: str):
+        """Sequential span as a contextmanager; no-op when tracing is off."""
+        if self._trace is None:
+            return contextlib.nullcontext()
+        return self._trace.span(name, kind)
+
+    def _dispatch_one(self, tc: dict, tool_context: dict, parallel: bool):
+        """One registry.dispatch call with its span lifecycle — single site so
+        every dispatch path (parallel/sequential/future) traces identically.
+        Returns (result, raw_result, elapsed)."""
+        t0 = time.monotonic()
+        span = None
+        if self._trace:
+            span = (self._trace.fork(tc["name"], "tool",
+                                     ref=tc["id"], tool_goal=tc.get("tool_goal"))
+                    if parallel
+                    else self._trace.begin(tc["name"], "tool",
+                                           ref=tc["id"], tool_goal=tc.get("tool_goal")))
+        from core.support.interrupt import bind_current_agent, reset_current_agent
+        _ctx_token = bind_current_agent(self)
+        try:
+            result = registry.dispatch(tc["name"], tc.get("clean_arguments") or tc["arguments"],
+                                       context=tool_context, parent_agent=self)
+        except Exception as exc:
+            if span is not None:
+                self._trace.close_span(span, error=str(exc)[:200])
+            raise
+        finally:
+            reset_current_agent(_ctx_token)
+        elapsed = round(time.monotonic() - t0, 3)
+        raw_result = result if isinstance(result, str) else str(result)
+        if span is not None:
+            self._trace.close_span(span, elapsed_ms=round(elapsed * 1000, 1),
+                                   result_bytes=len(raw_result))
+        return result, raw_result, elapsed
     def _dispatch_tools(self, tool_calls: list[dict], messages: list[dict],
                         tool_context: dict,
                         tool_call_callback: Callable | None,
@@ -1195,7 +1406,6 @@ class XiheAgent:
         # call runs alone, in model order, so a read AFTER a write
         # still observes the write's effect. One write in the batch
         # therefore no longer serializes the batch's independent reads.
-        import time as _time
         from core.support.tool_result_storage import maybe_persist_tool_result
 
         groups: list[list[int]] = []   # index groups into tool_calls
@@ -1210,26 +1420,17 @@ class XiheAgent:
                 groups_read.append(_is_ro)
 
         for g, idxs in enumerate(groups):
+            _gspan = self._trace.begin("tool_dispatch", "dispatch") if self._trace else None
             if groups_read[g] and len(idxs) > 1:
                 from concurrent.futures import ThreadPoolExecutor, as_completed
                 results_map: dict[int, str] = {}
 
                 def _run_tool(idx_tc):
                     idx, tc = idx_tc
-                    t0 = _time.monotonic()
                     logger.info("Tool call [parallel]: %s(%s)", tc["name"],
-                                tc["arguments"][:200])
-                    # Bind this agent so the tool's is_interrupted() polls
-                    # THIS agent's flag — per-session, not a global event.
-                    from core.support.interrupt import bind_current_agent, reset_current_agent
-                    _ctx_token = bind_current_agent(self)
-                    try:
-                        result = registry.dispatch(tc["name"], tc["arguments"],
-                                                   context=tool_context, parent_agent=self)
-                    finally:
-                        reset_current_agent(_ctx_token)
-                    elapsed = round(_time.monotonic() - t0, 3)
-                    raw_result = result if isinstance(result, str) else str(result)
+                                tc.get("clean_arguments", tc["arguments"])[:200])
+                    result, raw_result, elapsed = self._dispatch_one(
+                        tc, tool_context, parallel=True)
                     # Layer 2: persist oversized single results
                     result = maybe_persist_tool_result(
                         content=result,
@@ -1238,13 +1439,17 @@ class XiheAgent:
                     )
                     if tool_call_callback:
                         try:
-                            tool_call_callback(tc["name"], tc["arguments"], elapsed)
+                            tool_call_callback(tc["name"],
+                                               tc.get("clean_arguments", tc["arguments"]),
+                                               elapsed,
+                                               tool_goal=tc.get("tool_goal"))
                         except Exception:
                             pass
                     if tool_result_callback:
                         try:
                             tool_result_callback(tc["name"], raw_result, elapsed,
-                                                 tool_call_id=tc["id"])
+                                                 tool_call_id=tc["id"],
+                                                 tool_goal=tc.get("tool_goal"))
                         except Exception:
                             pass
                     logger.info("Tool %s returned (%.3fs): %s", tc["name"], elapsed,
@@ -1257,8 +1462,10 @@ class XiheAgent:
                     for i in idxs:
                         _tc = tool_calls[i]
                         try:
-                            tool_call_start_callback(_tc["name"], _tc["arguments"],
-                                                     tool_call_id=_tc["id"])
+                            tool_call_start_callback(_tc["name"],
+                                                     _tc.get("clean_arguments", _tc["arguments"]),
+                                                     tool_call_id=_tc["id"],
+                                                     tool_goal=_tc.get("tool_goal"))
                         except Exception:
                             pass
 
@@ -1282,34 +1489,30 @@ class XiheAgent:
                             results_map[idx] = tool_error(f"Tool execution failed: {exc}")
 
                 for i in idxs:
-                    messages.append({"role": "tool", "content": results_map[i],
-                                     "tool_call_id": tool_calls[i]["id"]})
+                    _tc = tool_calls[i]
+                    row = {"role": "tool", "content": results_map[i],
+                           "tool_call_id": _tc["id"]}
+                    if _tc.get("tool_goal"):
+                        row["_tool_goal"] = _tc["tool_goal"]
+                    messages.append(row)
             else:
                 for i in idxs:
                     tc = tool_calls[i]
                     if tool_call_start_callback:
                         try:
-                            tool_call_start_callback(tc["name"], tc["arguments"],
-                                                     tool_call_id=tc["id"])
+                            tool_call_start_callback(tc["name"],
+                                                     tc.get("clean_arguments", tc["arguments"]),
+                                                     tool_call_id=tc["id"],
+                                                     tool_goal=tc.get("tool_goal"))
                         except Exception:
                             pass
-                    t0 = _time.monotonic()
                     logger.info("Tool call: %s(%s)", tc["name"],
-                                tc["arguments"][:200])
+                                tc.get("clean_arguments", tc["arguments"])[:200])
                     # Fresh sink for THIS call — a delegation tool appends its
                     # child pointers here during dispatch.
                     tool_context["_children_sink"] = []
-                    # Bind this agent so the tool's is_interrupted() polls
-                    # THIS agent's flag — per-session, not a global event.
-                    from core.support.interrupt import bind_current_agent, reset_current_agent
-                    _ctx_token = bind_current_agent(self)
-                    try:
-                        result = registry.dispatch(tc["name"], tc["arguments"],
-                                                   context=tool_context, parent_agent=self)
-                    finally:
-                        reset_current_agent(_ctx_token)
-                    elapsed = round(_time.monotonic() - t0, 3)
-                    raw_result = result if isinstance(result, str) else str(result)
+                    result, raw_result, elapsed = self._dispatch_one(
+                        tc, tool_context, parallel=False)
                     # Layer 2: persist oversized single results
                     result = maybe_persist_tool_result(
                         content=result,
@@ -1320,17 +1523,23 @@ class XiheAgent:
                                 result[:500] if isinstance(result, str) else str(result)[:500])
                     if tool_call_callback:
                         try:
-                            tool_call_callback(tc["name"], tc["arguments"], elapsed)
+                            tool_call_callback(tc["name"],
+                                               tc.get("clean_arguments", tc["arguments"]),
+                                               elapsed,
+                                               tool_goal=tc.get("tool_goal"))
                         except Exception:
                             pass
                     if tool_result_callback:
                         try:
                             tool_result_callback(tc["name"], raw_result, elapsed,
-                                                 tool_call_id=tc["id"])
+                                                 tool_call_id=tc["id"],
+                                                 tool_goal=tc.get("tool_goal"))
                         except Exception:
                             pass
                     tool_row = {"role": "tool", "content": result,
                                 "tool_call_id": tc["id"]}
+                    if tc.get("tool_goal"):
+                        tool_row["_tool_goal"] = tc["tool_goal"]
                     # Delegation tools registered their child-session pointers
                     # into the sink during dispatch — attach to the tool row so
                     # persist writes them to message_meta.children.
@@ -1338,6 +1547,8 @@ class XiheAgent:
                     if children:
                         tool_row["_children"] = children
                     messages.append(tool_row)
+            if _gspan is not None:
+                self._trace.close_span(_gspan)
 
         # Reset read-loop counter when non-read tools are called
 
@@ -1352,17 +1563,23 @@ class XiheAgent:
         msg = str(e).lower()
         return any(kw in msg for kw in ('rate limit', 'overloaded', 'timeout', '503', '502', '500'))
 
-    def _call_with_retry(self, fn, max_retries=3, timeout=120.0):
+    def _call_with_retry(self, fn, max_retries=3, timeout=120.0, stats=None):
         """Call fn with exponential backoff + jitter on retryable errors.
 
         Timeout is handled by the OpenAI SDK's native httpx timeout (set on
         the client via ``timeout=httpx.Timeout(120, connect=10)``). This
         method only handles *retryable* errors (5xx, rate-limit, timeouts).
+        ``stats`` (optional dict) receives retries/wait_ms for the trace.
         """
         import random
         import time
+        retries = 0
+        wait_ms = 0.0
         for attempt in range(max_retries + 1):
             try:
+                if stats is not None:
+                    stats["retries"] = retries
+                    stats["wait_ms"] = wait_ms
                 return fn()
             except Exception as e:
                 # OpenAI SDK raises openai.APITimeoutError on timeout
@@ -1375,6 +1592,8 @@ class XiheAgent:
                     delay = min(2 ** attempt, 8) + random.uniform(0, 1)
                     logger.warning("Retrying after timeout in %.1fs", delay)
                     time.sleep(delay)
+                    retries += 1
+                    wait_ms += delay * 1000
                     continue
 
                 if attempt >= max_retries or not self._is_retryable_error(e):
@@ -1383,10 +1602,13 @@ class XiheAgent:
                 logger.warning("API error (attempt %d/%d): %s — retrying in %.1fs",
                                attempt + 1, max_retries + 1, e, delay)
                 time.sleep(delay)
+                retries += 1
+                wait_ms += delay * 1000
 
     def _non_streaming_call(self, model: str, messages: list[dict],
                             tool_schemas: list[dict] | None,
-                            stream_delta_callback: Callable | None = None
+                            stream_delta_callback: Callable | None = None,
+                            span=None
                             ) -> tuple[str, list[dict], str]:
         """Standard non-streaming API call. Returns (content, tool_calls, reasoning)."""
         api_messages = self._prepare_api_messages(messages)
@@ -1400,7 +1622,12 @@ class XiheAgent:
             if self.request_extra:
                 kwargs["extra_body"] = self.request_extra
             return self.llm_client.chat.completions.create(**kwargs)
-        response = self._call_with_retry(_call)
+        _stats: dict = {}
+        response = self._call_with_retry(_call, stats=_stats)
+        if span is not None:
+            span.attrs.update(retries=_stats.get("retries", 0),
+                              retry_wait_ms=round(_stats.get("wait_ms", 0.0), 1),
+                              streaming=False)
         choice = response.choices[0]
         content = choice.message.content or ""
 
@@ -1508,7 +1735,8 @@ class XiheAgent:
 
     def _streaming_call(self, model: str, messages: list[dict],
                         tool_schemas: list[dict] | None,
-                        stream_delta_callback: Callable | None
+                        stream_delta_callback: Callable | None,
+                        span=None
                         ) -> tuple[str, list[dict], str]:
         """Streaming API call. Returns (content, tool_calls, reasoning)."""
         api_messages = self._prepare_api_messages(messages)
@@ -1525,7 +1753,12 @@ class XiheAgent:
                 kwargs["extra_body"] = self.request_extra
             return self.llm_client.chat.completions.create(**kwargs)
 
-        stream = self._call_with_retry(_call)
+        _stats: dict = {}
+        stream = self._call_with_retry(_call, stats=_stats)
+        if span is not None:
+            span.attrs.update(retries=_stats.get("retries", 0),
+                              retry_wait_ms=round(_stats.get("wait_ms", 0.0), 1),
+                              streaming=True)
         # Publish the live stream so interrupt() can abort it mid-think: the
         # chunk loop below only sees the flag on the NEXT chunk, and a GLM
         # long-thinking phase can hold the next chunk for minutes — the
@@ -1541,6 +1774,9 @@ class XiheAgent:
 
         try:
             for chunk in stream:
+                if span is not None and "ttft_ms" not in span.attrs:
+                    span.attrs["ttft_ms"] = round(
+                        time.perf_counter() * 1000 - span.start, 1)
                 # Honor a mid-generation interrupt: stop consuming the stream and
                 # return whatever content arrived so far. interrupt() can't cancel
                 # the in-flight HTTP request, but breaking here drops the
@@ -1759,4 +1995,14 @@ class XiheAgent:
             logger.warning("Failed to update daily usage: %s", e)
 
     def _persist_messages(self, session_id: str, messages: list[dict]) -> None:
+        self._flush_trace_events()
+        # Every row first persisted during THIS turn belongs to this turn —
+        # stamping here (one site) covers all message-creation paths. Rows
+        # already in the DB carry _id and are skipped by rewrite anyway.
+        tid = self._current_turn_id
+        if tid:
+            for m in messages:
+                if not m.get("_id") and "_turn_id" not in m \
+                        and not m.get("_compaction") and not m.get("_synthetic"):
+                    m["_turn_id"] = tid
         self.db.rewrite_messages(session_id, messages)

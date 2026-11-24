@@ -47,7 +47,21 @@ class TestBaseToolsetDefinition:
         assert "kbs_search" in TOOLSETS["base"]["tools"]
         assert "skill_manage" in TOOLSETS["skills"]["tools"]
         assert "skills_list" in TOOLSETS["base"]["tools"]
-        assert TOOLSETS["agent"]["tools"] == ["delegate_task"]
+        assert TOOLSETS["agent"]["tools"] == ["delegate_sub_agent"]
+
+    def test_delegate_sub_agent_name_sync(self):
+        """The tool name must be identical across registry, toolset listing,
+        and the prompts guidance guard — a rename missing any of the three
+        silently drops the tool or its guidance from the model's prompt."""
+        import inspect
+        from tools import load_all_tools
+        load_all_tools()
+        from core.registry import registry
+        from core.agent import prompts
+        name = "delegate_sub_agent"
+        assert name in registry._tools
+        assert name in TOOLSETS["agent"]["tools"]
+        assert f'"{name}" in ctx.tools' in inspect.getsource(prompts)
 
 
 class TestBaseUnion:

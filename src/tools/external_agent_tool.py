@@ -2,7 +2,7 @@
 
 Thin exposure layer over :mod:`core.services.external_agent`. Mirrors
 :mod:`tools.delegate_tool`'s return shape so the parent agent treats the result
-like any other delegation summary. Unlike ``delegate_task`` (which spawns an
+like any other delegation summary. Unlike ``delegate_sub_agent`` (which spawns an
 internal ``XiheAgent`` child with its own context), this drives an **external**
 CLI (``claude`` or ``codex``) that runs its OWN tool loop as a headless
 subprocess; we surface the final summary AND stream its reasoning/text back to
@@ -13,7 +13,7 @@ the engine as a reasoning "brain" for a subtask). The two engines differ only in
 lifecycle (see core/external_agent.py): claude = warm long-lived child, codex =
 fresh process per turn resumed by thread id — both share one driver interface.
 
-Result shape == delegate_task's (``task_index``/``status``/``summary``/
+Result shape == delegate_sub_agent's (``task_index``/``status``/``summary``/
 ``duration_seconds``/``exit_reason``/``tool_trace``) plus an ``engine`` tag.
 ``read_only=False`` so a turn forces sequential dispatch in the agent loop
 (spawning a writable subprocess is inherently a side effect, and it avoids any
@@ -153,7 +153,7 @@ def _external_agent(args: dict, **kw) -> str:
 
     # Build the full prompt handed to claude: the subtask + any context the
     # parent supplied. claude knows nothing of xihe's conversation, so context
-    # must be self-contained (same contract as delegate_task).
+    # must be self-contained (same contract as delegate_sub_agent).
     full_prompt = prompt
     if context_hint and context_hint.strip():
         full_prompt = f"{prompt}\n\n--- context ---\n{context_hint.strip()}"
@@ -168,7 +168,7 @@ def _external_agent(args: dict, **kw) -> str:
             f"{engine} 二进制不可用：请在 config.yaml 的 external_agents.{engine}.command "
             "配置路径，或将其加入 PATH。")
 
-    # Workspace + session identity (same source of truth as delegate_task).
+    # Workspace + session identity (same source of truth as delegate_sub_agent).
     cwd = agent_base_dir(parent_agent)
     ctx = kw.get("context") or {}
     session_key = ctx.get("session_key") or "external-default"
@@ -322,7 +322,7 @@ registry.register(
                 "WHEN NOT TO USE:\n"
                 "- Single tool calls → call the tool directly\n"
                 "- Tasks needing xihe's internal tools (browser/ssh/kbs/MCP/skills) "
-                "→ those are YOUR tools, not the external agent's; use delegate_task "
+                "→ those are YOUR tools, not the external agent's; use delegate_sub_agent "
                 "or do it yourself\n\n"
                 "IMPORTANT:\n"
                 "- It runs in YOUR workspace (same cwd) with its OWN file/shell "

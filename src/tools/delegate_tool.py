@@ -75,6 +75,8 @@ def _build_child_system_prompt(
         "Be thorough but concise — your response is returned to the "
         "parent agent as a summary."
     )
+    from core.agent.prompts import TOOL_GOAL_GUIDANCE
+    parts.append(f"\n\n{TOOL_GOAL_GUIDANCE}")
     from core.agent.prompts import language_directive
     directive = language_directive(language)
     if directive:
@@ -89,7 +91,7 @@ def _resolve_allowed_toolsets(requested: Optional[List[str]]):
     is deliberately slim (config main.toolsets) while delegation is the
     escape hatch for heavy tools, so requested names are honored as-is and
     no request means the broad child default. Per-tool blocking
-    (delegate_task/skill_manage/send_message/cronjob/etc.) is handled by the
+    (delegate_sub_agent/skill_manage/send_message/cronjob/etc.) is handled by the
     `subagent_blocked` tag filtered in registry.get_schemas(subagent=True).
     """
     from core.toolsets import normalize_toolset_names
@@ -134,6 +136,7 @@ def _build_child_agent(
         enabled_toolsets=allowed_toolsets,
         delegate_depth=parent_agent.delegate_depth + 1,
         is_subagent=True,
+        parent_agent=parent_agent,
         system_prompt_override=child_prompt,
         cwd=str(workspace_hint) if workspace_hint else None,
         shared_db=parent_agent.db,
@@ -168,7 +171,7 @@ def _build_child_agent(
     return child
 
 
-def _delegate_task(args: dict, **kw) -> str:
+def _delegate_sub_agent(args: dict, **kw) -> str:
     tasks = args.get("tasks")
     max_iterations = args.get("max_iterations")
 
@@ -267,11 +270,11 @@ def _delegate_task(args: dict, **kw) -> str:
 
 
 registry.register(
-    name="delegate_task",
+    name="delegate_sub_agent",
     schema={
         "type": "function",
         "function": {
-            "name": "delegate_task",
+            "name": "delegate_sub_agent",
             "description": (
                 "Spawn subagent(s) for isolated multi-step tasks. Each subagent gets "
                 "its own conversation and restricted toolset. Only the final summary "
@@ -362,7 +365,7 @@ registry.register(
             },
         },
     },
-    handler=lambda args, **kw: _delegate_task(args, **kw),
+    handler=lambda args, **kw: _delegate_sub_agent(args, **kw),
     check_fn=_check_delegate,
     toolset="agent",
     subagent_blocked=True,

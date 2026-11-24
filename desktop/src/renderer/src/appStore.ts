@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import {
   connectStream,
   deleteSession,
+  getConvTiming,
   getHealth,
   getHistory,
   truncateConversation,
@@ -18,6 +19,7 @@ import {
   type ServeEvent,
   type ServeStream,
   type SkillInfo,
+  type TurnTiming,
 } from './lib/serveClient'
 import { loadWorkspaceStore, saveWorkspaceStore } from './lib/persist'
 import type { TurnUsage } from './lib/serveClient'
@@ -56,7 +58,7 @@ export interface Workspace {
 
 export type TraceEvent =
   | { kind: 'thought'; text: string; ts?: number; by?: string }
-  | { kind: 'tool'; name: string; args: string; status: 'running' | 'done' | 'interrupted'; elapsed?: number; result?: string; truncated?: boolean; ts?: number; by?: string; id?: number; approval?: { decision: string; summary: string; reason?: string; always?: boolean } }
+  | { kind: 'tool'; name: string; args: string; status: 'running' | 'done' | 'interrupted'; elapsed?: number; result?: string; truncated?: boolean; ts?: number; by?: string; id?: number; tool_goal?: string; approval?: { decision: string; summary: string; reason?: string; always?: boolean } }
   | { kind: 'steer'; text: string }
 
 /** Approval card state on an assistant bubble — set by approval_request,
@@ -148,6 +150,12 @@ export interface Message {
   /** Token usage of this turn (live: from the complete event; history: from
    *  the persisted final assistant row) — rendered as a cost badge. */
   usage?: TurnUsage
+  /** Assistant turn's traceable id (live: from the turn_trace event;
+   *  history: serve row turn_id) — key for the timing card's lazy fetch. */
+  turnId?: string
+  /** 轮次耗时归因（live: turn_trace 事件自带 attribution；history: 随 trace
+   *  懒加载）— spans 明细在卡片展开时经 getConvTiming 拉取。 */
+  timing?: TurnTiming
   /** History-synced only: first message of a post-reset round — a reset
    *  divider renders before it. */
   roundStart?: boolean
@@ -555,7 +563,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
       patchPending(e.conv_id, (m) => {
         const trace = m.trace ? m.trace.slice() : []
-        trace.push({ kind: 'tool', name: e.name, args: e.args, status: 'running', ts: Date.now(), by: e.by, id: e.id })
+        trace.push({ kind: 'tool', name: e.name, args: e.args, status: 'running', ts: Date.now(), by: e.by, id: e.id, tool_goal: e.tool_goal })
         return { ...m, trace }
       })
     }
@@ -608,6 +616,56 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
       // The pending assistant bubble is created optimistically in
       // sendMessage. Interrupt targets conv_id, not turn_id.
+    } else if (e.type === 'span_frames') {
+      // 实时 span 批量帧：时间线随轮次生长，一次 set 应用整批（运行中行
+      // durationMs 缺省，前端按 started_at 本地跳秒）。
+      set((s) => {
+        const list = s.sessions[e.conv_id]
+        if (!list) return {}
+        for (let i = list.length - 1; i >= 0; i--) {
+          const m = list[i]
+          if (m.role === 'assistant' && m.pending) {
+            const t = m.timing ?? { turnId: e.turn_id, totalMs: 0, attribution: {} }
+            const spans = (t.spans ?? []).slice()
+            for (const f of e.frames) {
+              if (f.phase === 'start') {
+                spans.push({ seq: f.seq, parentSeq: f.parent_seq, kind: f.kind ?? 'tool',
+                             name: f.name ?? null, startedAt: f.started_at, by: f.by,
+                             tool_goal: f.tool_goal, attrs: f.attrs })
+              } else {
+                const idx = spans.findIndex((x) => x.seq === f.seq)
+                if (idx >= 0) spans[idx] = { ...spans[idx], durationMs: f.duration_ms,
+                                             attrs: f.attrs ?? spans[idx].attrs }
+              }
+            }
+            const next = list.slice()
+            next[i] = { ...m, turnId: e.turn_id, timing: { ...t, spans } }
+            return { sessions: { ...s.sessions, [e.conv_id]: next } }
+          }
+        }
+        return {}
+      })
+    } else if (e.type === 'turn_trace') {
+      // 轮末耗时归因：结算本轮 timing（保留已累积的 spans，卡片切归因形态）。
+      set((s) => {
+        const list = s.sessions[e.conv_id]
+        if (!list) return {}
+        for (let i = list.length - 1; i >= 0; i--) {
+          const m = list[i]
+          if (m.role === 'assistant' && m.pending) {
+            const t = m.timing ?? { turnId: e.turn_id, attribution: {} }
+            const next = list.slice()
+            next[i] = {
+              ...m,
+              turnId: e.turn_id,
+              timing: { ...t, totalMs: e.total_ms ?? 0, status: e.status,
+                        attribution: e.attribution ?? {} },
+            }
+            return { sessions: { ...s.sessions, [e.conv_id]: next } }
+          }
+        }
+        return {}
+      })
     } else if (e.type === 'cron_result') {
       // 定时任务结果推送（DesktopChannel，serve 模式）：已加载的会话就地
       // 追加一条；未加载只刷新列表。非当前会话时弹系统通知。
@@ -891,6 +949,11 @@ export const useStore = create<DesktopState>()((set, get) => {
         // Assistant turns fold their tool calls into a count + a stable anchor
         // (serve row uuid); the trace itself is lazy-fetched on expand.
         traceAnchor: typeof m.id === 'string' ? m.id : undefined,
+        turnId: m.role === 'assistant' && typeof m.turn_id === 'string' ? m.turn_id : undefined,
+        timing: m.role === 'assistant' && m.timing && typeof m.timing.total_ms === 'number'
+          ? { turnId: m.turn_id ?? '', totalMs: m.timing.total_ms,
+              status: m.timing.status, attribution: {} }
+          : undefined,
         toolsCount: typeof m.tools === 'number' ? m.tools : undefined,
         hasReasoning: m.has_reasoning === true,
         incomplete: m.incomplete === true,
@@ -1612,13 +1675,19 @@ export const useStore = create<DesktopState>()((set, get) => {
       const list = get().sessions[convId] ?? []
       const idx = list.findIndex((m) => m.traceAnchor === msgId)
       if (idx < 0 || list[idx].trace) return
-      const trace = await getTrace(convId, msgId)
+      const msg = list[idx]
+      // Trace + timing load together on the same expand — the timing card
+      // needs the turn's turn_id, which only history rows carry.
+      const [trace, timing] = await Promise.all([
+        getTrace(convId, msgId),
+        msg.turnId && !msg.timing ? getConvTiming(convId, msg.turnId) : Promise.resolve(null),
+      ])
       set((s) => {
         const cur = s.sessions[convId] ?? []
         const i = cur.findIndex((m) => m.traceAnchor === msgId)
         if (i < 0 || cur[i].trace) return {} // raced / already loaded
         const next = cur.slice()
-        next[i] = { ...next[i], trace: trace as TraceEvent[] }
+        next[i] = { ...next[i], trace: trace as TraceEvent[], timing: timing ?? next[i].timing }
         return { sessions: { ...s.sessions, [convId]: next } }
       })
     },

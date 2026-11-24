@@ -80,10 +80,10 @@ class TestToolGuardLayers:
         assert "# Coding discipline" not in _prompt({"read_file", "search_files"})
 
     def test_coding_item7_mentions_delegate_only_when_callable(self):
-        with_d = _prompt({"write_file", "delegate_task"})
+        with_d = _prompt({"write_file", "delegate_sub_agent"})
         without = _prompt({"write_file"})
-        assert "delegate_task for multi-step" in with_d
-        assert "delegate_task" not in without
+        assert "delegate_sub_agent for multi-step" in with_d
+        assert "delegate_sub_agent" not in without
         assert "**Plan + track**" in without
 
     def test_mandatory_tool_use_follows_tools(self):

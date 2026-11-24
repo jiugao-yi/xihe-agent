@@ -42,6 +42,8 @@ class AgentTurnParams:
     plan: bool = False                # plan-mode turn (read-only roster)
     regenerate: bool = False          # re-ask after rolling back a previous answer
     approval_key: str | None = None   # overrides the approval-memory bucket
+    turn_id: str | None = None        # caller's WS-level turn identity; None →
+                                      # the agent generates one internally
 
 
 @dataclass
@@ -103,6 +105,7 @@ class AgentTurnRunner:
                 approval_key=p.approval_key,
                 plan_mode=p.plan,
                 turn_layer=(REGENERATE_HINT if p.regenerate else None),
+                turn_id=p.turn_id,
             )
             usage = dict(getattr(self.agent, "_turn_usage", {}))
             self.result = TurnResult(

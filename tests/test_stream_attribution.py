@@ -95,7 +95,7 @@ def test_bridge_labels_child_events(monkeypatch):
     )
     monkeypatch.setattr(delegation, "_extract_tool_trace", lambda child, source: [])
 
-    entry = dt._run_single_child(0, "goal", FakeChild(), parent,
+    entry = dt._run_single_child(0, "tool_goal", FakeChild(), parent,
                                  source=object(), label="itsm")
 
     assert entry["status"] == "completed"
@@ -104,12 +104,12 @@ def test_bridge_labels_child_events(monkeypatch):
     # the ring id on the child's frames too) — key present, value None when
     # the child fired without one.
     assert ("start", ("read_file", "args"),
-            {"by": "itsm", "tool_call_id": None}) in rec.calls
+            {"by": "itsm", "tool_call_id": None, "tool_goal": None}) in rec.calls
     assert ("result", ("read_file", "res", 1.0),
-            {"by": "itsm", "tool_call_id": None}) in rec.calls
+            {"by": "itsm", "tool_call_id": None, "tool_goal": None}) in rec.calls
     # innermost attribution wins
     assert ("start", ("Read", "a"),
-            {"by": "claude", "tool_call_id": None}) in rec.calls
+            {"by": "claude", "tool_call_id": None, "tool_goal": None}) in rec.calls
 
 
 # ------------------------------------------------- external_agent forward ---

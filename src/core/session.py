@@ -319,6 +319,9 @@ class SessionDB:
                 content TEXT,
                 tool_calls TEXT,
                 tool_call_id TEXT,
+                tool_goal TEXT,              -- the model's ≤10字 display intent for THIS call
+                                        -- (tool rows only; stripped from arguments before
+                                        -- persist — never reaches the API)
                 ord INTEGER NOT NULL,   -- row order WITHIN a conversation (monotonic
                                         -- across reset rounds); uuid ids are unordered
                                         -- and created_at ties within one rewrite, so
@@ -342,7 +345,7 @@ class SessionDB:
                 approval TEXT,          -- approval verdict JSON (tool rows that passed the
                                         -- gate); stripped from content at persist time
                 children TEXT,          -- delegation pointers [{session_key,label}] (tool
-                                        -- rows of delegate_task/run_*_agent); display-only —
+                                        -- rows of delegate_sub_agent/run_*_agent); display-only —
                                         -- get_trace drills into each child session
                 created_at TEXT,        -- row creation time (audit/sort; meta rows are
                                         -- write-once, so this never updates)
@@ -394,6 +397,76 @@ class SessionDB:
             ON compactions(session_id, created_at)
         """)
 
+        # turn_id grouping key (design doc: 链路追踪设计方案) — third layer of
+        # session_key > session_id > turn_id. CREATE IF NOT EXISTS can't
+        # extend existing tables, so the columns go in pragma-guarded.
+        for _tbl in ("messages", "message_meta"):
+            _cols = {r[1] for r in self._execute(
+                f"PRAGMA table_info({_tbl})").fetchall()}
+            if "turn_id" not in _cols:
+                self._execute(f"ALTER TABLE {_tbl} ADD COLUMN turn_id TEXT")
+        _msg_cols = {r[1] for r in self._execute(
+            "PRAGMA table_info(messages)").fetchall()}
+        if "tool_goal" not in _msg_cols:
+            self._execute("ALTER TABLE messages ADD COLUMN tool_goal TEXT")
+        # meta-era leftover (intent was briefly a JSON dict column here —
+        # replaced by the tool_goal column on messages)
+        if "tool_goals" in _msg_cols:
+            self._execute("ALTER TABLE message_meta DROP COLUMN tool_goals")
+        self._execute("""
+            CREATE INDEX IF NOT EXISTS idx_messages_turn
+            ON messages(session_key, turn_id)
+        """)
+        # Timing traces: ONE flat event table — every model call / tool call /
+        # approval wait / compression is its own row, discriminated by kind.
+        # The turn itself is a kind='turn' row (seq 0, root of the adjacency
+        # tree) carrying the wall-clock attribution buckets + counts the sweep
+        # computed — SQL can't recompute deepest-wins attribution, so those
+        # stay stored, and turn-level queries (slow turns, session aggregate)
+        # remain plain SUM queries over kind='turn' rows. Event-level
+        # cross-turn analysis ("which tool is slowest") is a GROUP BY over the
+        # same table. Supersedes the blob schema and the same-day split
+        # (turn_spans) design, plus the orphan turn_timing an earlier attempt
+        # left behind.
+        self._execute("DROP TABLE IF EXISTS turn_timing")
+        self._execute("DROP TABLE IF EXISTS turn_spans")
+        _tt = self._execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='turn_traces'"
+        ).fetchone()
+        cols = {r[1] for r in self._execute(
+            "PRAGMA table_info(turn_traces)").fetchall()} if _tt else set()
+        if _tt and ("owned_ms" not in cols or "tool_call_id" not in cols):
+            self._execute("DROP TABLE turn_traces")   # pre-ref schemas — recreated below
+        self._execute("""
+            CREATE TABLE IF NOT EXISTS turn_traces (
+                id          INTEGER PRIMARY KEY,        -- rowid alias; logical key is UNIQUE(turn_id, seq)
+                turn_id     TEXT NOT NULL,              -- the turn's id (messages.turn_id / WS / REST key)
+                seq         INTEGER NOT NULL,           -- DFS creation order within the turn; 0 = the turn row itself
+                parent_seq  INTEGER,                    -- parent event's seq; NULL only on the turn row (tree-rebuild key)
+                session_key TEXT NOT NULL,              -- owning conversation (aggregate GROUP BY dimension)
+                session_id  TEXT,                       -- which reset round wrote this turn
+                kind        TEXT NOT NULL,              -- turn|model|tool|dispatch|approval|clarify|compress|subturn
+                name        TEXT,                       -- "model_call" / "tool:<name>" / "approval_wait" / ... (NULL on the turn row)
+                tool_call_id TEXT,                      -- tool spans: the call instance this span timed
+                                                        -- (→ messages.tool_call_id / goal); NULL otherwise
+                started_at  REAL,                       -- epoch ms (wall-clock anchor: one per collector, derived per span)
+                duration_ms REAL,                       -- inclusive wall-clock (waterfall; NULL = running / killed mid-span; measured on perf_counter)
+                owned_ms    REAL,                       -- deepest-wins attribution (turn-end sweep; turn row = gap; Σ all rows = total)
+                status      TEXT,                       -- turn row: exit reason; event rows: error marker if any
+                attrs_json  TEXT,                       -- per-event extras JSON: ttft/retries/tokens/approved/result_bytes/incomplete
+                created_at  TEXT,                       -- turn start time (turn row only; sort / slow-turn anchor)
+                UNIQUE (turn_id, seq)
+            )
+        """)
+        self._execute("""
+            CREATE INDEX IF NOT EXISTS idx_traces_turn
+            ON turn_traces(turn_id, seq)
+        """)
+        self._execute("""
+            CREATE INDEX IF NOT EXISTS idx_traces_session
+            ON turn_traces(session_key, kind, created_at)
+        """)
+
         self._init_fts()
 
         self._commit()
@@ -404,7 +477,7 @@ class SessionDB:
 
     def _execute(self, sql: str, params: Sequence = ()) -> sqlite3.Cursor:
         """Thread-safe execute — serializes all DB ops with a lock.
-        Required because delegate_task spawns parallel subagents that share
+        Required because delegate_sub_agent spawns parallel subagents that share
         the same SessionDB/connection. Without this, concurrent execute()
         on the same sqlite3.Connection raises InterfaceError."""
         with self._db_lock:
@@ -770,6 +843,7 @@ class SessionDB:
             if rounds:
                 ph = ",".join("?" * len(rounds))
                 self._execute(f"DELETE FROM compactions WHERE session_id IN ({ph})", rounds)
+            self._execute("DELETE FROM turn_traces WHERE session_key = ?", (session_key,))
             self._commit()
         with self._db_lock:  # _key_for_sid iterates _entries on other threads
             self._entries.pop(session_key, None)
@@ -854,7 +928,7 @@ class SessionDB:
         deleted rows; 0 (with a warning logged) when the target id doesn't
         exist."""
         dead = self._execute(
-            "SELECT id, session_id FROM messages WHERE id IN ("
+            "SELECT id, session_id, turn_id FROM messages WHERE id IN ("
             "SELECT id FROM messages WHERE session_key = ? OR session_id = ?) "
             "AND ord >= (SELECT ord FROM messages WHERE id = ?)",
             (session_key, session_id, from_id),
@@ -882,6 +956,14 @@ class SessionDB:
                     and (comp["head_end_id"] in dead_set
                          or comp["tail_start_id"] in dead_set)):
                 self.delete_compaction(comp["id"])
+        # Timing traces of the deleted turns go with them (a regenerated turn
+        # re-records under a NEW turn_id — stale rows here would point at
+        # deleted messages). Any turn touched by the cut is swept whole.
+        dead_turns = {d[2] for d in dead if d[2]}
+        if dead_turns:
+            pht = ",".join("?" * len(dead_turns))
+            self._execute(
+                f"DELETE FROM turn_traces WHERE turn_id IN ({pht})", list(dead_turns))
         self._commit()
         return cur.rowcount
 
@@ -1010,10 +1092,15 @@ class SessionDB:
     def _rows_to_display(rows: Sequence) -> list[dict]:
         out = []
         for (mid, role, content, tool_calls_json, tool_call_id, reasoning,
-             usage_json, created_at, sid, att_json, approval_json, children_json) in rows:
+             usage_json, created_at, sid, att_json, approval_json, children_json,
+             turn_id, tool_goal) in rows:
             msg = {"id": mid, "role": role, "session_id": sid}
             if created_at:
                 msg["created_at"] = created_at
+            if turn_id:
+                msg["turn_id"] = turn_id
+            if tool_goal:
+                msg["tool_goal"] = tool_goal
             if content is not None:
                 msg["content"] = content
             if tool_calls_json:
@@ -1063,7 +1150,7 @@ class SessionDB:
         """
         rows = self._execute(
             "SELECT m.id, m.role, m.content, m.tool_calls, m.tool_call_id, "
-            "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children "
+            "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, m.tool_goal "
             "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
             "WHERE m.session_id = ? ORDER BY m.ord",
             (session_id,),
@@ -1076,7 +1163,7 @@ class SessionDB:
         stays per-round (load_messages on the current session_id)."""
         rows = self._execute(
             "SELECT m.id, m.role, m.content, m.tool_calls, m.tool_call_id, "
-            "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children "
+            "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, m.tool_goal "
             "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
             "WHERE m.session_key = ? ORDER BY m.ord",
             (session_key,),
@@ -1098,7 +1185,8 @@ class SessionDB:
             "CASE WHEN m.role = 'tool' THEN NULL ELSE m.content END, "
             "m.tool_calls, m.tool_call_id, "
             "CASE WHEN mt.reasoning IS NULL THEN NULL ELSE substr(mt.reasoning, 1, 1) END, "
-            "mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children "
+            "mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, "
+            "CASE WHEN m.role = 'tool' THEN m.tool_goal END "
             "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
             "WHERE m.session_key = ? ORDER BY m.ord",
             (session_key,),
@@ -1240,11 +1328,12 @@ class SessionDB:
                         approval = json.dumps(rec, ensure_ascii=False)
                 mid = uuid.uuid4().hex
                 msg["_id"] = mid  # back-annotate so later appends skip it
+                turn_id = msg.get("_turn_id")
                 self._execute(
-                    "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, ord, created_at, session_key) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, tool_goal, ord, created_at, session_key, turn_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (mid, session_id, role, content, tool_calls, tool_call_id,
-                     next_ord, now, conv_key),
+                     msg.get("_tool_goal"), next_ord, now, conv_key, turn_id),
                 )
                 next_ord += 1
                 children = json.dumps(msg["_children"], ensure_ascii=False) \
@@ -1252,13 +1341,208 @@ class SessionDB:
                 if reasoning is not None or usage is not None or atts is not None \
                         or approval is not None or children is not None:
                     self._execute(
-                        "INSERT INTO message_meta (message_id, reasoning, usage, attachments, approval, children, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (mid, reasoning, usage, atts, approval, children, now),
+                        "INSERT INTO message_meta (message_id, reasoning, usage, attachments, approval, children, created_at, turn_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (mid, reasoning, usage, atts, approval, children, now, turn_id),
                     )
                 inserted = True
             if inserted:
                 self._commit()
+
+    _TRACE_KEYS = ("id", "turn_id", "seq", "parent_seq", "session_key",
+                   "session_id", "kind", "name", "tool_call_id", "started_at",
+                   "duration_ms", "owned_ms", "status", "attrs_json", "created_at")
+    _TRACE_COLS = ", ".join(_TRACE_KEYS)
+
+    @staticmethod
+    def _turn_row(r) -> dict:
+        """The kind='turn' row → the API-shape summary (no attribution here —
+        that's assembled per turn from the event rows)."""
+        d = dict(zip(SessionDB._TRACE_KEYS, r))
+        return {"turn_id": d["turn_id"], "session_key": d["session_key"],
+                "session_id": d["session_id"], "created_at": d["created_at"],
+                "status": d["status"], "total_ms": d["duration_ms"],
+                "turn_started_at": d["started_at"]}
+
+    def insert_turn_row(self, turn_id: str, session_key: str,
+                        session_id: str | None = None,
+                        started_at: float | None = None) -> None:
+        """The kind='turn' root row lands at turn START — a killed turn is
+        visible in the table as a row with NULL duration/status."""
+        with self._db_lock:
+            self._execute(
+                "INSERT OR IGNORE INTO turn_traces (turn_id, seq, parent_seq, "
+                "session_key, session_id, kind, name, started_at, created_at) "
+                "VALUES (?, 0, NULL, ?, ?, 'turn', NULL, ?, ?)",
+                (turn_id, session_key, session_id, started_at, _now()))
+            self._commit()
+
+    def flush_span_events(self, events: list[dict]) -> None:
+        """Persist a batch of buffered span events (phase=start/end payloads
+        from the collector) in ONE lock span + one commit — per-event commits
+        would serialize every SessionDB writer in the process on _db_lock."""
+        if not events:
+            return
+        with self._db_lock:
+            for ev in events:
+                if ev["phase"] == "start":
+                    attrs = ev.get("attrs")
+                    self._execute(
+                        "INSERT OR IGNORE INTO turn_traces (turn_id, seq, parent_seq, "
+                        "session_key, session_id, kind, name, tool_call_id, started_at, duration_ms, attrs_json) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (ev["turn_id"], ev["seq"], ev.get("parent_seq"),
+                         ev.get("session_key"), ev.get("session_id"),
+                         ev["kind"], ev.get("name"), ev.get("tool_call_id"),
+                         ev.get("started_at"), ev.get("duration_ms"),
+                         json.dumps(attrs, ensure_ascii=False) if attrs else None))
+                else:
+                    # the end event carries the span's FINAL attrs (tool_goal
+                    # etc. attach at close) — replace the start-time attrs
+                    self._execute(
+                        "UPDATE turn_traces SET duration_ms = ?, attrs_json = ? "
+                        "WHERE turn_id = ? AND seq = ?",
+                        (ev.get("duration_ms"),
+                         json.dumps(ev.get("attrs"), ensure_ascii=False) if ev.get("attrs") else None,
+                         ev["turn_id"], ev["seq"]))
+            self._commit()
+
+    def finalize_turn(self, record: dict) -> None:
+        """Turn-end settlement: the turn row gains total/status/gap(owned);
+        every event row gains its sweep-computed owned_ms. Rows of a turn
+        that never finished keep NULL duration/owned forever — aggregates
+        skip them via SQL NULL semantics."""
+        spans = record.get("spans") or []
+        gap = (record.get("attribution") or {}).get("gap")
+        with self._db_lock:
+            self._execute(
+                "UPDATE turn_traces SET duration_ms = ?, status = ?, owned_ms = ? "
+                "WHERE turn_id = ? AND seq = 0",
+                (record.get("total_ms"), record.get("status"), gap,
+                 record.get("turn_id")))
+            for s in spans:
+                self._execute(
+                    "UPDATE turn_traces SET owned_ms = ? WHERE turn_id = ? AND seq = ?",
+                    (s.get("owned_ms"), record.get("turn_id"), s["seq"]))
+            self._commit()
+
+    def get_turn_trace(self, turn_id: str) -> Optional[dict]:
+        from core.agent.trace import bucket_for, COUNT_KEY_BY_KIND
+
+        with self._db_lock:
+            rows = self._execute(
+                f"SELECT {self._TRACE_COLS} FROM turn_traces WHERE turn_id = ? "
+                "ORDER BY seq", (turn_id,)).fetchall()
+        if not rows:
+            return None
+        turn = self._turn_row(rows[0])
+        attribution = {k: 0.0 for k in
+                       ("model", "tool", "approval", "clarify", "compress", "gap")}
+        counts = {v: 0 for v in COUNT_KEY_BY_KIND.values()}
+        spans = []
+        refs: set[str] = set()
+        for r in rows:
+            d = dict(zip(SessionDB._TRACE_KEYS, r))
+            kind = d["kind"]
+            if kind == "turn":
+                attribution["gap"] = d["owned_ms"] or 0.0
+                continue
+            bucket = bucket_for(kind)
+            if bucket:
+                attribution[bucket] += d["owned_ms"] or 0.0
+            count_key = COUNT_KEY_BY_KIND.get(kind)
+            if count_key:
+                counts[count_key] += 1
+            if d["tool_call_id"]:
+                refs.add(d["tool_call_id"])
+            spans.append({
+                "seq": d["seq"], "parent_seq": d["parent_seq"], "name": d["name"],
+                "kind": kind, "started_at": d["started_at"],
+                "duration_ms": d["duration_ms"], "owned_ms": d["owned_ms"],
+                "tool_call_id": d["tool_call_id"],
+                "attrs": json.loads(d["attrs_json"]) if d["attrs_json"] else {}})
+        # call intents live on messages.goal (single home) — one query covers
+        # subagent rows too (tool_call_id is globally unique)
+        if refs:
+            ph = ",".join("?" * len(refs))
+            goal_by_id = dict(self._execute(
+                f"SELECT tool_call_id, tool_goal FROM messages WHERE tool_call_id IN ({ph}) "
+                "AND tool_goal IS NOT NULL", list(refs)).fetchall())
+            for s in spans:
+                if s.get("tool_call_id") in goal_by_id:
+                    s["tool_goal"] = goal_by_id[s["tool_call_id"]]
+        turn["attribution"] = {k: round(v, 1) for k, v in attribution.items()}
+        turn["counts"] = counts
+        turn["spans"] = spans
+        return turn
+
+    def list_turn_traces(self, session_key: str,
+                         limit: int = 200) -> list[dict]:
+        with self._db_lock:
+            rows = self._execute(
+                f"SELECT {self._TRACE_COLS} FROM turn_traces "
+                "WHERE kind = 'turn' AND session_key = ? "
+                "ORDER BY created_at DESC LIMIT ?", (session_key, limit)).fetchall()
+        return [self._turn_row(r) for r in rows]
+
+    def aggregate_turn_traces(self, session_key: str) -> dict:
+        """Session-level timing aggregate — plain SQL over the event rows:
+        buckets are SUM(owned_ms) GROUP BY kind, gap is the turn rows' own
+        owned time. Unfinished turns (NULL duration/owned) drop out."""
+        from core.agent.trace import bucket_for
+
+        with self._db_lock:
+            stat = self._execute(
+                "SELECT COUNT(duration_ms), AVG(duration_ms) FROM turn_traces "
+                "WHERE kind = 'turn' AND session_key = ?", (session_key,)).fetchone()
+            if not stat or not stat[0]:
+                return {"turns": 0}
+            buckets = self._execute(
+                "SELECT kind, SUM(owned_ms) FROM turn_traces "
+                "WHERE session_key = ? AND seq > 0 GROUP BY kind",
+                (session_key,)).fetchall()
+            gap = self._execute(
+                "SELECT SUM(owned_ms) FROM turn_traces "
+                "WHERE kind = 'turn' AND session_key = ?", (session_key,)).fetchone()[0]
+            slow = self._execute(
+                f"SELECT {self._TRACE_COLS} FROM turn_traces "
+                "WHERE kind = 'turn' AND session_key = ? AND duration_ms IS NOT NULL "
+                "ORDER BY duration_ms DESC LIMIT 5", (session_key,)).fetchall()
+            tids = [r[1] for r in slow]
+        aggregate = {"model_ms": 0.0, "tool_ms": 0.0, "approval_ms": 0.0,
+                     "clarify_ms": 0.0, "compress_ms": 0.0,
+                     "gap_ms": round(gap or 0.0, 1)}
+        for k, v in buckets:
+            b = bucket_for(k)
+            if b:
+                aggregate[f"{b}_ms"] = round(aggregate[f"{b}_ms"] + (v or 0.0), 1)
+        per: dict[str, dict] = {}
+        if tids:
+            ph = ",".join("?" * len(tids))
+            grouped = self._execute(
+                "SELECT turn_id, kind, SUM(owned_ms) FROM turn_traces "
+                f"WHERE session_key = ? AND seq > 0 AND turn_id IN ({ph}) "
+                "GROUP BY turn_id, kind", [session_key] + tids).fetchall()
+            for tid, k, v in grouped:
+                b = bucket_for(k)
+                if b:
+                    per.setdefault(tid, {})
+                    per[tid][b] = (per[tid].get(b) or 0.0) + (v or 0.0)
+        slow_turns = []
+        for r in slow:
+            d = self._turn_row(r)
+            non_gap = {k: v for k, v in per.get(d["turn_id"], {}).items()
+                       if k != "gap" and v}
+            b = max(non_gap, key=non_gap.get) if non_gap else None
+            slow_turns.append({"turn_id": d["turn_id"], "total_ms": d["total_ms"],
+                               "status": d["status"], "created_at": d["created_at"],
+                               "bottleneck": b, "bottleneck_ms": non_gap.get(b)})
+        return {
+            "turns": stat[0],
+            "avg_turn_ms": round(stat[1] or 0, 1),
+            "aggregate": aggregate,
+            "slow_turns": slow_turns,
+        }
 
     def list_sessions(self, limit: int = 50, platform: Optional[str] = None,
                       user_id: Optional[str] = None,

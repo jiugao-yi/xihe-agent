@@ -19,8 +19,14 @@ export type ServeEvent =
   | { type: 'turn_start'; turn_id: string; conv_id: string; session_key: string; auto_reset?: string | null }
   | { type: 'text_delta'; turn_id: string; conv_id: string; text: string; by?: string }
   | { type: 'thought_delta'; turn_id: string; conv_id: string; text: string; by?: string }
-  | { type: 'tool_call'; turn_id: string; conv_id: string; name: string; args: string; by?: string; id?: number }
+  | { type: 'tool_call'; turn_id: string; conv_id: string; name: string; args: string; by?: string; id?: number; tool_goal?: string }
   | { type: 'tool_result'; turn_id: string; conv_id: string; name: string; result: string; elapsed: number; truncated?: boolean; by?: string; id?: number }
+  /** 轮次耗时归因（agent turn_complete 触发，无 span 明细）——明细经
+   *  getConvTiming 懒加载。 */
+  | { type: 'turn_trace'; turn_id: string; conv_id: string; total_ms: number; status?: string; attribution: Record<string, number> }
+  /** 实时 span 批量帧：按 serve 的 flush 节奏合帧（一次 set 应用整批）；
+   *  运行中行 duration_ms 缺省，前端按 started_at 本地跳秒。 */
+  | { type: 'span_frames'; turn_id: string; conv_id: string; frames: Array<{ phase: 'start' | 'end'; seq: number; parent_seq?: number | null; kind?: string; name?: string | null; started_at?: number; duration_ms?: number; by?: string; tool_goal?: string; attrs?: Record<string, unknown> }> }
   | { type: 'approval_request'; turn_id: string; conv_id: string; id: string; name: string; summary: string; args?: string }
   | { type: 'approval_resolved'; turn_id: string; conv_id: string; id: string; approved: boolean; reason: string }
   | { type: 'clarify_request'; turn_id: string; conv_id: string; id: string; question: string; options: string[] }
@@ -94,6 +100,12 @@ export interface HistoryMessage {
    *  lazy-fetch that turn's trace (set for every assistant turn, absent for
    *  user bubbles). */
   id?: string | null
+  /** Assistant bubble: the turn's traceable id (turn_traces lookup key for
+   *  the timing card's lazy load). */
+  turn_id?: string
+  /** Compact timing summary from the history payload (turn row only) — the
+   *  card mounts on every recorded turn; spans/attribution lazy-load. */
+  timing?: { total_ms: number; status?: string }
   /** Tool-call count folded into this assistant turn (>0 → desktop shows a
    *  "N 个工具" trace header before the trace is even loaded). */
   tools?: number
@@ -148,6 +160,8 @@ export type HistoryTraceEvent =
        *  enrichment. */
       result?: string
       truncated?: boolean
+      /** 模型声明的本次调用意图（meta.tool_goals 按 tool_call_id 配对）。 */
+      tool_goal?: string
       /** 审批决议（危险操作审批门注入 result JSON，trace 端点提取）——
        *  历史回合里“这次调用被人工批准/拒绝过”的持久痕迹。 */
       approval?: { decision: string; summary: string; reason?: string; always?: boolean }
@@ -161,6 +175,114 @@ export function getTrace(convId: string, msgId: string): Promise<HistoryTraceEve
   return getJson<{ trace: HistoryTraceEvent[] }>(
     `/convs/${encodeURIComponent(convId)}/trace/${encodeURIComponent(msgId)}`
   ).then((r) => r?.trace ?? [])
+}
+
+/** One row of a turn's flattened span list (turn_traces event rows —
+ *  adjacency list: seq = DFS creation order, parentSeq → tree rebuild
+ *  client-side). durationMs absent = the span was still running. Parallel
+ *  tool siblings overlap in time (各自记 begin→end) — the waterfall renders
+ *  that as-is; percentages come from `attribution` (wall-clock owned_ms,
+ *  sums ≤100%), never from summing durations. */
+export interface TimingSpan {
+  seq: number
+  parentSeq?: number | null
+  name?: string | null
+  kind: string
+  /** epoch ms — wall-clock; running rows tick against it directly. */
+  startedAt?: number
+  durationMs?: number | null
+  /** 模型声明的本次调用意图（history: JOIN messages.goal; live: span 帧）。 */
+  tool_goal?: string
+  /** Delegation label on streamed subagent rows (subagent-N / slug). */
+  by?: string
+  attrs?: Record<string, unknown>
+}
+
+/** One turn's timing record (GET /convs/{id}/timing/{turn_id}). */
+export interface TurnTiming {
+  turnId: string
+  totalMs: number
+  status?: string
+  attribution: Record<string, number>
+  counts?: Record<string, number>
+  topTools?: { name: string; durationMs: number; approvalMs?: number }[]
+  spans?: TimingSpan[]
+  /** Turn-start epoch (turn row) — waterfall x-axis anchor; absent on live
+   *  timing (which uses min(spans.startedAt) until settled). */
+  turnStartedAt?: number
+}
+
+export interface SpanTreeNode extends TimingSpan { children: SpanTreeNode[] }
+
+/** Rebuild the span tree from the flat adjacency-list rows (seq/parentSeq). */
+export function buildSpanTree(rows: TimingSpan[]): SpanTreeNode[] {
+  const nodes: SpanTreeNode[] = rows.map((r) => ({ ...r, children: [] }))
+  const bySeq = new Map(nodes.map((n) => [n.seq, n]))
+  const roots: SpanTreeNode[] = []
+  for (const n of nodes) {
+    const p = n.parentSeq != null ? bySeq.get(n.parentSeq) : undefined
+    if (p) p.children.push(n)
+    else roots.push(n)
+  }
+  return roots
+}
+
+/** Serve-side timing record — snake_case as the API ships it; mapped to the
+ *  camelCase UI shape below (same boundary conversion as fetchHistory). */
+interface RawTimingSpan {
+  seq: number
+  parent_seq?: number | null
+  name?: string | null
+  kind: string
+  tool_goal?: string
+  started_at?: number
+  duration_ms?: number | null
+  attrs?: Record<string, unknown>
+}
+
+interface RawTiming {
+  turn_id: string
+  total_ms?: number
+  status?: string
+  turn_started_at?: number
+  attribution?: Record<string, number>
+  counts?: Record<string, number>
+  spans?: RawTimingSpan[]
+}
+
+function mapSpan(s: RawTimingSpan): TimingSpan {
+  return {
+    seq: s.seq,
+    parentSeq: s.parent_seq,
+    name: s.name,
+    kind: s.kind,
+    tool_goal: s.tool_goal,
+    startedAt: s.started_at,
+    durationMs: s.duration_ms,
+    by: (s.attrs as { by?: string } | undefined)?.by,
+    attrs: s.attrs,
+  }
+}
+
+/** `GET /convs/{id}/timing/{turn_id}` — one turn's timing span tree, lazy
+ *  fetched when the timing card expands (live turns already hold the compact
+ *  attribution from the turn_trace event; history turns fetch everything). */
+export function getConvTiming(convId: string, turnId: string): Promise<TurnTiming | null> {
+  return getJson<{ conv_id: string; timing: RawTiming | null }>(
+    `/convs/${encodeURIComponent(convId)}/timing/${encodeURIComponent(turnId)}`
+  ).then((r) => {
+    const t = r?.timing
+    if (!t) return null
+    return {
+      turnId: t.turn_id,
+      totalMs: t.total_ms ?? 0,
+      status: t.status,
+      turnStartedAt: t.turn_started_at,
+      attribution: t.attribution ?? {},
+      counts: t.counts ?? {},
+      spans: (t.spans ?? []).map(mapSpan),
+    }
+  })
 }
 
 /** `GET /toolresult?path=` — full content of a tool result spilled to the

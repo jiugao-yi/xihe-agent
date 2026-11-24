@@ -1,4 +1,4 @@
-"""Child-agent dispatch machinery shared by delegate_task and the specialist
+"""Child-agent dispatch machinery shared by delegate_sub_agent and the specialist
 run_<slug>_agent tools: depth cap, workspace hint, thread-offloaded child run
 with event bridging to the parent's live stream, and diagnostics trace
 extraction. Tool faces keep only their schemas and agent construction.
@@ -114,13 +114,13 @@ def run_single_child(
                 except Exception:
                     logger.debug("child stream forward failed", exc_info=True)
 
-        def _child_tool_start(name, args, by=None, tool_call_id=None):
+        def _child_tool_start(name, args, by=None, tool_call_id=None, tool_goal=None):
             if parent_tool_start:
                 try:
                     parent_tool_start(name, args, by=_tag(by),
-                                      tool_call_id=tool_call_id)
+                                      tool_call_id=tool_call_id, tool_goal=tool_goal)
                 except TypeError:
-                    # older callback shape without the ring-id param
+                    # older callback shape without the ring-id/tool_goal params
                     try:
                         parent_tool_start(name, args, by=_tag(by))
                     except Exception:
@@ -129,11 +129,12 @@ def run_single_child(
                 except Exception:
                     logger.debug("child tool_start forward failed", exc_info=True)
 
-        def _child_tool_done(name, args, elapsed, by=None, tool_call_id=None):
+        def _child_tool_done(name, args, elapsed, by=None, tool_call_id=None,
+                             tool_goal=None):
             if parent_tool_done:
                 try:
                     parent_tool_done(name, args, elapsed, by=_tag(by),
-                                     tool_call_id=tool_call_id)
+                                     tool_call_id=tool_call_id, tool_goal=tool_goal)
                 except TypeError:
                     try:
                         parent_tool_done(name, args, elapsed, by=_tag(by))
@@ -144,11 +145,11 @@ def run_single_child(
                     logger.debug("child tool_call forward failed", exc_info=True)
 
         def _child_tool_result(name, result, elapsed, by=None,
-                               tool_call_id=None):
+                               tool_call_id=None, tool_goal=None):
             if parent_tool_result:
                 try:
                     parent_tool_result(name, result, elapsed, by=_tag(by),
-                                       tool_call_id=tool_call_id)
+                                       tool_call_id=tool_call_id, tool_goal=tool_goal)
                 except TypeError:
                     try:
                         parent_tool_result(name, result, elapsed, by=_tag(by))
@@ -162,11 +163,27 @@ def run_single_child(
         # stream_delta_callback/... 已从签名移除，传了会 TypeError）。
         # 只注入非空回调；approval/clarify 走父代理注入的 shared 引用。
         from core.agent.agent import TurnCallbacks
+
+        # Live child-span forwarding: the child's collector events remap into
+        # the parent turn's tree (under the open delegate tool span) and flow
+        # to DB + WS tagged with the label — the desktop draws the subagent's
+        # timeline while it runs, not only at attach time.
+        ptrace = getattr(parent_agent, "_trace", None)
+
+        def _child_span_event(ev):
+            if ptrace is None:
+                return
+            try:
+                ptrace.child_event(label, ev)
+            except Exception:
+                logger.debug("child span forward failed", exc_info=True)
+
         chat_callbacks = TurnCallbacks(
             stream_delta=_child_stream if parent_stream else None,
             tool_call_start=_child_tool_start if parent_tool_start else None,
             tool_call=_child_tool_done if parent_tool_done else None,
             tool_result=_child_tool_result if parent_tool_result else None,
+            span_event=_child_span_event,
         )
         response = child.chat(source=source, user_message=goal, callbacks=chat_callbacks)
 

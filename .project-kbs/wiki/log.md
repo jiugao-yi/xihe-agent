@@ -217,3 +217,5 @@
 - **收录**: 基于 `CLAUDE.md` 创建种子页面 `wiki/entities/0001_xihe-agent.md`（项目总览）。
 
 - **回写 2026-11-11**: 新增 Change 0066/0067/0068（企微时间线重设计 / 全项目审查加固 / R3 tool↔tool 归零）+ 订正 15 处（0037×5、index 0037 行、0013、0046×2、0042、0016、0011、0038、0009、0023）+ active/recent/log/lint-status 同步；index 页数 64→67。源头：全项目 review 38 项发现闭环 + 用户实测企微时间线反馈。
+
+- **回写 2026-11-24**: 新增 Change 0071_timing-trace-feature + Insight 0072_optional-meta-field-emission + raw 快照 timing-trace-design-20261124;index 变更/洞察两行 + active/recent/lint-status 同步;total_pages 69→71。源头:时序追踪功能全链路落地(goal 字段三轮定稿 + 评审修复批次)。

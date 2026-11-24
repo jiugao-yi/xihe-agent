@@ -134,9 +134,12 @@ export type GitLsFiles =
   | { ok: true; files: string[] }   // workspace-relative, forward slashes
   | { ok: false; reason: 'not-repo' | 'no-git' | 'error' }
 
-/** `git ls-files` for the @-mention file index: tracked files only (build
- *  artifacts and vendored noise stay out), workspace-relative forward-slash
- *  paths. Run with -C workdir, NOT the repo root — ls-files output is
+/** `git ls-files` for the @-mention file index: tracked + untracked-but-not-
+ *  ignored files (gitignore keeps build artifacts and vendored noise out;
+ *  untracked must be in or agent-created files are never @-able),
+ *  workspace-relative forward-slash paths, globally sorted — cached and
+ *  untracked entries would otherwise land in two separate sorted runs.
+ *  Run with -C workdir, NOT the repo root — ls-files output is
  *  cwd-relative, so a workspace that is a repo SUBDIRECTORY gets its own
  *  relative paths and files outside it stay out. Missing binary (ENOENT) or
  *  not a repo degrade to ok:false; the caller walks the dir instead. Capped
@@ -148,10 +151,11 @@ export async function gitLsFiles(workdir: string): Promise<GitLsFiles> {
       // -z: raw paths, no core.quotepath C-quoting — without it every CJK
       // filename comes back as a literal "\346\226\207..." string the mention
       // index can never open (gitStatus in this file does the same).
-      ['-C', workdir, '--no-optional-locks', 'ls-files', '-z'],
+      ['-C', workdir, '--no-optional-locks', 'ls-files', '-z',
+        '--cached', '--others', '--exclude-standard'],
       { windowsHide: true, timeout: 10_000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8' }
     )
-    const files = res.stdout.split('\0').filter(Boolean).slice(0, MAX_ENTRIES)
+    const files = res.stdout.split('\0').filter(Boolean).sort().slice(0, MAX_ENTRIES)
     return { ok: true, files }
   } catch (err) {
     const e = err as { code?: unknown; stderr?: string }

@@ -3,6 +3,10 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-11-24
+
+- **新增 Change + Insight** [[0071_timing-trace-feature]] [[0072_optional-meta-field-emission]] — **时序追踪功能 + goal 展示字段全链路**（用户设计文档三轮评审定稿）。数据模型：turn_traces 单事件表（kind 判别 + 稀疏 tool_call_id 关联键，轮行 root），goal 单一归宿 messages.tool_goal 列（1:1 调用），时序表零冗余（get_turn_trace 经 tool_call_id JOIN 组装）。双口径：duration inclusive 瀑布 / owned deepest-wins 归因（Σ=total 恒 ≤100%，重叠裁决先开始者赢）。**三条教训沉淀（insight 0072）**：①可选 meta 字段的提示词教学段是承重的（schema 声明 ≠ 模型遵从；删后全 NULL、恢复后回归，A/B 信号被长驻进程生命周期掩盖一轮）；②回放历史剥离该字段导致模型几轮内停止输出（行为漂移）——goal 保留在回放参数中，剥离只作用于派发与展示（clean_arguments 双视图）；③改名扫 keyword 失配（delegate 并行路径 TypeError 事故——被改符号的调用点必须全库 grep）+ 大段重构必须行为测试（_chat_turn 结构截断事故，py_compile 通过运行全坏）。**时序数据基线**：最新一轮 378s = 模型 304.7s(80.6%,26 调用,均值 11.7s,prompt 34.6k→55.2k 无压缩触发) + 工具 72.8s(单条 pytest 47.8s 占 65%) + gap 0.45s——系统侧零浪费,优化杠杆=迭代数与上下文规模。goal 上限 10→20 字（用户实测 10 字截断致语义残缺）。pytest 全量绿 + tsc 0 错。需重启 serve/gateway。
+
 ## 2026-11-19
 
 - **新增 Change + 订正 ×2** [[0070_plan-mode-contract-redesign]] — **plan mode 契约重设计**（事故驱动：plan 轮 30 迭代打满时用户点「批准执行」，模型没机会输出计划正文，cap 兜底文案被 `plan_outcome` 不加校验地 `save_plan` 成"已批准的计划"并自动启动执行轮，执行轮靠同会话历史自愈自行实现——[[0053]] 已知边界预言应验且权重定错）。新契约：**方案=轮最终回复直接给用户**（不自动落盘、不自动启动执行轮、无 clarify 提交门；落盘/执行只在用户后续消息明确要求时发生）；**内容密度=大方案**（`PLAN_MODE_LAYER` 重写：方向+关键决策+取舍，少量定向读，不深挖文件/行级细节）；删除 save_plan/execution_message/PlanOutcome/plan_approved + 三入口自动执行段。roster 保持 base（曾做 plan_base=base−todo−run_sandbox_code，用户定调 base 全只读后撤销）。**沙箱绕过洞知情接受存档**：run_sandbox_code 的 RPC 面=SANDBOX_ALLOWED_TOOLS∩模型传参（空则全量白名单），roster 不参与；approvals mode:auto/allow 规则/审批记忆下 plan 轮可经沙箱写文件，波及所有受限 roster——用户定调靠审批配置兜底不改 execute_code。顺带确认并同日修复 search_files 对文件路径静默 0 结果 bug（content 分支 root.rglob 对非目录返回空迭代器，假阴性——修法=四种模式对单文件目标直接搜该文件，绕过 skip-dir/include 过滤，binary/size 守卫保留；L1 用例 6 项）。订正 0052（plan_outcome/执行轮发起表行/决策 3/决策 6/排查指引五处改写为新契约）+ 0053（页首 ⚠️ 注记 + 已知边界标注 2026-11-18 应验）。test_plan_mode 重写 4 项；pytest 656 绿。需重启 serve/gateway。

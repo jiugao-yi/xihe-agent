@@ -2,7 +2,7 @@
 
 The main agent routes domain work to a configured specialist by calling
 ``run_<slug>_agent(goal, context)``. The specialist runs the full layered
-prompt with its persona as the identity layer — unlike delegate_task's
+prompt with its persona as the identity layer — unlike delegate_sub_agent's
 wholesale prompt override, it keeps tool-use enforcement, behavior rules, and
 the guidance layers that match its actual tools.
 """
@@ -69,6 +69,7 @@ def _build_agent_instance(agent_def, parent_agent):
         enabled_toolsets=toolsets,
         delegate_depth=parent_agent.delegate_depth + 1,
         is_subagent=True,
+        parent_agent=parent_agent,
         identity_override=_persona_prompt(agent_def),
         skills_allowed=skills,
         project_context=agent_def.project_context,
@@ -149,7 +150,7 @@ def _make_handler(agent_def):
             chat_type="dm",
         )
         # Event label carries a per-parent sequence (shared counter with
-        # delegate_task's subagent-N): successive dispatches of the same
+        # delegate_sub_agent's subagent-N): successive dispatches of the same
         # specialist read as explore-1, explore-2… instead of colliding into
         # one undifferentiated "explore" bucket on the client trace.
         seq = getattr(parent, "_delegate_seq", 0) + 1
@@ -193,7 +194,7 @@ def _tool_description(agent_def) -> str:
         "above\n"
         "WHEN NOT TO USE:\n"
         "- The task is outside its domain -> handle it yourself, or use "
-        "delegate_task for a general-purpose subagent\n"
+        "delegate_sub_agent for a general-purpose subagent\n"
         "- A single direct tool call would suffice"
     )
 
@@ -363,7 +364,7 @@ def build_roster_prompt(available_tools=None) -> str:
         "2. A task clearly in a specialist's domain (listed below): call "
         "its run_<name>_agent tool with a self-contained goal.",
         "3. Multi-step work no specialist covers (refactor + tests, whole-file "
-        "rewrite/translation, batch edits): delegate_task.",
+        "rewrite/translation, batch edits): delegate_sub_agent.",
         "4. A raw tool that a specialist WRAPS (e.g. external_agent under "
         "an external-engine specialist): use the specialist, never the raw "
         "tool — the specialist layer adds context assembly and "

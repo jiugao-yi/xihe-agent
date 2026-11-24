@@ -421,6 +421,15 @@ def handle_during_turn(text: str, agent, cmd_ctx: Dict[str, Any]):
         preview = text[:60]
         cprint(f"[steer] received: {preview}", Ansi.DIM)
 
+def render_timing_summary(record) -> str | None:
+    """噪声门控 + timing 表格式——interactive 与 one-shot 两个 CLI 面共用,
+    改阈值或布局只落这一处。"""
+    from core.agent.trace import format_summary_bars, should_show
+    if not should_show(record):
+        return None
+    return format_summary_bars(record)
+
+
 class _CliEmitter:
     """Terminal-side callback bundle for one turn: buffers streamed text and
     renders it as markdown at flush points; prompts for approval/clarify go
@@ -464,13 +473,17 @@ class _CliEmitter:
                     self.flush_buffer()
                 self.sbuf["text"] += part
 
-    def tool_start(self, name: str, args_summary: str, by=None, tool_call_id=None):
+    def tool_start(self, name: str, args_summary: str, by=None, tool_call_id=None,
+                   tool_goal=None):
         self.flush_buffer()
         short_args = args_summary[:80] + ("..." if len(args_summary) > 80 else "")
         tag = f"[{by}] " if by else ""
         cprint(f"  * {tag}{name}({short_args})", Ansi.DIM, emit_func=self._emit)
+        if tool_goal:
+            cprint(f"    ↳ {tool_goal}", Ansi.DIM, emit_func=self._emit)
 
-    def tool_call(self, name: str, args_summary: str, elapsed: float, by=None):
+    def tool_call(self, name: str, args_summary: str, elapsed: float, by=None,
+                  tool_goal=None):
         self.flush_buffer()
         tag = f"[{by}] " if by else ""
         cprint(f"  OK {tag}{name} ({elapsed:.1f}s)", Ansi.DIM, emit_func=self._emit)
@@ -503,6 +516,12 @@ class _CliEmitter:
             cprint(f"  [clarify] 未收到回答（{info.get('status')}）",
                    Ansi.DIM, emit_func=self._emit)
 
+    def turn_complete(self, record: dict):
+        text = render_timing_summary(record)
+        if text:
+            self.flush_buffer()
+            cprint(text, Ansi.DIM, emit_func=self._emit)
+
     def callbacks(self) -> "TurnCallbacks":
         from core.agent.agent import TurnCallbacks
         return TurnCallbacks(
@@ -513,6 +532,7 @@ class _CliEmitter:
             approval_result=self.approval_result,
             clarify_request=self.clarify_request,
             clarify_result=self.clarify_result,
+            turn_complete=self.turn_complete,
         )
 
 
@@ -1102,13 +1122,20 @@ def run_chat(args):
                 cprint()
                 last_kind[0] = kind
             cprint(text, Ansi.DIM if kind == "reasoning" else Ansi.GREEN, end="")
-        def tool_start(name, args_summary, by=None, tool_call_id=None):
+        def tool_start(name, args_summary, by=None, tool_call_id=None, tool_goal=None):
             short = args_summary[:80] + ("..." if len(args_summary) > 80 else "")
             tag = f"[{by}] " if by else ""
             cprint(f"[tool] {tag}{name}({short})", Ansi.DIM)
-        def tool_end(name, args_summary, elapsed, by=None):
+            if tool_goal:
+                cprint(f"    ↳ {tool_goal}", Ansi.DIM)
+        def tool_end(name, args_summary, elapsed, by=None, tool_goal=None):
             tag = f"[{by}] " if by else ""
             cprint(f"OK {tag}{name} ({elapsed:.1f}s)", Ansi.DIM)
+
+        def turn_summary(record):
+            text = render_timing_summary(record)
+            if text:
+                cprint(text, Ansi.DIM)
         try:
             from core.agent.agent import TurnCallbacks
             result = agent.chat(
@@ -1118,6 +1145,7 @@ def run_chat(args):
                     stream_delta=delta_handler,
                     tool_call_start=tool_start,
                     tool_call=tool_end,
+                    turn_complete=turn_summary,
                 ),
             )
             # Non-completed exits carry a closing message in the return value

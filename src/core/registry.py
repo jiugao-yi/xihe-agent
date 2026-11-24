@@ -155,6 +155,36 @@ class ToolRegistry:
         this to notice late-arriving MCP tools without rescanning."""
         return self._version
 
+    # Display-only intent parameter injected into every tool schema: the model
+    # states each call's purpose, the agent loop strips it before dispatch —
+    # handlers never see it. The distinct name (vs a tool's own semantic
+    # `goal` param, e.g. delegate_sub_agent's task description) is the
+    # discriminator: injection skips tools that already declare it, and only
+    # tool_goal-bearing calls get stripped. Declaring it (vs prompt-only)
+    # keeps tool calls legal under schema-validating gateways.
+    _GOAL_PARAM = {
+        "type": "string",
+        "maxLength": 20,
+        "description": "一句话(≤20字)说明本次调用的意图，面向用户展示；写清对象与动作"
+                       "（如「查Java架构文档」「跑测试定位失败」），不要只写『查询』"
+                       "『获取』这类空词；工具本身不读取此字段",
+    }
+
+    @classmethod
+    def _inject_goal_param(cls, func: dict) -> dict:
+        params = func.get("parameters")
+        if not isinstance(params, dict):
+            return func
+        props = params.get("properties")
+        if not isinstance(props, dict) or "tool_goal" in props:
+            return func
+        params = {**params, "properties": {**props, "tool_goal": cls._GOAL_PARAM}}
+        # required, not optional — an optional intent field is one the model
+        # silently skips (verified against the live gateway: all-NULL column)
+        required = list(params.get("required") or []) + ["tool_goal"]
+        params["required"] = required
+        return {**func, "parameters": params}
+
     def get_schemas(self, names: Optional[Set[str]] = None,
                     toolsets: Optional[Set[str]] = None,
                     subagent: bool = False) -> list[dict]:
@@ -266,6 +296,7 @@ class ToolRegistry:
                         func["description"] = entry.description_modifier(base_desc, available_names)
                     # Expand ${AGENT_HOME} everywhere in the schema (top-level + nested)
                     func = _expand_strs(func)  # type: ignore[assignment]
+                    func = self._inject_goal_param(func)
                     result.append({"type": "function", "function": func})
                 else:
                     result.append({**schema, "name": entry.name})

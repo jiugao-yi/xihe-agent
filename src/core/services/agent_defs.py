@@ -5,7 +5,7 @@ override connection keys the main agent owns (model / base_url / api_key /
 max_iterations); unset keys fall back to the main config at dispatch time,
 so a file can be as small as persona + description.
 
-Unlike delegate_task's ad-hoc subagents, specialists are stable named experts
+Unlike delegate_sub_agent's ad-hoc subagents, specialists are stable named experts
 with their own toolsets, skills whitelist, and identity — declared by whoever
 owns the config, not invented at runtime.
 """

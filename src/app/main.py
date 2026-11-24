@@ -119,6 +119,36 @@ def cmd_cron(args):
     return 1
 
 
+def cmd_trace(args):
+    """xihe trace <turn_id> — one turn's timing attribution; --summary for a
+    session-level aggregate. Reads sessions.db directly (no serve needed)."""
+    import json
+    from core.config import load_config
+    from core.session import SessionDB
+
+    db = SessionDB(config=load_config(getattr(args, "config", None)))
+    if getattr(args, "summary", False):
+        session_key = getattr(args, "session", None)
+        if not session_key:
+            print("Error: --summary requires -s <session_key>", file=sys.stderr)
+            return 1
+        print(json.dumps(db.aggregate_turn_traces(session_key),
+                         ensure_ascii=False, indent=2))
+        return 0
+
+    turn_id = getattr(args, "turn_id", None)
+    rec = db.get_turn_trace(turn_id) if turn_id else None
+    if not rec:
+        print(f"No trace for turn_id={turn_id}", file=sys.stderr)
+        return 1
+    if getattr(args, "json", False):
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
+        return 0
+    from core.agent.trace import format_summary_bars
+    print(format_summary_bars(rec) or f"turn {turn_id}: no timing data")
+    return 0
+
+
 def cmd_doctor(args):
     from cli.doctor import run_doctor
     return run_doctor(args)
@@ -209,6 +239,14 @@ def main():
     p_doc.add_argument("--no-net", action="store_true",
                        help="Skip the model-endpoint connectivity test")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_trace = sub.add_parser("trace", help="Turn timing trace (where the time went)")
+    p_trace.add_argument("turn_id", nargs="?", help="turn id (uuid hex)")
+    p_trace.add_argument("--summary", action="store_true",
+                         help="aggregate a session's turns (requires -s)")
+    p_trace.add_argument("-s", "--session", help="session_key for --summary")
+    p_trace.add_argument("--json", action="store_true", help="raw JSON output")
+    p_trace.set_defaults(func=cmd_trace)
 
     args = parser.parse_args()
 
