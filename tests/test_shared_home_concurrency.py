@@ -1,38 +1,30 @@
 # -*- coding: utf-8 -*-
-"""todos.json / memories.json / external-agent-pids 的跨进程读-改-写安全。
+"""共享 AGENT_HOME 的并发写安全。
 
-serve 与 gateway 共享一个 AGENT_HOME 并行运行时，todo/memory 的
-load-modify-save 与 pids 的 add/remove 都会互相覆盖。修复模式与
-test_cron_jobs_file_lock.py 相同：进程内 threading.Lock + 跨进程
-CrossProcessLock 包住整个事务；文件写走 tmp + os.replace 原子替换，
-读路径无锁。
+todos / memories 已换底 SQLite（SessionDB 单连接 + _db_lock + WAL）——跨进程
+串行由 SQLite 承担，本文件锁定"并发写不丢"契约（文件时代的 CrossProcessLock
+竞争降级、tmp 原子替换、hydrate 持锁等前提随存储换底退役）。external-agent-pids
+仍是文件 + CrossProcessLock（进程瞬时态，无表化价值）。
 """
-import json
 import threading
 
 import pytest
 
 import tools.todo_tool as tt
-import tools.memory_tool as mt
-import core.services.memory_store as ms
+from core.session import get_db, memory_store, todo_store
 import core.services.external_agent as ea
+from core.session import SessionDB
 from core.support.process_lock import CrossProcessLock
 
 
 @pytest.fixture
-def todo_home(tmp_path, monkeypatch):
-    monkeypatch.setattr(tt, "_TODO_FILE", tmp_path / "todos.json")
-    monkeypatch.setattr(tt, "_TODO_CROSS_LOCK", tmp_path / "todos.lock")
-    monkeypatch.setattr(tt, "_CROSS_LOCK_TIMEOUT", 0.3)
-    return tmp_path
+def todo_db():
+    return get_db()   # conftest.isolate_db 指路 + 重置单例
 
 
 @pytest.fixture
-def mem_home(tmp_path, monkeypatch):
-    monkeypatch.setattr(ms, "MEMORIES_FILE", tmp_path / "memories.json")
-    monkeypatch.setattr(ms, "_MEMORY_CROSS_LOCK", tmp_path / "memories.lock")
-    monkeypatch.setattr(ms, "_CROSS_LOCK_TIMEOUT", 0.3)
-    return tmp_path
+def mem_db():
+    return get_db()
 
 
 @pytest.fixture
@@ -42,35 +34,10 @@ def pids_home(tmp_path, monkeypatch):
     return tmp_path
 
 
-class TestTodoCrossProcess:
-    def test_interleaved_add_and_update_both_survive(self, todo_home):
-        """模拟另一进程持锁的交错事务：A 进程 add、B 进程（独立锁实例）
-        update——旧代码下 B 用 add 前的快照整文件覆盖会丢掉 A 的写入；
-        事务下两个变更都必须落盘。"""
-        r = tt._todo({"action": "add", "title": "first"})
-        assert '"success": true' in r
-
-        # "另一进程"持锁窗口内，主线程的事务自等到超时 → 受控 tool_error
-        with CrossProcessLock(todo_home / "todos.lock"):
-            r = tt._todo({"action": "add", "title": "during-lock"})
-            assert '"error"' in r, r
-        # 释放后重试成功
-        assert '"success": true' in tt._todo({"action": "add", "title": "second"})
-
-        # 交错事务：add 与 update 各自完整走 load-modify-save
-        data = json.loads((todo_home / "todos.json").read_text(encoding="utf-8"))
-        item_id = data["default"][0]["id"]
-        r = tt._todo({"action": "update", "id": item_id, "status": "completed"})
-        assert '"success": true' in r
-
-        data = json.loads((todo_home / "todos.json").read_text(encoding="utf-8"))
-        titles = {i["title"] for i in data["default"]}
-        assert titles == {"first", "second"}
-        assert data["default"][0]["status"] == "completed"
-
-    def test_concurrent_adds_all_survive(self, todo_home):
-        """N 线程并发 add（每线程独立 CrossProcessLock 语义）：最终文件
-        必须包含全部条目，无覆盖丢失。"""
+class TestTodoConcurrent:
+    def test_concurrent_adds_all_survive(self, todo_db):
+        """N 线程并发 add：SessionDB._db_lock 串行化整清单替换——全部条目
+        落库，无覆盖丢失。"""
         def worker(w):
             for i in range(5):
                 assert '"success": true' in tt._todo(
@@ -81,65 +48,71 @@ class TestTodoCrossProcess:
             t.start()
         for t in threads:
             t.join()
+        rows = todo_store.get_items("")
+        assert len(rows) == 30
 
-        data = json.loads((todo_home / "todos.json").read_text(encoding="utf-8"))
-        assert len(data["default"]) == 30
-
-    def test_save_is_atomic_no_partial_reads(self, todo_home):
-        """写走 tmp + os.replace：读者永远见完整 JSON，不见半截文件。"""
-        assert not (todo_home / "todos.json").exists() or \
-            json.loads((todo_home / "todos.json").read_text(encoding="utf-8")) is not None
-        tt._todo({"action": "add", "title": "x"})
-        # 原子替换后不留 tmp 残骸
-        assert not (todo_home / "todos.json.tmp").exists()
-
-    def test_hydrate_goes_through_lock(self, todo_home):
-        """hydrate_from_history（gateway 每消息触发）也被跨进程锁包住：
-        持锁窗口内不写、不炸，静默降级。"""
-        tt._todo({"action": "add", "title": "existing"})
-        msgs = [{"role": "tool", "content": json.dumps(
-            {"list": "default", "items": [{"id": "todo_1", "title": "h"}]})}]
-        with CrossProcessLock(todo_home / "todos.lock"):
-            tt.hydrate_from_history(msgs)  # 不抛即通过
-        data = json.loads((todo_home / "todos.json").read_text(encoding="utf-8"))
-        assert data["default"][0]["title"] == "existing"
-
-
-class TestMemoryCrossProcess:
-    def test_interleaved_saves_both_keys_survive(self, mem_home):
-        """两个"进程"各自 save 不同 key：后写者不得用旧快照抹掉先写者。"""
-        def save_a():
-            with CrossProcessLock(mem_home / "memories.lock"):
-                memories = ms.load_memories()
-                memories["a"] = "va"
-                ms.save_memories(memories)
-
-        r = mt._memory_manage({"action": "save", "key": "b", "value": "vb"})
+    def test_interleaved_add_and_update_both_survive(self, todo_db):
+        """add 与 update 各自完整走读-改-写事务：先 add 的条目 update 后
+        状态保持，无整清单覆盖丢失。"""
+        r = tt._todo({"action": "add", "title": "first"},
+                     context={"session_key": "s"})
         assert '"success": true' in r
-        save_a()
+        item_id = todo_store.get_items("s")[0]["id"]
+        r = tt._todo({"action": "update", "id": item_id, "status": "completed"},
+                     context={"session_key": "s"})
+        assert '"success": true' in r
+        rows = todo_store.get_items("s")
+        assert len(rows) == 1 and rows[0]["status"] == "completed"
 
-        data = json.loads((mem_home / "memories.json").read_text(encoding="utf-8"))
-        assert data == {"a": "va", "b": "vb"}
 
-    def test_save_contended_returns_tool_error(self, mem_home):
-        with CrossProcessLock(mem_home / "memories.lock"):
-            r = mt._memory_manage({"action": "save", "key": "k", "value": "v"})
-            assert '"error"' in r
-        assert '"success": true' in mt._memory_manage(
-            {"action": "save", "key": "k", "value": "v"})
+class TestMemoryConcurrent:
+    def test_interleaved_upserts_both_keys_survive(self, mem_db):
+        """两个写入方各自 upsert 不同 key：后写者不得抹掉先写者。"""
+        def save_a():
+            memory_store.upsert_memory("a", "va")
 
-    def test_delete_contended_returns_tool_error(self, mem_home):
-        mt._memory_manage({"action": "save", "key": "k", "value": "v"})
-        with CrossProcessLock(mem_home / "memories.lock"):
-            r = mt._memory_manage({"action": "delete", "key": "k"})
-            assert '"error"' in r
+        def save_b():
+            memory_store.upsert_memory("b", "vb")
 
-    def test_read_path_needs_no_lock(self, mem_home):
-        """读不进锁：持锁写期间 get/list/search 仍可用（原子写保证完整性）。"""
-        mt._memory_manage({"action": "save", "key": "k", "value": "v"})
-        with CrossProcessLock(mem_home / "memories.lock"):
-            r = mt._memory_read({"action": "get", "key": "k"})
-            assert '"v"' in r
+        threads = [threading.Thread(target=save_a), threading.Thread(target=save_b)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert memory_store.get_memories() == {"a": "va", "b": "vb"}
+
+    def test_concurrent_upserts_all_survive(self, mem_db):
+        def worker(w):
+            for i in range(5):
+                memory_store.upsert_memory(f"w{w}_{i}", f"v{w}_{i}")
+
+        threads = [threading.Thread(target=worker, args=(w,)) for w in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(memory_store.get_memories()) == 30
+
+    def test_read_during_write(self, mem_db):
+        """写线程进行中读路径持续可用（同连接 _db_lock 串行化——读者短暂
+        等待但永不失败）。"""
+        memory_store.upsert_memory("k", "v0")
+        errors = []
+
+        def writer():
+            try:
+                for i in range(30):
+                    memory_store.upsert_memory("k", f"v{i}")
+            except Exception as e:
+                errors.append(e)
+
+        t = threading.Thread(target=writer)
+        t.start()
+        while t.is_alive():
+            memories = memory_store.get_memories()  # 不抛即通过
+            assert "k" in memories
+        t.join()
+        assert not errors and memory_store.get_memories()["k"] == "v29"
 
 
 class TestPidsCrossProcess:

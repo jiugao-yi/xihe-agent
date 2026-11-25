@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from core.agent.compressor import ContextCompressor
     from core.session import SessionDB
 
+from core.session import get_db
+
+
 class SharedContext:
     """Heavy state shared across per-message XiheAgent instances in gateway mode.
 
@@ -33,10 +36,8 @@ class SharedContext:
         from core.agent import XiheAgent
         from core.agent.auxiliary_client import AuxiliaryClient
         from core.agent.compressor import ContextCompressor
-        from core.session import SessionDB
 
         self.config = config
-        self.db = SessionDB(config=config)
         self.aux = AuxiliaryClient(
             base_url=config.get("base_url"),
             api_key=config.get("api_key"),
@@ -48,7 +49,6 @@ class SharedContext:
             context_length=context_length,
             threshold_percent=config.get("compression_threshold", 0.75),
             aux=self.aux,
-            db=self.db,
         )
         # Shared main-model client: per-message agents otherwise each pay a
         # fresh httpx pool (TCP+TLS handshake) on their first call. Built only
@@ -68,10 +68,8 @@ class SharedContext:
                 http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
             )
 
-        from tools import (session_search_tool,
-                           image_generation_tool, tts_tool)
+        from tools import image_generation_tool, tts_tool
         from core.agent import vision as core_vision
-        session_search_tool.set_session_db(self.db)
         core_vision.set_auxiliary(self.aux)
         image_generation_tool.set_auxiliary(self.aux)
         tts_tool.set_auxiliary(self.aux)
@@ -97,7 +95,6 @@ class SharedContext:
         from core.agent import XiheAgent
         return XiheAgent(
             self.config,
-            shared_db=self.db,
             shared_aux=self.aux,
             shared_compressor=self.compressor,
             llm_client=self.llm_client,

@@ -2,7 +2,7 @@
 round switch (reset), while the agent context stays scoped to the current
 round. Delete/truncate are conversation-scoped (all rounds)."""
 
-from core.session import SessionDB, SessionSource
+from core.session import SessionDB, SessionSource, fts, get_db, message_store, session_store
 
 
 def _src(conv="c1"):
@@ -11,100 +11,111 @@ def _src(conv="c1"):
 
 def test_reset_preserves_title_and_model():
     db = SessionDB({})
-    key = db.build_key(_src())
-    sid = db.get_or_create_session(_src())
-    db.set_session_title(sid, "调研")
-    db.set_session_model(key, "glm-flash")
+    key = session_store.build_key(_src())
+    sid = session_store.get_or_create_session(_src())
+    session_store.set_session_title(sid, "调研")
+    session_store.set_session_model(key, "glm-flash")
 
-    new_sid = db.reset_session(key)
+    new_sid = session_store.reset_session(key)
 
     assert new_sid and new_sid != sid
     # INSERT OR REPLACE here used to wipe both columns on every reset
-    assert db.get_session_title(new_sid) == "调研"
-    assert db.get_session_model(key) == "glm-flash"
+    assert session_store.get_session_title(new_sid) == "调研"
+    assert session_store.get_session_model(key) == "glm-flash"
 
 
 def test_transcript_spans_reset_rounds():
     db = SessionDB({})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
-    db.rewrite_messages(sid1, [
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
+    message_store.rewrite_messages(sid1, [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "a1"},
     ])
 
-    sid2 = db.reset_session(key)
-    db.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
+    sid2 = session_store.reset_session(key)
+    message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
-    rows = db.load_transcript(key)
+    rows = message_store.load_transcript(key)
     assert [r["content"] for r in rows] == ["q1", "a1", "q2"]
     # the model's context is per-round, not per-conversation
-    assert [m["content"] for m in db.load_messages(sid2)] == ["q2"]
+    assert [m["content"] for m in message_store.load_messages(sid2)] == ["q2"]
 
 
 def test_delete_removes_all_rounds():
     db = SessionDB({})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
-    db.rewrite_messages(sid1, [{"role": "user", "content": "q1"}])
-    sid2 = db.reset_session(key)
-    db.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
+    message_store.rewrite_messages(sid1, [{"role": "user", "content": "q1"}])
+    sid2 = session_store.reset_session(key)
+    message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
-    assert db.delete_session(key) is True
+    assert session_store.delete_session(key) is True
 
-    assert db.load_transcript(key) == []
-    assert db.get_entry(key) is None
-    assert db.reset_marks(key) == {}
+    assert message_store.load_transcript(key) == []
+    assert session_store.get_entry(key) is None
+    assert session_store.reset_marks(key) == {}
 
 
 def test_reset_marks_persist_reasons():
-    db = SessionDB({})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
-    assert db.reset_marks(key) == {}  # the first round is creation, not a reset
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
+    assert session_store.reset_marks(key) == {}  # the first round is creation, not a reset
 
-    sid2 = db.reset_session(key)
-    assert db.reset_marks(key) == {sid2: "manual"}
+    sid2 = session_store.reset_session(key)
+    assert session_store.reset_marks(key) == {sid2: "manual"}
 
 
-def test_auto_reset_marks_reason():
+def test_auto_reset_marks_reason(monkeypatch):
     from datetime import datetime, timedelta
-
-    db = SessionDB({"session": {"default_reset": "idle"}})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
+    from core.session._base import SessionDB as _Exec
+    import core.session._base as session_base
+    # reset policy 来自实例 config —— 注入带 idle 策略的单例
+    monkeypatch.setattr(session_base, "_instance",
+                        _Exec({"session": {"default_reset": "idle"}}))
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
     # _now() truncates to seconds — rewind the timestamp past the 24h idle
     # deadline instead of relying on wall-clock time.
-    entry = db.get_entry(key)
-    entry.updated_at = (
-        datetime.fromisoformat(entry.updated_at) - timedelta(minutes=1500)
-    ).isoformat()
+    entry = session_store.get_entry(key)
+    db = get_db()
+    db.execute(
+        "UPDATE sessions SET updated_at = ? WHERE session_key = ?",
+        ((datetime.fromisoformat(entry.updated_at) - timedelta(minutes=1500)).isoformat(),
+         key))
+    db.commit()
 
-    sid2 = db.get_or_create_session(_src())
+    sid2 = session_store.get_or_create_session(_src())
 
     assert sid2 != sid1
-    assert db.reset_marks(key) == {sid2: "idle"}
+    assert session_store.reset_marks(key) == {sid2: "idle"}
 
 
-def test_pending_auto_reset_prediction():
+def test_pending_auto_reset_prediction(monkeypatch):
     from datetime import datetime, timedelta
-
-    db = SessionDB({"session": {"default_reset": "idle"}})
+    from core.session._base import SessionDB as _Exec
+    import core.session._base as session_base
+    monkeypatch.setattr(session_base, "_instance",
+                        _Exec({"session": {"default_reset": "idle"}}))
     src = _src()
-    assert db.pending_auto_reset(src) is None  # no entry yet → nothing to reset
+    assert session_store.pending_auto_reset(src) is None  # no entry yet → nothing to reset
 
-    sid = db.get_or_create_session(src)
-    assert db.pending_auto_reset(src) is None  # inside the idle window
+    sid = session_store.get_or_create_session(src)
+    assert session_store.pending_auto_reset(src) is None  # inside the idle window
 
-    entry = db.get_entry(db.build_key(src))
-    entry.updated_at = (
-        datetime.fromisoformat(entry.updated_at) - timedelta(minutes=1500)
-    ).isoformat()
-    assert db.pending_auto_reset(src) == "idle"
+    key = session_store.build_key(src)
+    db = get_db()
+    db.execute(
+        "UPDATE sessions SET updated_at = ? WHERE session_key = ?",
+        ((datetime.fromisoformat(
+            session_store.get_entry(key).updated_at) - timedelta(minutes=1500)).isoformat(),
+         key))
+    db.commit()
+    assert session_store.pending_auto_reset(src) == "idle"
 
-    sid2 = db.get_or_create_session(src)  # the predicted reset fires
+    sid2 = session_store.get_or_create_session(src)  # the predicted reset fires
     assert sid2 != sid
-    assert db.reset_marks(db.build_key(src)) == {sid2: "idle"}
+    assert session_store.reset_marks(session_store.build_key(src)) == {sid2: "idle"}
 
 
 def test_reshape_marks_round_boundaries():
@@ -130,31 +141,31 @@ def test_reshape_marks_round_boundaries():
 
 def test_truncate_spans_rounds():
     db = SessionDB({})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
-    db.rewrite_messages(sid1, [
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
+    message_store.rewrite_messages(sid1, [
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "a1"},
     ])
-    sid2 = db.reset_session(key)
-    db.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
-    q1_id = db.load_transcript(key)[0]["id"]
+    sid2 = session_store.reset_session(key)
+    message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
+    q1_id = message_store.load_transcript(key)[0]["id"]
 
-    deleted = db.truncate_messages_from(key, sid2, q1_id)
+    deleted = message_store.truncate_messages_from(key, sid2, q1_id)
 
     assert deleted == 3
-    assert db.load_transcript(key) == []
+    assert message_store.load_transcript(key) == []
 
 
 def test_search_spans_reset_rounds():
     db = SessionDB({})
-    key = db.build_key(_src())
-    sid1 = db.get_or_create_session(_src())
-    db.rewrite_messages(sid1, [{"role": "user", "content": "唯一标记词 zebra"}])
-    sid2 = db.reset_session(key)
-    db.rewrite_messages(sid2, [{"role": "user", "content": "current round"}])
+    key = session_store.build_key(_src())
+    sid1 = session_store.get_or_create_session(_src())
+    message_store.rewrite_messages(sid1, [{"role": "user", "content": "唯一标记词 zebra"}])
+    sid2 = session_store.reset_session(key)
+    message_store.rewrite_messages(sid2, [{"role": "user", "content": "current round"}])
 
-    hits = db.search("zebra")
+    hits = fts.search("zebra")
 
     assert any("zebra" in (h["content"] or "") for h in hits)
 
@@ -164,7 +175,7 @@ def test_old_integer_key_schema_rejected(tmp_path, monkeypatch):
     is incompatible with current read/write paths — opening it must fail
     loudly (a schema mismatch surfaces as SQL errors), never half-work."""
     import sqlite3
-    import core.session as session_mod
+    import core.session._base as session_mod
     import pytest
 
     monkeypatch.setattr(session_mod, "_DB_PATH", tmp_path / "old.db")

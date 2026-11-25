@@ -6,6 +6,7 @@ and execution happen only when the user asks for them in a follow-up message.
 """
 
 import json
+from core.session import message_store, session_store
 
 
 class TestPlanTurn:
@@ -62,6 +63,6 @@ class TestPlanTurn:
         src = SessionSource(platform="cli", chat_id="t-hist")
 
         agent.chat(src, "plan x", plan_mode=True)
-        sid = agent.db.get_or_create_session(src)
-        rows = agent.db.load_messages(sid)
+        sid = session_store.get_or_create_session(src)
+        rows = message_store.load_messages(sid)
         assert not any("PLAN MODE" in (r.get("content") or "") for r in rows)

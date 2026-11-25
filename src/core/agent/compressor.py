@@ -7,6 +7,7 @@ messages rows. The model's context is assembled per turn by
 """
 
 import json
+from core.session import message_store, session_store, SessionDB
 import logging
 import re
 from typing import TYPE_CHECKING, Optional
@@ -80,12 +81,10 @@ class ContextCompressor:
         context_length: int,
         threshold_percent: float = 0.75,
         aux: Optional["AuxiliaryClient"] = None,
-        db=None,
     ):
         self.context_length = context_length
         self.threshold_tokens = int(context_length * threshold_percent)
         self._aux = aux
-        self._db = db
         self.compression_count = 0
 
     def should_compress(self, messages: list[dict]) -> bool:
@@ -176,11 +175,11 @@ class ContextCompressor:
         # Persist as a compaction record keyed by message ids. The synthetic
         # summary is never a messages row; load_context_messages rebuilds the
         # same view from raw rows + this record.
-        if self._db is not None and session_id:
+        if session_id:
             head_id = messages[head_end - 1].get("_id")
             tail_id = messages[tail_start].get("_id")
             if head_id and tail_id:
-                self._db.add_compaction(session_id, head_id, tail_id,
+                message_store.add_compaction(session_id, head_id, tail_id,
                                         summary, summary_role)
             else:
                 logger.warning("compress: rows lack _id — compaction not persisted")
@@ -356,13 +355,13 @@ class ContextCompressor:
             return None
 
     def _previous_summary(self, session_key: Optional[str]) -> Optional[str]:
-        if self._db is None or not session_key:
+        if not session_key:
             return None
         try:
-            entry = self._db.get_entry(session_key)
+            entry = session_store.get_entry(session_key)
             if not entry:
                 return None
-            comp = self._db.latest_compaction(entry.session_id)
+            comp = message_store.latest_compaction(entry.session_id)
             return comp["summary"] if comp else None
         except Exception:
             logger.debug("previous summary lookup failed", exc_info=True)

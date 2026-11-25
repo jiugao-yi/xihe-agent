@@ -3,6 +3,10 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-11-25
+
+- **新增 Change + Insight** [[0073_db-store-layer-consolidation]] [[0074_db-access-singleton-and-sweep-lessons]] — **DB 访问分层重构：tool→store→db 链 + 数据文件迁 SQLite + get_db 进程单例**。三重动因叠加：memories/todos/usage 三数据文件的多用户归宿（三张新表 subject 分区就绪，迁移只做 memories）、session.py 神类拆包（1758 行/58 方法 → _base 执行器 + 7 store 模块函数）、门面与注入面拆除（3 处 set_db 装配 + 门面守卫样板 → get_db 单例）。**不引 ORM 判决存档**（与单连接锁纪律/整列表重写持久化/JSON 列域变换三冲突）。**insight 0074 四条纪律**：①进程级资源用 get_xxx 单例（注入模式随模块数线性劣化）；②机械 sweep 删除正则禁 continuation 组（吞函数体 ×4 文件——cli 启动构造/bot 控制面函数体/conversations 方法体，py_compile 全过运行全坏）+ sweep 后必须 grep 被删名残余；③懒单例创建必须双检锁（delegate 并发首调建两连接，败者撞未提交 DDL 写锁——database is locked 实测）；④签名重排后映射式 sweep 保留旧实参列表 = 静默写坏数据（usage_daily 参数序错位，TEXT 进 INTEGER 列，/code-review 实测抓出）。附带：todo schema 删 list 参数（83% 落 default）+ 频率收敛进描述；todo_id 主键化（身份与 seq 解耦）+ 中间删除防撞（MAX(seq)+1）；knowledge 改键级操作消整表替换竞态；桌面 corrupt/force 协议剥离。pytest 全量绿 + tsc 0 错。需重启 serve/gateway。
+
 ## 2026-11-24
 
 - **新增 Change + Insight** [[0071_timing-trace-feature]] [[0072_optional-meta-field-emission]] — **时序追踪功能 + goal 展示字段全链路**（用户设计文档三轮评审定稿）。数据模型：turn_traces 单事件表（kind 判别 + 稀疏 tool_call_id 关联键，轮行 root），goal 单一归宿 messages.tool_goal 列（1:1 调用），时序表零冗余（get_turn_trace 经 tool_call_id JOIN 组装）。双口径：duration inclusive 瀑布 / owned deepest-wins 归因（Σ=total 恒 ≤100%，重叠裁决先开始者赢）。**三条教训沉淀（insight 0072）**：①可选 meta 字段的提示词教学段是承重的（schema 声明 ≠ 模型遵从；删后全 NULL、恢复后回归，A/B 信号被长驻进程生命周期掩盖一轮）；②回放历史剥离该字段导致模型几轮内停止输出（行为漂移）——goal 保留在回放参数中，剥离只作用于派发与展示（clean_arguments 双视图）；③改名扫 keyword 失配（delegate 并行路径 TypeError 事故——被改符号的调用点必须全库 grep）+ 大段重构必须行为测试（_chat_turn 结构截断事故，py_compile 通过运行全坏）。**时序数据基线**：最新一轮 378s = 模型 304.7s(80.6%,26 调用,均值 11.7s,prompt 34.6k→55.2k 无压缩触发) + 工具 72.8s(单条 pytest 47.8s 占 65%) + gap 0.45s——系统侧零浪费,优化杠杆=迭代数与上下文规模。goal 上限 10→20 字（用户实测 10 字截断致语义残缺）。pytest 全量绿 + tsc 0 错。需重启 serve/gateway。

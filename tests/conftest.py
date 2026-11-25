@@ -3,7 +3,7 @@
 Isolation strategy
 ------------------
 ``SessionDB`` resolves its SQLite path from the module-level constant
-``core.session._DB_PATH`` (computed at import from ``AGENT_HOME``, which the
+``core.session._base._DB_PATH`` (computed at import from ``AGENT_HOME``, which the
 project ``config.yaml`` points at ``<repo>/.xihe-agent``). The ``isolate_db``
 autouse fixture monkeypatches that constant to a tmp path per test, so the
 suite never touches the real session store.
@@ -33,9 +33,11 @@ def fake_config():
 
 @pytest.fixture(autouse=True)
 def isolate_db(tmp_path, monkeypatch):
-    """Redirect the SQLite session DB to a per-test tmp file."""
-    import core.session as session_mod
-    monkeypatch.setattr(session_mod, "_DB_PATH", tmp_path / "sessions.db")
+    """Redirect the SQLite session DB to a per-test tmp file. get_db()'s
+    singleton is reset too, so each test builds its own instance on that path."""
+    import core.session._base as session_base
+    monkeypatch.setattr(session_base, "_DB_PATH", tmp_path / "sessions.db")
+    monkeypatch.setattr(session_base, "_instance", None)
     yield
 
 

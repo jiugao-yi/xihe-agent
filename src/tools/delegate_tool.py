@@ -20,6 +20,7 @@ Defense against hangs (no thread-based timeout — follows Hermes design):
 """
 
 import json
+from core.session import SessionDB
 import logging
 import os
 import time
@@ -139,7 +140,6 @@ def _build_child_agent(
         parent_agent=parent_agent,
         system_prompt_override=child_prompt,
         cwd=str(workspace_hint) if workspace_hint else None,
-        shared_db=parent_agent.db,
         shared_aux=parent_agent.aux,
         shared_compressor=parent_agent.compressor,
     )

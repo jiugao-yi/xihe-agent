@@ -2,6 +2,11 @@
 
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
+
+## 已完成：DB 访问分层重构——tool→store→db + 数据文件迁 SQLite（2026-11-25，pytest 全量绿 + tsc 0 错）
+
+[[0073_db-store-layer-consolidation]] 承载实现与判决。依赖链定调：tool/agent/serve/cli → store 模块函数（唯一 SQL 归宿）→ get_db() 进程单例 → 执行器（_base：连接/锁/execute/commit/transaction/DDL）；不引 ORM（与三核心架构决策冲突，判决存档）。数据文件 memories/todos/usage 迁入 sessions.db 三表（subject 分区就绪、值先 'local'，迁移只做 memories）；session.py 神类拆包。[[0074_db-access-singleton-and-sweep-lessons]] 沉淀四条纪律（注入模式劣化判据 / sweep 删除正则禁 continuation 组 + grep 被删名残余 / 懒单例双检锁 / 签名重排必核调用点实参——usage 参数序错位静默写坏实测）。需重启 serve/gateway。
+
 ## 已完成：时序追踪功能 + goal 展示字段（2026-11-24，pytest 全量绿 + tsc 0 错）
 
 [[0071_timing-trace-feature]] 承载实现与数据模型（turn_traces 单事件表：kind 判别 + 稀疏 tool_call_id 关联键 + 双口径 duration/owned；goal 单一归宿 messages.tool_goal，时序表零冗余）。功能：live span_frames 实时时间线（子代理经 delegation 桥转发,`subagent-N/` 归属）、归因占比、瀑布/树形双视图、goal 全链路（schema required 注入 + 教学段 + messages 列 + JOIN 组装）、CLI 摘要与 `xihe trace`。[[0072_optional-meta-field-emission]] 沉淀三条教训（提示词教学承重/回放剥离致行为漂移/改名扫 keyword 失配——delegate 并行路径 TypeError 事故）。基线数据：最新一轮 378s=模型 304.7s(80.6%,26 调用)+工具 72.8s(单条 pytest 47.8s)+gap 0.45s——系统侧零浪费。需重启 serve/gateway。

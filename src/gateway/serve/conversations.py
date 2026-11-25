@@ -5,6 +5,7 @@ detached-turn grace window) plus the history endpoints (/sessions, /convs/*,
 built from; Emitter (emitter.py) is the queue the turn worker fills."""
 
 import asyncio
+from core.session import message_store, session_store, trace_store
 import json
 import logging
 import queue
@@ -411,7 +412,7 @@ class ChatMixin:
             att_meta = self._normalize_attachments(attachments)
 
         source = self._source(conv_id)
-        session_key = self.ctx.db.build_key(source)
+        session_key = session_store.build_key(source)
         turn_id = uuid.uuid4().hex
 
         async with self._turn_lock(conv_id):
@@ -428,7 +429,7 @@ class ChatMixin:
             if not await self._safe_send(self._conv_sockets.get(conv_id) or ws, {
                 "type": "turn_start", "turn_id": turn_id, "conv_id": conv_id,
                 "session_key": session_key,
-                "auto_reset": self.ctx.db.pending_auto_reset(source),
+                "auto_reset": session_store.pending_auto_reset(source),
             }):
                 return  # client gone before we started
 
@@ -696,7 +697,7 @@ class ChatMixin:
     async def list_sessions(self, request):
         loop = asyncio.get_running_loop()
         rows = await loop.run_in_executor(
-            None, lambda: self.ctx.db.list_sessions(limit=100, platform=_PLATFORM))
+            None, lambda: session_store.list_sessions(limit=100, platform=_PLATFORM))
         return web.json_response({"sessions": [
             {
                 "conv_id": r.get("chat_id"),
@@ -714,25 +715,25 @@ class ChatMixin:
 
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
+            session_key = session_store.build_key(source)
             # Cross-round transcript: the conversation view keeps pre-reset
             # history; the agent's own context still loads the current round
             # only (load_messages on the live session_id).
-            rows = self.ctx.db.load_transcript_bubbles(session_key)
-            marks = self.ctx.db.reset_marks(session_key)
+            rows = message_store.load_transcript_bubbles(session_key)
+            marks = session_store.reset_marks(session_key)
             # Compaction records per round: the desktop renders a "compacted,
             # expand for originals" card at each boundary (raw rows are always
             # present in this response — the record just marks where the model
             # sees a summary).
             compactions: list[dict] = []
-            entry = self.ctx.db.get_entry(session_key)
+            entry = session_store.get_entry(session_key)
             sids = {r.get("session_id") for r in rows}
             if entry:
                 sids.add(entry.session_id)
             for sid in sids:
                 if not sid:
                     continue
-                for c in self.ctx.db.compactions_for_session(sid):
+                for c in message_store.compactions_for_session(sid):
                     compactions.append({
                         "session_id": sid,
                         "head_end_id": c["head_end_id"],
@@ -752,7 +753,7 @@ class ChatMixin:
             # lazy load. Full spans/attribution lazy-load from
             # /timing/{turn_id} on card expand.
             timings = {t["turn_id"]: t
-                       for t in self.ctx.db.list_turn_traces(session_key, limit=500)}
+                       for t in trace_store.list_turn_traces(session_key, limit=500)}
             messages = _reshape_history(rows, marks)
             for it in messages:
                 t = timings.get(it.get("turn_id")) if it.get("turn_id") else None
@@ -783,11 +784,11 @@ class ChatMixin:
 
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
-            entry = self.ctx.db.get_entry(session_key)
+            session_key = session_store.build_key(source)
+            entry = session_store.get_entry(session_key)
             if not entry:
                 return {"conv_id": conv_id, "trace": []}
-            rows = self.ctx.db.load_transcript(session_key)
+            rows = message_store.load_transcript(session_key)
             start = None
             for i, m in enumerate(rows):
                 if m.get("id") == anchor_id:
@@ -837,7 +838,7 @@ class ChatMixin:
                     live stream showed. Nested delegation drills one level
                     only (its children's rows appear as plain tool events)."""
                     try:
-                        crows = self.ctx.db.load_transcript(session_key)
+                        crows = message_store.load_transcript(session_key)
                     except Exception:
                         return []
                     out: list = []
@@ -972,8 +973,8 @@ class ChatMixin:
         # to 5s, which must not freeze /health and WS streaming.
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
-            new_id = self.ctx.db.reset_session(session_key)
+            session_key = session_store.build_key(source)
+            new_id = session_store.reset_session(session_key)
             return {"conv_id": conv_id, "session_key": session_key,
                     "reset": bool(new_id)}
 
@@ -985,8 +986,8 @@ class ChatMixin:
 
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
-            deleted = self.ctx.db.delete_session(session_key)
+            session_key = session_store.build_key(source)
+            deleted = session_store.delete_session(session_key)
             return {"conv_id": conv_id, "session_key": session_key,
                     "deleted": bool(deleted)}
 
@@ -1014,9 +1015,9 @@ class ChatMixin:
 
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
+            session_key = session_store.build_key(source)
             # switch_session_for_rollback handles cross-round truncation
-            return self.ctx.db.switch_session_for_rollback(session_key, from_id)
+            return session_store.switch_session_for_rollback(session_key, from_id)
 
         # The turn lock spans the executor hop: without it a send could start a
         # turn mid-truncate (the old sync version was atomic only by running on
@@ -1049,11 +1050,11 @@ class ChatMixin:
 
         def work():
             source = self._source(conv_id)
-            session_key = self.ctx.db.build_key(source)
-            entry = self.ctx.db.get_entry(session_key)
+            session_key = session_store.build_key(source)
+            entry = session_store.get_entry(session_key)
             if not entry:
                 return None
-            self.ctx.db.set_session_title(entry.session_id, title)
+            session_store.set_session_title(entry.session_id, title)
             return {"conv_id": conv_id, "title": title, "ok": True}
 
         loop = asyncio.get_running_loop()
@@ -1086,13 +1087,12 @@ class DesktopChannel:
         from core.session import SessionSource
 
         def _persist():
-            db = self._app.ctx.db
             source = SessionSource(platform=_PLATFORM, chat_id=conv_id,
                                    chat_type="dm")
-            entry = db.get_entry(db.build_key(source))
+            entry = session_store.get_entry(session_store.build_key(source))
             if entry is None:
                 return False  # unknown conversation — nothing to land on
-            db.append_message(entry.session_id, "assistant", message)
+            message_store.append_message(entry.session_id, "assistant", message)
             return True
 
         loop = asyncio.get_running_loop()

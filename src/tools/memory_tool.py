@@ -1,15 +1,16 @@
 """Memory tool face — read/write faces over the core memory store.
 
 Schemas + thin handlers only; the store (file, locks, injection scan) and
-the auto-extraction flow live in core/services (memory_store.py /
+the auto-extraction flow live in core/services (memory.py /
 memory_extract.py).
 """
 
 import json
+from core.session import memory_store
 import logging
 
 from tools import registry, tool_error, tool_result
-from core.services import memory_store
+from core.services import memory
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +22,7 @@ def _check_memory() -> bool:
 def _memory_read(args: dict, **kw) -> str:
     action = args.get("action", "list")
     key = args.get("key", "")
-    memories = memory_store.load_memories()
+    memories = memory_store.get_memories()
 
     if action == "get":
         if not key:
@@ -53,23 +54,17 @@ def _memory_manage(args: dict, **kw) -> str:
     if action == "save":
         if not key:
             return tool_error("key is required for save")
-        scan_error = memory_store.scan_memory_content(value)
+        scan_error = memory.scan_memory_content(value)
         if scan_error:
             return tool_error(scan_error)
-        try:
-            memory_store.upsert_key(key, value)
-        except TimeoutError:
-            return tool_error("memory 文件正被其他 xihe 进程占用，请稍后重试")
+        memory_store.upsert_memory(key, value)
         logger.info("Memory saved: %s", key)
         return tool_result(success=True, action="save", key=key)
 
     elif action == "delete":
         if not key:
             return tool_error("key is required for delete")
-        try:
-            existed = memory_store.delete_key(key)
-        except TimeoutError:
-            return tool_error("memory 文件正被其他 xihe 进程占用，请稍后重试")
+        existed = memory_store.delete_memory(key)
         if not existed:
             return tool_error(f"Key not found: {key}")
         return tool_result(success=True, action="delete", key=key)

@@ -91,7 +91,6 @@ interface MemGroup {
 function MemorySection({ refreshKey }: { refreshKey: number }) {
   const serveConnected = useStore((s) => s.serveConnected)
   const [entries, setEntries] = useState<MemoryEntry[] | null>(null)
-  const [corrupt, setCorrupt] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [query, setQuery] = useState('')
   // key being edited, '__new__' while creating, null = list view
@@ -105,10 +104,7 @@ function MemorySection({ refreshKey }: { refreshKey: number }) {
 
   const load = useCallback(async () => {
     const r = await listMemory()
-    if (r) {
-      setEntries(r.items)
-      setCorrupt(r.corrupt)
-    }
+    if (r) setEntries(r.items)
     setLoaded(true)
   }, [])
 
@@ -169,7 +165,7 @@ function MemorySection({ refreshKey }: { refreshKey: number }) {
     setDraft(null)
   }
 
-  const save = async (forceCorrupt = false) => {
+  const save = async () => {
     if (!draft) return
     const key = draft.key.trim()
     if (!key) {
@@ -182,19 +178,13 @@ function MemorySection({ refreshKey }: { refreshKey: number }) {
       return
     }
     setSaving(true)
-    const r = await putMemory(key, draft.value, prev, forceCorrupt)
+    const r = await putMemory(key, draft.value, prev)
     setSaving(false)
     if (!r) {
       setStatus({ kind: 'err', msg: '保存失败（serve 未连接）' })
       return
     }
     if (!r.ok) {
-      if (!forceCorrupt && (r.error ?? '').includes('解析失败')) {
-        if (window.confirm('原 memories.json 已损坏，强制保存将丢弃其全部内容。继续？')) {
-          void save(true)
-        }
-        return
-      }
       setStatus({ kind: 'err', msg: r.error ?? '保存失败' })
       return
     }
@@ -203,18 +193,14 @@ function MemorySection({ refreshKey }: { refreshKey: number }) {
     await load()
   }
 
-  const remove = async (key: string, force = false) => {
-    if (!force && !window.confirm(`删除记忆 "${key}"？`)) return
-    const r = await deleteMemory(key, force)
+  const remove = async (key: string) => {
+    if (!window.confirm(`删除记忆 "${key}"？`)) return
+    const r = await deleteMemory(key)
     if (!r) {
       setStatus({ kind: 'err', msg: '删除失败（serve 未连接）' })
       return
     }
     if (!r.ok) {
-      if (!force && (r.error ?? '').includes('解析失败')) {
-        if (window.confirm('原 memories.json 已损坏。仍要继续删除吗？')) void remove(key, true)
-        return
-      }
       setStatus({ kind: 'err', msg: r.error ?? '删除失败' })
       return
     }
@@ -261,11 +247,6 @@ function MemorySection({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="flex h-full flex-col">
-      {corrupt && (
-        <div className="border-b border-warning/40 bg-warning/5 px-5 py-2 text-xs text-warning">
-          memories.json 解析失败——写入已被服务端锁定。可从 memories.json.bak 恢复；强制保存将丢弃损坏内容。
-        </div>
-      )}
       <div className="flex items-center gap-2 px-5 py-2.5">
         <div className="flex w-64 items-center gap-2 rounded-lg border border-line bg-panel/60 px-2.5 py-1.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-ink-4" />

@@ -5,6 +5,7 @@ No alternate screen, output persists to terminal native scrollback.
 Support real-time steer during LLM generation, Windows VT console optimized.
 """
 import atexit
+from core.session import session_store, SessionSource
 import ctypes
 import logging
 import os
@@ -323,7 +324,7 @@ def render_markdown_str(text: str) -> str:
 
 def pick_session(agent, default_name: str) -> str:
     try:
-        rows = [r for r in agent.db.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
+        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
     except Exception:
         rows = []
     if not rows:
@@ -353,7 +354,7 @@ def pick_session(agent, default_name: str) -> str:
 
 def cli_resume(agent, cmd_ctx: Dict[str, Any], arg: str):
     try:
-        rows = [r for r in agent.db.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
+        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
     except Exception:
         rows = []
 
@@ -380,14 +381,14 @@ def cli_resume(agent, cmd_ctx: Dict[str, Any], arg: str):
         cprint(f"Not found: '{arg}'. Use /resume <number/name>", Ansi.DIM)
         return
 
-    from core.session import SessionSource
     new_source = SessionSource(platform="cli", chat_id=target_chat_id, chat_type="dm")
-    new_key = agent.db.build_key(new_source)
+    new_key = session_store.build_key(new_source)
     cmd_ctx["cli_source"] = new_source
     cmd_ctx["session_key"] = new_key
-    entry = agent.db.get_entry(new_key)
-    title = agent.db.get_session_title(entry.session_id) if entry else None
+    entry = session_store.get_entry(new_key)
+    title = session_store.get_session_title(entry.session_id) if entry else None
     cprint(f"[OK] switched to [{target_chat_id}] {title or '(unnamed)'}", Ansi.GREEN)
+
 
 
 def handle_during_turn(text: str, agent, cmd_ctx: Dict[str, Any]):
@@ -1100,9 +1101,8 @@ def run_chat(args):
     else:
         session_name = fresh_session_id
 
-    from core.session import SessionSource
     cli_source = SessionSource(platform="cli", chat_id=session_name, chat_type="dm")
-    session_key = agent.db.build_key(cli_source)
+    session_key = session_store.build_key(cli_source)
 
     query = getattr(args, "query", None)
     if query:
@@ -1168,7 +1168,6 @@ def run_chat(args):
 
     # Interactive REPL — hybrid mode as default (works on all terminals)
     cmd_ctx = {
-        "db": shared_ctx.db,
         "config": shared_ctx.config,
         "compressor": shared_ctx.compressor,
         "shared_ctx": shared_ctx,

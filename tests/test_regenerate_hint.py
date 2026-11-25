@@ -1,6 +1,7 @@
 """regenerate hint (XiheAgent.chat(regenerate=True)): turn-scoped system
 injection, never persisted, cleared after the turn."""
 import json
+from core.session import message_store, session_store
 
 import pytest
 
@@ -40,6 +41,6 @@ def test_regenerate_hint_survives_persistence_check(make_agent):
     src = SessionSource(platform="cli", chat_id="t-regen2")
 
     agent.chat(src, "q", turn_layer=REGENERATE_HINT)
-    sid = agent.db.get_or_create_session(src)
-    rows = agent.db.load_messages(sid)
+    sid = session_store.get_or_create_session(src)
+    rows = message_store.load_messages(sid)
     assert not any(REGENERATE_HINT in (r.get("content") or "") for r in rows)

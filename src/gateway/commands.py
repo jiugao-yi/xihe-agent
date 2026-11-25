@@ -2,13 +2,14 @@
 
 Each command handler receives (args, ctx) where:
   - args: str — the text after the command (e.g., "glm-5-tc" for "/model glm-5-tc")
-  - ctx: dict — {"db": SessionDB, "config": dict, "session_key": str,
+  - ctx: dict — {"config": dict, "session_key": str,
                   "platform_adapter": ...}. No agent instance: commands touch
     the DB and the model catalog only, and per-session model overrides live
     in the DB (session_model rows), not on any agent.
 """
 
 import os
+from core.session import message_store, session_store, SessionSource, SessionDB
 import sys
 import logging
 
@@ -54,11 +55,11 @@ def is_stop_intent(text: str) -> bool:
     return t.rstrip("。.!！?？~…,，;；").strip().lower() in _STOP_PHRASES
 
 
-def _effective_model(db, config, session_key) -> str:
+def _effective_model(config, session_key) -> str:
     """The session's model: DB override if set, else config's."""
     override = None
     try:
-        override = db.get_session_model(session_key)
+        override = session_store.get_session_model(session_key)
     except Exception:
         pass
     return override or config.get("model", "?")
@@ -102,10 +103,10 @@ def _list_models(config) -> list[dict]:
     return result
 
 
-def _switch_model(db, config, session_key, model_name) -> bool:
+def _switch_model(config, session_key, model_name) -> bool:
     from core.agent import model_catalog
     try:
-        db.set_session_model(session_key, model_name)
+        session_store.set_session_model(session_key, model_name)
     except Exception as e:
         logger.warning("Failed to persist session model: %s", e)
         return False
@@ -118,15 +119,10 @@ def _context_length(config, model_name) -> int:
             or 128000)
 
 
-def _get_session_id(db, sk: str) -> str:
-    """Get session_id from session_key, creating if needed."""
-    entry = db.get_entry(sk)
-    if entry:
-        return entry.session_id
-    row = db._conn.execute(
-        "SELECT session_id FROM sessions WHERE session_key = ?", (sk,)
-    ).fetchone()
-    return row[0] if row else None
+def _get_session_id(sk: str) -> str:
+    """Get session_id from session_key (None when the session doesn't exist)."""
+    entry = session_store.get_entry(sk)
+    return entry.session_id if entry else None
 
 
 def handle_command(text: str, ctx: dict) -> str | None:
@@ -135,13 +131,12 @@ def handle_command(text: str, ctx: dict) -> str | None:
     cmd = parts[0].lower()
     args = parts[1].strip() if len(parts) > 1 else ""
 
-    db = ctx.get("db")
     config = ctx.get("config") or {}
     sk = ctx.get("session_key", "default")
     adapter = ctx.get("platform_adapter")
 
     if cmd in ("/new", "/reset"):
-        db.reset_session(sk)
+        session_store.reset_session(sk)
         return "Session reset."
 
     elif cmd in ("/stop", "/cancel"):
@@ -155,12 +150,12 @@ def handle_command(text: str, ctx: dict) -> str | None:
         return "没有正在运行的任务。"
 
     elif cmd == "/title":
-        session_id = _get_session_id(db, sk)
+        session_id = _get_session_id(sk)
         if not args:
-            title = db.get_session_title(session_id) or "(untitled)" if session_id else "(no session)"
+            title = session_store.get_session_title(session_id) or "(untitled)" if session_id else "(no session)"
             return f"Current title: {title}"
         if session_id:
-            db.set_session_title(session_id, args.strip())
+            session_store.set_session_title(session_id, args.strip())
             return f"Title set: {args.strip()}"
         return "No active session."
 
@@ -198,7 +193,7 @@ def handle_command(text: str, ctx: dict) -> str | None:
                 marker = " *" if m["current"] else ""
                 desc = f" ({m['description']})" if m["description"] else ""
                 lines.append(f"  {m['name']}{desc}{marker}")
-            lines.append(f"\nCurrent: {_effective_model(db, config, sk)}")
+            lines.append(f"\nCurrent: {_effective_model(config, sk)}")
             return "\n".join(lines)
 
         model_name = args.strip()
@@ -206,16 +201,16 @@ def handle_command(text: str, ctx: dict) -> str | None:
         if available and model_name not in available:
             return f"Unknown: {model_name}\nAvailable: {', '.join(sorted(available))}"
 
-        _switch_model(db, config, sk, model_name)
+        _switch_model(config, sk, model_name)
         ctx_len = _context_length(config, model_name)
         return f"Switched to {model_name} (context: {ctx_len // 1000}K)"
 
     elif cmd == "/status":
-        model = _effective_model(db, config, sk)
+        model = _effective_model(config, sk)
         ctx_len = _context_length(config, model)
         platform_name = adapter.name if adapter else "cli"
-        session_id = _get_session_id(db, sk)
-        title = db.get_session_title(session_id) or "(untitled)" if session_id else "(no session)"
+        session_id = _get_session_id(sk)
+        title = session_store.get_session_title(session_id) or "(untitled)" if session_id else "(no session)"
         lines = [
             f"Session: {sk}",
             f"Title: {title}",
@@ -243,7 +238,7 @@ def handle_command(text: str, ctx: dict) -> str | None:
     elif cmd == "/history":
         # Transcript spans reset rounds — pre-reset messages stay visible;
         # the agent's own context remains scoped to the current round.
-        messages = db.load_transcript(sk)
+        messages = message_store.load_transcript(sk)
         if not messages:
             return "No conversation history."
         # /history [N] — how many recent messages to show (default 20; caps
@@ -252,7 +247,7 @@ def handle_command(text: str, ctx: dict) -> str | None:
         if args.strip().isdigit():
             limit = max(1, min(int(args.strip()), 200))
         lines = []
-        marks = db.reset_marks(sk)
+        marks = session_store.reset_marks(sk)
         prev_sid = None
         for msg in messages:
             sid = msg.get("session_id")
@@ -279,9 +274,9 @@ def handle_command(text: str, ctx: dict) -> str | None:
     elif cmd == "/sessions":
         # Scope to the current user's sessions (gateway sets user_id=sender_id);
         # CLI sessions have user_id=None → no filter (single-user admin view).
-        entry = db.get_entry(sk)
+        entry = session_store.get_entry(sk)
         cur_user = entry.origin.user_id if (entry and entry.origin) else None
-        rows = db.list_sessions(limit=30, user_id=cur_user)
+        rows = session_store.list_sessions(limit=30, user_id=cur_user)
         if not rows:
             return "No sessions."
         lines = ["Sessions (most recent first):"]
@@ -301,7 +296,7 @@ def handle_command(text: str, ctx: dict) -> str | None:
             return "/resume 仅在 CLI 可用。"
         # Only sessions with a real chat_id are resumable (CLI resume rebuilds
         # the key from chat_id); legacy rows with empty chat_id can't switch.
-        rows = [r for r in db.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
+        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
         if not rows:
             return "没有可恢复的 CLI 会话。"
 
@@ -331,23 +326,15 @@ def handle_command(text: str, ctx: dict) -> str | None:
             if not target:
                 return f"未找到 '{choice}'(可恢复 {len(rows)} 条)。"
 
-        from core.session import SessionSource
-        new_source = SessionSource(platform="cli", chat_id=target, chat_type="dm")
-        new_key = db.build_key(new_source)
-        ctx["cli_source"] = new_source
-        ctx["session_key"] = new_key
-        entry = db.get_entry(new_key)
-        title = db.get_session_title(entry.session_id) if entry else None
-        return f"✅ 已切换到 [{target}] {title or '(未命名)'}。下一条消息起在这段历史里继续。"
-
+        
     elif cmd == "/compress":
         compressor = ctx.get("compressor")
         if compressor is None:
             return "Compressor unavailable."
-        session_id = _get_session_id(db, sk)
+        session_id = _get_session_id(sk)
         if not session_id:
             return "No messages to compress."
-        messages = db.load_context_messages(session_id)
+        messages = message_store.load_context_messages(session_id)
         if not messages:
             return "No messages to compress."
         if compressor.should_compress(messages):

@@ -681,13 +681,11 @@ export interface MemoryEntry {
   value: string
 }
 
-/** GET /memory — flat entries sorted by key. `corrupt` means memories.json
- *  failed to parse server-side; writes are refused (409) until forced. */
+/** GET /memory — flat entries sorted by key (the memories table; no
+ *  corrupt-store protocol — rows can't fail to parse). */
 export interface MemoryView {
   items: MemoryEntry[]
   count: number
-  corrupt: boolean
-  error: string | null
 }
 
 export function listMemory(): Promise<MemoryView | null> {
@@ -695,7 +693,7 @@ export function listMemory(): Promise<MemoryView | null> {
 }
 
 /** PUT/DELETE /memory result — `error` carries the serve-side message on
- *  4xx (injection scan, corrupt store, rename race). */
+ *  4xx (injection scan, rename race). */
 export interface MemoryWriteResult {
   ok: boolean
   key?: string
@@ -704,27 +702,23 @@ export interface MemoryWriteResult {
   error?: string
 }
 
-/** PUT /memory — upsert one entry; `previousKey` renames in the same write.
- *  `overwriteCorrupt` discards a corrupt store (only after a user confirm). */
+/** PUT /memory — upsert one entry; `previousKey` renames in the same write. */
 export function putMemory(
   key: string,
   value: string,
-  previousKey?: string,
-  overwriteCorrupt?: boolean
+  previousKey?: string
 ): Promise<MemoryWriteResult | null> {
   return sendJsonExpectError<MemoryWriteResult>('/memory', 'PUT', {
     key,
     value,
     previous_key: previousKey,
-    overwrite_corrupt: overwriteCorrupt || undefined,
   })
 }
 
-/** DELETE /memory?key= — idempotent (`deleted` false when already gone).
- *  `force` proceeds on a corrupt store (after a user confirm). */
-export function deleteMemory(key: string, force = false): Promise<MemoryWriteResult | null> {
+/** DELETE /memory?key= — idempotent (`deleted` false when already gone). */
+export function deleteMemory(key: string): Promise<MemoryWriteResult | null> {
   return sendJsonExpectError<MemoryWriteResult>(
-    `/memory?key=${encodeURIComponent(key)}${force ? '&force=1' : ''}`,
+    `/memory?key=${encodeURIComponent(key)}`,
     'DELETE'
   )
 }

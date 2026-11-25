@@ -17,12 +17,12 @@ pipeline; only the trigger differs.
 """
 
 import json
+from core.session import memory_store, INTERNAL_USER_PREFIX, get_db
 import logging
 import threading
 from typing import Any
 
-from core.services import memory_store
-from core.session import INTERNAL_USER_PREFIX
+from core.services import memory
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ def extract_and_persist(turns: list[tuple[str, str]], aux: Any) -> None:
         try:
             transcript = "\n\n".join(
                 f"用户: {u}\n助手: {a}" for u, a in turns)
-            existing_keys = list(memory_store.load_memories().keys())
+            existing_keys = list(memory_store.get_memories().keys())
             items = _extract_items(transcript, existing_keys, aux)
             if items:
                 saved = _persist_items(items)
@@ -192,16 +192,12 @@ def _persist_items(items: list[dict]) -> int:
         if not key or not value or len(value) < 5:
             continue
 
-        scan_error = memory_store.scan_memory_content(value)
+        scan_error = memory.scan_memory_content(value)
         if scan_error:
             logger.warning("memory extraction blocked '%s': %s", key, scan_error)
             continue
 
-        try:
-            memory_store.upsert_key(key, value)
-        except TimeoutError:
-            logger.warning("memory extraction save skipped for '%s': lock contention", key)
-            continue
+        memory_store.upsert_memory(key, value)
         saved += 1
         logger.info(
             "memory extracted: key=%s category=%s confidence=%s reason=%s",

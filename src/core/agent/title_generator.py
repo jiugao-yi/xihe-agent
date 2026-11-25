@@ -89,7 +89,7 @@ def generate_title(user_message: str, assistant_response: str = "",
         return None
 
 
-def maybe_auto_title(session_db: Any, session_id: str, user_message: str,
+def maybe_auto_title(session_id: str, user_message: str,
                      aux: Any,
                      conversation_history: Optional[list] = None) -> None:
     """Fire-and-forget title generation on the session's first user message.
@@ -99,7 +99,7 @@ def maybe_auto_title(session_db: Any, session_id: str, user_message: str,
     alone, *upfront* — so an interrupted/errored first turn still gets a title
     instead of lingering as "新对话".
     """
-    if not session_db or not session_id or not user_message:
+    if not session_id or not user_message:
         return
     # First user message ⇔ history (before this turn) has no user turn yet.
     prior_user_count = sum(
@@ -110,18 +110,19 @@ def maybe_auto_title(session_db: Any, session_id: str, user_message: str,
 
     thread = threading.Thread(
         target=_auto_title_thread,
-        args=(session_db, session_id, user_message, aux),
+        args=(session_id, user_message, aux),
         daemon=True,
         name="auto-title",
     )
     thread.start()
 
 
-def _auto_title_thread(session_db: Any, session_id: str,
+def _auto_title_thread(session_id: str,
                        user_message: str, aux: Any) -> None:
     """Background thread: generate a title from the opening message + save it."""
     try:
-        existing = session_db.get_session_title(session_id)
+        from core.session import session_store
+        existing = session_store.get_session_title(session_id)
         if existing:
             return
     except Exception:
@@ -136,7 +137,7 @@ def _auto_title_thread(session_db: Any, session_id: str,
         return
 
     try:
-        session_db.set_session_title(session_id, title)
+        session_store.set_session_title(session_id, title)
         logger.debug("Auto-generated session title: %s", title)
     except Exception as e:
         logger.debug("Failed to set auto-generated title: %s", e)

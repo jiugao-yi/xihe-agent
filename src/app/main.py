@@ -18,6 +18,7 @@ Usage:
 """
 
 import argparse
+from core.session import trace_store
 import logging
 import sys
 from pathlib import Path
@@ -123,21 +124,18 @@ def cmd_trace(args):
     """xihe trace <turn_id> — one turn's timing attribution; --summary for a
     session-level aggregate. Reads sessions.db directly (no serve needed)."""
     import json
-    from core.config import load_config
-    from core.session import SessionDB
-
-    db = SessionDB(config=load_config(getattr(args, "config", None)))
+    
     if getattr(args, "summary", False):
         session_key = getattr(args, "session", None)
         if not session_key:
             print("Error: --summary requires -s <session_key>", file=sys.stderr)
             return 1
-        print(json.dumps(db.aggregate_turn_traces(session_key),
+        print(json.dumps(trace_store.aggregate_turn_traces(session_key),
                          ensure_ascii=False, indent=2))
         return 0
 
     turn_id = getattr(args, "turn_id", None)
-    rec = db.get_turn_trace(turn_id) if turn_id else None
+    rec = trace_store.get_turn_trace(turn_id) if turn_id else None
     if not rec:
         print(f"No trace for turn_id={turn_id}", file=sys.stderr)
         return 1

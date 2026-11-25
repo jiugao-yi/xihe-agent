@@ -35,28 +35,14 @@ logger = logging.getLogger(__name__)
 # Wall-clock attribution buckets. "dispatch" folds into "tool" (pool
 # scheduling gaps between sibling forks); "subturn" rows would ride their
 # tool span. The turn root owns everything no span covers (= gap).
-_BUCKETS = ("model", "tool", "approval", "clarify", "compress")
-_TOOL_LIKE = ("tool", "dispatch")
-
-# The kind taxonomy's single source: bucket folding AND the count-key map.
-# session.py's SQL-side reconstruction imports these (function-level, cycle-safe).
-COUNT_KEY_BY_KIND = {
-    "model": "model_calls",
-    "tool": "tool_calls",
-    "approval": "approval_waits",
-    "clarify": "clarify_waits",
-    "compress": "compressions",
-}
-
-
-def bucket_for(kind: str) -> str | None:
-    """kind → attribution bucket; 'dispatch' folds into 'tool'; the turn root
-    and subturn wrappers own no bucket (the root's owned time IS the gap)."""
-    if kind in _BUCKETS:
-        return kind
-    if kind in _TOOL_LIKE:
-        return "tool"
-    return None
+# The kind taxonomy's single source lives in core/session/trace_store.py
+# (the aggregates that consume it are store-side) — agent -> session direction.
+from core.session.trace_store import (  # noqa: E402
+    _BUCKETS,
+    _TOOL_LIKE,
+    COUNT_KEY_BY_KIND,
+    bucket_for,
+)
 
 
 def timing_threshold() -> int:

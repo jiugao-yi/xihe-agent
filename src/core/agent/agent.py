@@ -1,6 +1,7 @@
 """Core agent loop — OpenAI-compatible tool-calling agent."""
 
 import contextlib
+from core.session import message_store, session_store, trace_store, usage_store, SessionSource, INTERNAL_USER_PREFIX, SessionDB, get_db
 import json
 import logging
 import threading
@@ -23,7 +24,6 @@ from core.agent.turn_layers import (
 from core.config import load_config
 from core.support.llm_payload_log import llm_http_client
 from core.agent import model_catalog
-from core.session import SessionDB, SessionSource, INTERNAL_USER_PREFIX
 from core.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -104,7 +104,6 @@ class XiheAgent:
                  identity_override: str | None = None,
                  skills_allowed: Optional[Iterable[str]] = None,
                  project_context: bool = True,
-                 shared_db: Optional['SessionDB'] = None,
                  shared_aux: Optional['AuxiliaryClient'] = None,
                  shared_compressor: Optional['ContextCompressor'] = None,
                  cwd: str | None = None,
@@ -133,8 +132,6 @@ class XiheAgent:
         self.request_extra = dict(self.config.get("request_extra") or {})
 
         # Shared state (reused across per-message instances in gateway mode)
-        self.db = shared_db or SessionDB(config=self.config)
-
         # Sub-agent isolation params. Empty list ≠ None: [] = restricted to
         # the base floor only, None = unrestricted.
         self.enabled_toolsets = set(enabled_toolsets) if enabled_toolsets is not None else None
@@ -241,7 +238,6 @@ class XiheAgent:
                 context_length=context_length,
                 threshold_percent=self.config.get("compression_threshold", 0.75),
                 aux=self.aux,
-                db=self.db,
             )
         # Per-model compressors: a session-scoped model override (smaller
         # context) must compress against ITS context length — the global
@@ -367,7 +363,7 @@ class XiheAgent:
             # recreation (each message builds a fresh XiheAgent with empty
             # _session_models). Without this, /model in gateway mode doesn't stick.
             try:
-                self.db.set_session_model(session_key, model_name)
+                session_store.set_session_model(session_key, model_name)
             except Exception as e:
                 logger.warning("Failed to persist session model: %s", e)
             logger.info("Session %s switched to %s", session_key, model_name)
@@ -379,7 +375,6 @@ class XiheAgent:
                 context_length=new_len,
                 threshold_percent=self.config.get("compression_threshold", 0.75),
                 aux=self.aux,
-                db=self.db,
             )
             self._session_compressors = {self.model: self.compressor}
             logger.info("Global model switched to %s (context=%d)", model_name, new_len)
@@ -394,7 +389,7 @@ class XiheAgent:
             # Fall back to persisted per-session model (gateway mode: fresh agent
             # per message, so _session_models is empty; read what /model saved).
             try:
-                persisted = self.db.get_session_model(session_key)
+                persisted = session_store.get_session_model(session_key)
                 if persisted:
                     return persisted
             except Exception:
@@ -657,7 +652,6 @@ class XiheAgent:
                 context_length=self._get_context_length(model),
                 threshold_percent=self.config.get("compression_threshold", 0.75),
                 aux=self.aux,
-                db=self.db,
             )
             self._session_compressors[model] = comp
         return comp
@@ -855,7 +849,7 @@ class XiheAgent:
             return
         self._trace_pending = []
         try:
-            self.db.flush_span_events(pending)
+            trace_store.flush_span_events(pending)
         except Exception:
             logger.warning("span event flush failed", exc_info=True)
 
@@ -881,7 +875,7 @@ class XiheAgent:
             return
         self._flush_trace_events()
         try:
-            self.db.finalize_turn(record)
+            trace_store.finalize_turn(record)
         except Exception:
             logger.warning("turn trace finalize failed", exc_info=True)
         cb = callbacks.turn_complete if callbacks is not None else None
@@ -922,8 +916,8 @@ class XiheAgent:
         if cb.clarify_result is not None:
             self._clarify_shared["result_cb"] = cb.clarify_result
 
-        session_id = self.db.get_or_create_session(source)
-        session_key = self.db.build_key(source)
+        session_id = session_store.get_or_create_session(source)
+        session_key = session_store.build_key(source)
         if self._trace is not None:
             self._trace.session_key = session_key
             self._trace.session_id = session_id
@@ -933,7 +927,7 @@ class XiheAgent:
             # the parent's turn via the delegation bridge.
             if not self.is_subagent:
                 try:
-                    self.db.insert_turn_row(self._current_turn_id, session_key,
+                    trace_store.insert_turn_row(self._current_turn_id, session_key,
                                             session_id,
                                             started_at=self._trace.epoch0)
                 except Exception:
@@ -957,13 +951,13 @@ class XiheAgent:
             "_children_sink": [],
         }
 
-        messages = self.db.load_context_messages(session_id)
+        messages = message_store.load_context_messages(session_id)
 
         # Seed the compression trigger with the session's last real usage —
         # gateway/serve build a fresh agent per message, so an instance field
         # alone always starts at 0 and the usage shortcut never fires there.
         try:
-            self._last_prompt_tokens = self.db.get_last_prompt_tokens(session_key)
+            self._last_prompt_tokens = session_store.get_last_prompt_tokens(session_key)
         except Exception:
             logger.debug("last_prompt_tokens seed skipped", exc_info=True)
 
@@ -982,17 +976,11 @@ class XiheAgent:
         if not self.is_subagent:
             try:
                 from core.agent.title_generator import maybe_auto_title
-                maybe_auto_title(self.db, session_id, user_message, self.aux, messages)
+                maybe_auto_title(session_id, user_message, self.aux, messages)
             except Exception:
                 logger.debug("auto title skipped", exc_info=True)
 
-        # Hydrate todo store from history (gateway per-message instances lose memory state)
-        if not self.is_subagent and messages:
-            try:
-                from tools.todo_tool import hydrate_from_history
-                hydrate_from_history(messages)
-            except Exception:
-                logger.debug("todo hydrate skipped", exc_info=True)
+        # Todo 状态持久于 todos 表（随会话删除清扫）——无需从历史水合
 
         if self.system_prompt_override:
             system_prompt = self.system_prompt_override
@@ -1014,7 +1002,7 @@ class XiheAgent:
         self._turn_memory_inject = None
         if not self.is_subagent:
             try:
-                from core.services.memory_store import build_memory_prompt
+                from core.services.memory import build_memory_prompt
                 self._turn_memory_inject = build_memory_prompt() or None
             except Exception:
                 logger.debug("memory prompt inject skipped", exc_info=True)
@@ -1910,11 +1898,11 @@ class XiheAgent:
 
         try:
             from core.services.memory_extract import EXPLICIT_KEYWORDS
-            session_id = self.db.get_or_create_session(source)
-            count = self.db.count_user_turns(session_id)
+            session_id = session_store.get_or_create_session(source)
+            count = message_store.count_user_turns(session_id)
             if count == 0:
                 return
-            last_user = self.db.last_user_text(session_id)
+            last_user = message_store.last_user_text(session_id)
             is_explicit = any(kw in last_user for kw in EXPLICIT_KEYWORDS)
             if not is_explicit and count % interval != 0:
                 return
@@ -1928,7 +1916,7 @@ class XiheAgent:
         def _bg():
             try:
                 from core.services.memory_extract import extract_and_persist, semantic_turns
-                messages = self.db.load_context_messages(session_id)
+                messages = message_store.load_context_messages(session_id)
                 extract_and_persist(semantic_turns(messages), self.aux)
             except Exception:
                 logger.warning("memory extraction background flow failed", exc_info=True)
@@ -1954,7 +1942,7 @@ class XiheAgent:
             return
         if session_id:
             try:
-                self.db.set_last_assistant_usage(
+                message_store.set_last_assistant_usage(
                     session_id, {"prompt": u["prompt"], "completion": u["completion"],
                                  "total": u["total"], "calls": u["calls"]})
             except Exception:
@@ -1962,7 +1950,7 @@ class XiheAgent:
                 logger.warning("persist turn usage failed", exc_info=True)
         if session_key and self._last_prompt_tokens:
             try:
-                self.db.set_last_prompt_tokens(session_key, self._last_prompt_tokens)
+                session_store.set_last_prompt_tokens(session_key, self._last_prompt_tokens)
             except Exception:
                 logger.debug("last_prompt_tokens persist skipped", exc_info=True)
         logger.info(
@@ -1970,27 +1958,11 @@ class XiheAgent:
             model, u["calls"], u["prompt"], u["completion"], u["total"],
         )
         try:
-            import json as _json
-            from pathlib import Path
             from datetime import datetime as _dt
-            from core.config import AGENT_HOME
-            usage_file = AGENT_HOME / "usage.json"
-            usage_file.parent.mkdir(parents=True, exist_ok=True)
-            data = {}
-            if usage_file.exists():
-                try:
-                    data = _json.loads(usage_file.read_text(encoding="utf-8"))
-                except Exception:
-                    data = {}
             today = _dt.now().strftime("%Y-%m-%d")
-            day = data.setdefault(today, {})
-            m = day.setdefault(model, {"prompt": 0, "completion": 0, "total": 0, "calls": 0})
-            m["prompt"] += u["prompt"]
-            m["completion"] += u["completion"]
-            m["total"] += u["total"]
-            m["calls"] += u["calls"]
-            usage_file.write_text(_json.dumps(data, indent=2, ensure_ascii=False),
-                                  encoding="utf-8")
+            usage_store.upsert_usage_daily(today, model,
+                                           u["prompt"], u["completion"],
+                                           u["total"], u["calls"])
         except Exception as e:
             logger.warning("Failed to update daily usage: %s", e)
 
@@ -2005,4 +1977,4 @@ class XiheAgent:
                 if not m.get("_id") and "_turn_id" not in m \
                         and not m.get("_compaction") and not m.get("_synthetic"):
                     m["_turn_id"] = tid
-        self.db.rewrite_messages(session_id, messages)
+        message_store.rewrite_messages(session_id, messages)

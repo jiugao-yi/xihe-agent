@@ -6,6 +6,7 @@ reaches session history.
 """
 
 import json
+from core.session import message_store, session_store
 
 from core.session import SessionDB, SessionSource
 from tests.fakes import FakeChatClient
@@ -33,8 +34,8 @@ def test_warning_rides_api_view_but_not_history(make_agent):
     # …but the persisted history is clean: no warning in any tool row's
     # content, and no _budget_warning key survives a reload.
     db = SessionDB(config={})
-    sid = db.get_or_create_session(src)
-    rows = db.load_context_messages(sid)
+    sid = session_store.get_or_create_session(src)
+    rows = message_store.load_context_messages(sid)
     assert rows, "history was persisted"
     for m in rows:
         content = str(m.get("content", ""))

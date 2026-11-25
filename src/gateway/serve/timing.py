@@ -6,6 +6,7 @@ Aggregation is a plain SQL SUM over the flat turn_traces rows.
 """
 
 import asyncio
+from core.session import session_store, trace_store
 import logging
 
 from aiohttp import web
@@ -22,8 +23,8 @@ def add_routes(router, app):
 
         def work():
             source = app._source(conv_id)
-            session_key = app.ctx.db.build_key(source)
-            rec = app.ctx.db.get_turn_trace(turn_id)
+            session_key = session_store.build_key(source)
+            rec = trace_store.get_turn_trace(turn_id)
             # turn_id is globally unique, but scope the read to the conv so a
             # guessed id can't pull another conversation's trace
             if rec is None or rec.get("session_key") != session_key:
@@ -38,9 +39,9 @@ def add_routes(router, app):
 
         def work():
             source = app._source(conv_id)
-            session_key = app.ctx.db.build_key(source)
+            session_key = session_store.build_key(source)
             return {"conv_id": conv_id,
-                    "summary": app.ctx.db.aggregate_turn_traces(session_key)}
+                    "summary": trace_store.aggregate_turn_traces(session_key)}
 
         loop = asyncio.get_running_loop()
         return web.json_response(await loop.run_in_executor(None, work))

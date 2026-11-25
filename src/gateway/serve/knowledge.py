@@ -2,12 +2,12 @@
 write) and 知识库 page (read-only KBS browsing) — stateless module functions,
 no ServeApp state.
 
-Memory is the same store the agent tools use: same injection scan, same
-atomic write, plus a ``memories.json.bak`` before each write and a
-corruption guard (a corrupt file plus one ordinary save would silently
-wipe the store)."""
+Memory is the same store the agent tools use: same injection scan; storage
+is the memories table in sessions.db, reached via the memory_store module."""
 
 import json
+from core.session import memory_store
+from core.services import memory   # injection scan
 import logging
 
 from aiohttp import web
@@ -18,24 +18,21 @@ logger = logging.getLogger(__name__)
 
 
 async def get_memory(request):
-    from core.services import memory_store
-
+    
     def work():
-        data, parse_err = memory_store.load_memories_checked()
+        data = memory_store.get_memories()
         items = sorted(
             ({"key": k, "value": v if isinstance(v, str) else str(v)}
              for k, v in data.items()),
             key=lambda e: e["key"])
-        return {"items": items, "count": len(items),
-                "corrupt": bool(parse_err), "error": parse_err}
+        return {"items": items, "count": len(items)}
 
     return web.json_response(await run(work))
 
 
 async def put_memory(request):
     """Upsert one entry; ``previous_key`` performs a rename in the same write."""
-    from core.services import memory_store
-
+    
     try:
         body = await request.json()
     except Exception:
@@ -57,25 +54,20 @@ async def put_memory(request):
     # keys are injected into the system prompt verbatim next to values —
     # the tool surface never scanned them, this one does
     for label, content in (("key", key), ("value", value)):
-        scan_err = memory_store.scan_memory_content(content)
+        scan_err = memory.scan_memory_content(content)
         if scan_err:
             return err(400, f"{label}: {scan_err}")
 
     renaming = bool(previous_key) and previous_key != key
 
     def work():
-        data, parse_err = memory_store.load_memories_checked()
-        if parse_err and not body.get("overwrite_corrupt"):
-            raise HttpError(
-                409, "memories.json 解析失败 — 已保留原文件(备份见 memories.json.bak);"
-                     "确认丢弃损坏内容后可强制保存")
-        if renaming and previous_key not in data:
-            raise HttpError(409, "原键不存在(数据已被修改),请刷新后重试")
+        # 键级操作(非整表替换)——与 agent 侧的行级写入共享竞态安全
         if renaming:
-            del data[previous_key]
-        data[key] = value
-        memory_store.backup_memories()
-        memory_store.save_memories(data)
+            existing = memory_store.get_memories()
+            if previous_key not in existing:
+                raise HttpError(409, "原键不存在(数据已被修改),请刷新后重试")
+            memory_store.delete_memory(previous_key)
+        memory_store.upsert_memory(key, value)
         out = {"ok": True, "key": key}
         if renaming:
             out["renamed_from"] = previous_key
@@ -91,24 +83,14 @@ async def put_memory(request):
 
 
 async def delete_memory(request):
-    from core.services import memory_store
-
+    
     key = request.query.get("key", "")
     if not key:
         return err(400, "key is required")
-    force = request.query.get("force") in ("1", "true")
 
     def work():
-        data, parse_err = memory_store.load_memories_checked()
-        if parse_err and not force:
-            raise HttpError(
-                409, "memories.json 解析失败 — 已保留原文件;确认丢弃后可强制删除(?force=1)")
-        if key not in data:
-            return {"ok": True, "deleted": False, "key": key}
-        del data[key]
-        memory_store.backup_memories()
-        memory_store.save_memories(data)
-        return {"ok": True, "deleted": True, "key": key}
+        deleted = memory_store.delete_memory(key)
+        return {"ok": True, "deleted": deleted, "key": key}
 
     try:
         return web.json_response(await run(work))

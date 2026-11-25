@@ -5,6 +5,7 @@ extraction. Tool faces keep only their schemas and agent construction.
 """
 
 import logging
+from core.session import message_store, session_store, SessionSource
 import time
 from typing import Any, Dict, Optional
 
@@ -17,8 +18,8 @@ def _extract_tool_trace(child, source) -> list[dict]:
     """Extract tool call trace from child session history for diagnostics."""
     tool_trace = []
     try:
-        session_id = child.db.get_or_create_session(source)
-        messages = child.db.load_messages(session_id)
+        session_id = session_store.get_or_create_session(source)
+        messages = message_store.load_messages(session_id)
         trace_by_id: dict = {}
         for msg in messages:
             if not isinstance(msg, dict):
@@ -76,8 +77,7 @@ def run_single_child(
 
     Returns a structured result dict with tool_trace for diagnostics.
     """
-    from core.session import SessionSource
-
+    
     child_start = time.monotonic()
     logger.info("[subagent-%d] starting (max_iter=%d)",
                 task_index, child.max_iterations)
@@ -243,7 +243,7 @@ def run_single_child(
             sink = ctx.get("_children_sink")
             if isinstance(sink, list):
                 sink.append({
-                    "session_key": child.db.build_key(source),
+                    "session_key": session_store.build_key(source),
                     "label": label,
                 })
         except Exception:

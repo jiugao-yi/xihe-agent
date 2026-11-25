@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 69 · 原始快照: 10
+- 页面数: 73 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -65,7 +65,8 @@ _暂无_
 - [0067 全项目审查加固](changes/0067_full-project-review-hardening.md) — 6 角角 review × 10 轮收敛，38 项闭环：沙箱 _SafeModule 逃逸封死（RP safer_getattr default=None 退化陷阱）、execute_code deny-stub、config allowlist 补 5 节 + prefill 移除、审批 cwd 双候选、agent 早退持久化/压缩计数门/per-session compressor、cron set_main_loop + TurnCallbacks + 内联执行 + 哨兵、desktop supervisor 守卫/剪贴板/git -z（2026-11-11）
 - [0068 R3 重构——tool↔tool import 归零](changes/0068_tool-import-zero-refactor.md) — 10 条边消除：term_tap/local_tap/delegation/vision/browser_env/url_guard 迁 core、interaction.ask_clarify 扩展；原则=语义域整搬不拆散、消费方别名零改动、无兼容 shim（2026-11-11）
 - [0070 plan mode 契约重设计](changes/0070_plan-mode-contract-redesign.md) — 事故（cap 撞批准，兜底文案被当计划落盘并自动执行）驱动：方案=轮最终回复直接给用户，删除 clarify 提交门/save_plan/自动执行轮；PLAN_MODE_LAYER 重写为大方案密度；roster 保持 base；沙箱 roster 绕过洞知情接受存档（2026-11-19）
-- [0071 时序追踪功能](changes/0071_timing-trace-feature.md) — turn 级时间账本：TraceCollector span 树 + turn_traces 单事件表（kind 判别 + 稀疏 tool_call_id 关联键 + attrs_json 异构附加），双口径（duration 瀑布 / owned deepest-wins 归因），live span_frames 批帧实时时间线，goal 展示字段（messages.tool_goal 单一归宿 + JOIN 组装），CLI/桌面/网关三模式呈现（2026-11-24）
+- [0071 时序追踪功能](changes/0071_timing-trace-feature.md)
+- [0073 DB 访问分层重构](changes/0073_db-store-layer-consolidation.md) — tool→store→db 链定调：store 模块函数持域 SQL（session.py 神类拆包 _base 执行器 + 7 store），数据文件 memories/todos/usage 迁 SQLite（subject 分区就绪），get_db() 进程单例（双检锁懒创建），不引 ORM 判决存档；todo_id 主键化 / list_name 删除 / taxonomy 下沉修反向依赖（2026-11-25） — turn 级时间账本：TraceCollector span 树 + turn_traces 单事件表（kind 判别 + 稀疏 tool_call_id 关联键 + attrs_json 异构附加），双口径（duration 瀑布 / owned deepest-wins 归因），live span_frames 批帧实时时间线，goal 展示字段（messages.tool_goal 单一归宿 + JOIN 组装），CLI/桌面/网关三模式呈现（2026-11-24）
 - [0021 CLI hybrid TUI](changes/0021_cli-hybrid-tui.md) — **功能点**:hybrid REPL(空闲 prompt-toolkit + 处理中 msvcrt steer)、cwd 注入、fresh-by-default、来晚 steer 自动续跑、CODING_GUIDANCE 7 点、日志 file_level、新依赖 prompt_toolkit+textual(2026-07-31)
 - [0027 xihe-desktop ClaudeRunner 长驻 stream-json 重写](changes/0027_desktop-claude-longlived-rewrite.md) — **重构**:每轮新进程 → 一会话一长驻进程(stdin 跨轮喂 NDJSON)，省 ~5s 启动 + 复用 prompt-cache；热路径(stdin 多轮) + 冷路径(进程死后 `--resume` 续同会话)双路径实测通过；新增 dispose 补 deleteConversation 缺口(2026-08-12)
 - [0033 专家 Agent 落地 + 工具集目录重构](changes/0033_specialist-toolset-overhaul.md) — **功能点**:agents section → 每专家一文件 + serve CRUD + 桌面编辑器(chips/待重启徽标)；skills「不选=不配置」空集语义修复；工具集 14 平铺组(删组合预设/includes/browser_scripts、core 四拆、agent 拆 skills)；itsm.yaml 迁移；e2e 28 项 + pytest 12 + 桌面 build 全绿(2026-08-16)
@@ -96,7 +97,8 @@ _暂无_
 - [0060 三端会话打通——hub-and-spoke 架构定调](insights/0060_unified-session-hub-architecture.md) — **定调未实施（2026-10-22）**：serve 唯一 hub（agent 核心/回合队列/单例资源），企微/飞书=独立桥进程（平台 WS ↔ serve WS 翻译器，免重启热插拔、serve 重启不掉 bot），桌面/CLI=localhost WS 客户端（CLI 带嵌入式回退）；否决 in-process adapter 注册表与"独立进程+DB 轮询协调"两备选（理由表在页内）；session 绑定语义层（scope=all + bind_session_key + CLI 放开 platform）与运行时层缺一不可；会话级 workspace 亲和（cwd 解析：会话绑定 > turn 参数 > None）；同会话并发=统一 per-session 回合队列排队串行（不做正忙拒绝）；分期 Phase 0-3 共约 1~1.5 周
 
 - [0069 网络抓包能力——设计结论与回退复盘](insights/0069_network-capture-capability-design.md) — **已回退搁置（2026-11-17，需求错位：用户要传输层+全量报文，HTTP 面不覆盖）**，结论保留作重启蓝图：supervisor/worker 子进程模型（修 mitmproxy ctx.master 进程全局单例）、session-dir 文件协议（proxy.json/stats.json/flows.jsonl/stop.flag）、三模式矩阵（proxy/local+WinDivert/reverse；wireguard/tun/transparent defer）、local spec 语法真相（进程匹配：名后缀/pid/正则/!排除，无 host/port 过滤；@后缀=监听地址）、DNS 三层修法（dns_name_servers ctor 期未注册的 KeyError 坑 + addon 自动探测 + Chrome --disable-async-dns）、CA 仅 CurrentUser\Root 即可、全机拦截事故（远程桌面/内网中断）、孤儿防护双保险、传输层 TCP 观测评估结论（payload 需求未定而搁置）。重启路径与验收基线在页内（2026-11-17）
-- [0072 可选 meta 字段的模型遵从](insights/0072_optional-meta-field-emission.md) — **schema 声明 ≠ 模型遵从**：可选 meta 字段（tool_goal）的提示词教学段是承重的（删后全 NULL、恢复后回归，A/B 被长驻进程生命周期掩盖一轮）；回放历史剥离该字段导致模型几轮内停止输出（行为漂移）；改名扫 keyword 失配与结构截断教训（2026-11-24）
+- [0072 可选 meta 字段的模型遵从](insights/0072_optional-meta-field-emission.md)
+- [0074 进程级资源访问器、机械 sweep 吞行与签名重排盲区](insights/0074_db-access-singleton-and-sweep-lessons.md) — **注入模式在模块数增长时劣化，进程级资源用 get_xxx 单例（双检锁）**；**sweep 删除正则禁止 continuation 组**（吞函数体 ×4 文件，py_compile 全过运行全坏）+ sweep 后必须 grep 被删名残余；**签名重排后映射式 sweep 保留旧实参列表 = 静默写坏数据**（usage_daily 参数序错位实测）（2026-11-25） — **schema 声明 ≠ 模型遵从**：可选 meta 字段（tool_goal）的提示词教学段是承重的（删后全 NULL、恢复后回归，A/B 被长驻进程生命周期掩盖一轮）；回放历史剥离该字段导致模型几轮内停止输出（行为漂移）；改名扫 keyword 失配与结构截断教训（2026-11-24）
 
 ## Candidates (候选 / 待验证)
 

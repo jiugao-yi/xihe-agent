@@ -8,6 +8,7 @@ the guidance layers that match its actual tools.
 """
 
 import logging
+from core.session import SessionSource
 import time
 
 from tools import registry, tool_result, tool_error
@@ -73,7 +74,6 @@ def _build_agent_instance(agent_def, parent_agent):
         identity_override=_persona_prompt(agent_def),
         skills_allowed=skills,
         project_context=agent_def.project_context,
-        shared_db=parent_agent.db,
         shared_aux=parent_agent.aux,
         shared_compressor=parent_agent.compressor,
         cwd=str(workspace) if workspace else None,
@@ -125,7 +125,6 @@ def _dispatch_chat_id(agent_def, parent_agent, continue_session=None) -> str:
 
 def _make_handler(agent_def):
     def _handler(args: dict, **kw) -> str:
-        from core.session import SessionSource
         from core.services.delegation import MAX_DEPTH, run_single_child as _run_single_child
 
         parent = kw.get("parent_agent")

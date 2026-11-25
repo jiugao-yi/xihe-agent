@@ -71,7 +71,9 @@ One YAML file per specialist (file name = slug; validated in `src/core/services/
 - **CLI** (`src/cli/chat.py`): one long-lived `XiheAgent`.
 - **Gateway** (`src/gateway/bot.py`): a `SharedContext` (`src/core/context.py`) owns expensive objects (SQLite conn, `AuxiliaryClient`, `ContextCompressor`) and constructs a **fresh `XiheAgent` per inbound message** (this is cheap). **SharedContext construction is side-effect-free** — process-level orchestration lives in `bootstrap_process(ctx, adapter=None, start_scheduler=True)` (`core/context.py`), called explicitly once by every entrypoint (bot / serve server / CLI `init_agent`): static tool load → MCP discovery → specialist registration → cron wiring (agent factory + scheduler; the scheduler's cross-process file lock in `core/services/scheduler.py` keeps a gateway and a serve on one agent_home from double-firing jobs). Platform adapters in `src/gateway/platforms/` (`WeComAdapter` over WebSocket, Feishu) implement `BasePlatformAdapter`. Messages starting with `/` are slash commands (`src/gateway/commands.py`), handled before the agent. Inbound images are auto-described via vision/OCR before reaching the model.
 
-### Sessions (`src/core/session.py`, `SessionDB`)
+### Sessions (`src/core/session/` package) — 依赖链 tool→store→db
+
+DB 访问分三层:**域 SQL 全部在 store 模块函数里**(`session_store` / `message_store` / `trace_store` / `memory_store` / `todo_store` / `usage_store` / `fts`),store 内部经 **`get_db()`** 进程单例拿到执行器 `SessionDB`(`_base.py`:一个连接、一把 RLock、`execute`/`commit`/`transaction`/全部 DDL)。工具面与 agent/serve/cli 只 import store 模块,不出现 `get_db` 也不出现 SQL。新存储需求 = 在对应 store 加函数;测试隔离 = conftest.isolate_db(patch `_DB_PATH` + 重置 `_instance`)。不引入 ORM。
 SQLite-backed. `SessionSource` (platform + chat_id + user) → deterministic key like `agent:main:{platform}:dm:{chat_id}`. History and the cached system prompt are stored per session; model can be overridden per session. The session key is also the cron-job/cancellation unit.
 
 ### Config (`src/core/config.py`)

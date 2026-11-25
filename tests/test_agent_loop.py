@@ -5,6 +5,7 @@ tool dispatch, result assembly, and the max_iterations exit path. The
 ``FakeChatClient`` (see fakes.py) makes the loop fully deterministic.
 """
 import json
+from core.session import message_store, session_store
 import threading
 
 import pytest
@@ -198,7 +199,7 @@ def test_empty_response_nudged_then_recovers(make_agent):
 
     assert result == "recovered"
     assert len(client.calls) == 2
-    msgs = agent.db.load_messages(agent.db.get_or_create_session(_src("t_empty_once")))
+    msgs = message_store.load_messages(session_store.get_or_create_session(_src("t_empty_once")))
     assert any(m.get("role") == "user" and (m.get("content") or "").startswith("[系统提示]")
                for m in msgs)
 
@@ -214,7 +215,7 @@ def test_persistent_empties_escalate_to_compressed_retry_then_warning(make_agent
 
     assert result.startswith("⚠️ 模型连续返回空响应")
     assert len(client.calls) == 3
-    msgs = agent.db.load_messages(agent.db.get_or_create_session(_src("t_empty_always")))
+    msgs = message_store.load_messages(session_store.get_or_create_session(_src("t_empty_always")))
     assert msgs[-1]["role"] == "assistant"
     assert msgs[-1]["content"].startswith("⚠️ 模型连续返回空响应")
 

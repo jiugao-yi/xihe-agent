@@ -2,39 +2,15 @@
 
 SharedContext shares one compressor across every chat — the progressive
 summary (PREVIOUS SUMMARY) must be scoped per session or chat A's compaction
-prompt carries chat B's summary. The source of truth is the compactions
-table (via the db handle); a compressor without a db (tests, legacy callers)
-has no progressive memory.
+prompt carries chat B's summary. Source of truth: the compactions table via
+the store functions (stubbed here in memory).
 """
 from types import SimpleNamespace
 
+import pytest
+
 from core.agent.compressor import ContextCompressor
-
-
-class FakeDB:
-    """Minimal SessionDB stand-in: entries + compactions in memory."""
-
-    def __init__(self):
-        self._entries = {}
-        self._compactions = {}
-
-    def add_entry(self, session_key, session_id):
-        self._entries[session_key] = SimpleNamespace(session_id=session_id)
-
-    def get_entry(self, session_key):
-        return self._entries.get(session_key)
-
-    def add_compaction(self, session_id, head_end_id, tail_start_id,
-                       summary, summary_role="user"):
-        self._compactions.setdefault(session_id, []).append({
-            "id": f"c{len(self._compactions)}",
-            "head_end_id": head_end_id, "tail_start_id": tail_start_id,
-            "summary": summary, "summary_role": summary_role,
-        })
-
-    def latest_compaction(self, session_id):
-        rows = self._compactions.get(session_id)
-        return rows[-1] if rows else None
+from core.session import message_store, session_store
 
 
 class FakeAux:
@@ -57,13 +33,28 @@ def _msgs(n=20):
     return out
 
 
-def test_previous_summary_isolated_per_session():
+@pytest.fixture
+def fake_stores(monkeypatch):
+    """In-memory session entries + compactions, stubbed at the store layer."""
+    entries = {"chat:A": SimpleNamespace(session_id="sid:A"),
+               "chat:B": SimpleNamespace(session_id="sid:B")}
+    compactions: dict[str, list] = {}
+    monkeypatch.setattr(session_store, "get_entry", lambda key: entries.get(key))
+    monkeypatch.setattr(message_store, "add_compaction",
+                        lambda sid, head_end_id, tail_start_id, summary,
+                        summary_role="user":
+                        compactions.setdefault(sid, []).append(
+                            {"id": f"c{len(compactions)}", "summary": summary}))
+    monkeypatch.setattr(message_store, "latest_compaction",
+                        lambda sid: compactions.get(sid)[-1]
+                        if compactions.get(sid) else None)
+    return compactions
+
+
+def test_previous_summary_isolated_per_session(fake_stores):
     aux = FakeAux()
-    db = FakeDB()
-    db.add_entry("chat:A", "sid:A")
-    db.add_entry("chat:B", "sid:B")
     c = ContextCompressor(context_length=4000, threshold_percent=0.05,
-                          aux=aux, db=db)
+                          aux=aux)
 
     c.compress(_msgs(), session_key="chat:A", session_id="sid:A")
     assert "PREVIOUS SUMMARY" not in aux.prompts[0]
@@ -76,11 +67,3 @@ def test_previous_summary_isolated_per_session():
     # A's second compaction resumes from A's own summary only
     assert "summary#1" in aux.prompts[2]
     assert "summary#2" not in aux.prompts[2]
-
-
-def test_no_db_means_no_progressive_summary():
-    aux = FakeAux()
-    c = ContextCompressor(context_length=4000, threshold_percent=0.05, aux=aux)
-    c.compress(_msgs())
-    c.compress(_msgs())
-    assert "PREVIOUS SUMMARY" not in aux.prompts[1]

@@ -6,6 +6,7 @@
 API 边界注入。L1：aiohttp TestClient，不碰真实模型。
 """
 import asyncio
+from core.session import message_store, session_store
 import json
 from pathlib import Path
 
@@ -130,19 +131,19 @@ def test_attachments_roundtrip_and_reshape(tmp_path):
 
     db = SessionDB({})
     src = SessionSource(platform="serve", chat_id="t-rt", chat_type="dm")
-    sid = db.get_or_create_session(src)
+    sid = session_store.get_or_create_session(src)
     atts = [{"name": "a.csv", "path": "/tmp/a.csv", "size": 100}]
-    db.rewrite_messages(sid, [
+    message_store.rewrite_messages(sid, [
         {"role": "user", "content": "帮我分析", "_attachments": atts},
     ])
 
     # model-facing reload keeps the internal key + literal content
-    loaded = db.load_messages(sid)
+    loaded = message_store.load_messages(sid)
     assert loaded[0]["content"] == "帮我分析"
     assert loaded[0]["_attachments"] == atts
 
     # display transcript + reshape expose attachments, content stays clean
-    rows = db.load_transcript(db.build_key(src))
+    rows = message_store.load_transcript(session_store.build_key(src))
     assert rows[0]["attachments"] == atts
     assert rows[0]["content"] == "帮我分析"
     out = _reshape_history(rows)

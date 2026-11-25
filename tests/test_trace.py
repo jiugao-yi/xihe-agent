@@ -8,6 +8,7 @@ Storage is one flat event table (turn_traces): the turn itself is the
 kind='turn' root row; persistence is incremental (insert at span start,
 update at span end, settle owned at finish)."""
 import json
+from core.session import get_db, message_store, session_store, trace_store
 import json
 import time
 
@@ -201,7 +202,7 @@ def test_subagent_skips_own_db_rows(make_agent):
                callbacks=TurnCallbacks(span_event=lambda ev: frames.append(ev)),
                turn_id="sub-turn-1")
     assert [e["phase"] for e in frames] == ["start", "end"]
-    assert agent.db._execute("SELECT COUNT(*) FROM turn_traces").fetchone()[0] == 0
+    assert get_db().execute("SELECT COUNT(*) FROM turn_traces").fetchone()[0] == 0
 
 
 def test_strip_tool_goals_extracts_and_cleans():
@@ -266,20 +267,20 @@ def test_format_summary_bars_and_line():
 
 
 def test_sessiondb_incremental_persistence(tmp_path):
-    # conftest.isolate_db points core.session._DB_PATH at this test's tmp file
-    import core.session as session_mod
+    # conftest.isolate_db points core.session._base._DB_PATH at this test's tmp file
+    import core.session._base as session_mod
     assert session_mod._DB_PATH.parent == tmp_path
     from core.session import SessionDB, SessionSource
 
     db = SessionDB(config={})
     src = SessionSource(platform="cli", chat_id="t1", chat_type="dm")
-    sid = db.get_or_create_session(src)
-    sk = db.build_key(src)
+    sid = session_store.get_or_create_session(src)
+    sk = session_store.build_key(src)
 
     # three-phase persistence: turn row at start, batched span events at
     # iteration boundaries, owned_ms settled at finish
-    db.insert_turn_row("tt1", sk, sid)
-    db.flush_span_events([
+    trace_store.insert_turn_row("tt1", sk, sid)
+    trace_store.flush_span_events([
         {"phase": "start", "turn_id": "tt1", "seq": 1, "parent_seq": 0,
          "session_key": sk, "session_id": sid, "kind": "model",
          "name": "model_call", "started_at": 1732000000000.0,
@@ -294,19 +295,19 @@ def test_sessiondb_incremental_persistence(tmp_path):
     ])
     # tool span rows reference their call (messages.tool_call_id) — the goal
     # assembles from messages.goal via JOIN, never stored in turn_traces
-    db.rewrite_messages(sid, [
+    message_store.rewrite_messages(sid, [
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": None,
          "tool_calls": [{"id": "tc9", "type": "function",
                          "function": {"name": "read_file", "arguments": "{}"}}]},
         {"role": "tool", "content": "ok", "tool_call_id": "tc9", "_tool_goal": "查结构"},
     ])
-    db.finalize_turn({"turn_id": "tt1", "status": "completed", "total_ms": 123.4,
+    trace_store.finalize_turn({"turn_id": "tt1", "status": "completed", "total_ms": 123.4,
                       "attribution": {"model": 100.0, "tool": 0.0, "approval": 0.0,
                                       "clarify": 0.0, "compress": 0.0, "gap": 23.4},
                       "counts": {"model_calls": 1}, "spans": [{"seq": 1, "owned_ms": 100.0}]})
 
-    rec = db.get_turn_trace("tt1")
+    rec = trace_store.get_turn_trace("tt1")
     assert rec["total_ms"] == 123.4
     assert rec["status"] == "completed"
     assert rec["attribution"]["model"] == 100.0
@@ -319,26 +320,26 @@ def test_sessiondb_incremental_persistence(tmp_path):
     assert tool_span["tool_call_id"] == "tc9"
     assert tool_span["tool_goal"] == "查结构"
     # table shape: turn row (kind='turn') + model + tool event rows
-    rows = db._execute(
+    rows = db.execute(
         "SELECT seq, kind, name, tool_call_id, duration_ms, owned_ms, status "
         "FROM turn_traces WHERE turn_id='tt1' ORDER BY seq").fetchall()
-    assert rows == [(0, 'turn', None, None, 123.4, 23.4, 'completed'),
-                    (1, 'model', 'model_call', None, 100.0, 100.0, None),
-                    (2, 'tool', 'read_file', 'tc9', 60.0, None, None)]
+    assert [tuple(r) for r in rows] == [(0, 'turn', None, None, 123.4, 23.4, 'completed'),
+                                        (1, 'model', 'model_call', None, 100.0, 100.0, None),
+                                        (2, 'tool', 'read_file', 'tc9', 60.0, None, None)]
 
     # unfinished turn: NULL duration/owned — aggregates skip it
-    db.insert_turn_row("tt-dead", sk, sid)
-    db.flush_span_events([
+    trace_store.insert_turn_row("tt-dead", sk, sid)
+    trace_store.flush_span_events([
         {"phase": "start", "turn_id": "tt-dead", "seq": 1, "parent_seq": 0,
          "session_key": sk, "session_id": sid,
          "kind": "tool", "name": "tool:x", "started_at": 1732000000000.0},
     ])
-    agg_dead = db.aggregate_turn_traces(sk)
+    agg_dead = trace_store.aggregate_turn_traces(sk)
     assert agg_dead["turns"] == 1   # COUNT(duration_ms) skips the dead turn
 
     # second turn for the aggregate
-    db.insert_turn_row("tt2", sk, sid)
-    db.flush_span_events([
+    trace_store.insert_turn_row("tt2", sk, sid)
+    trace_store.flush_span_events([
         {"phase": "start", "turn_id": "tt2", "seq": 1, "parent_seq": 0,
          "session_key": sk, "session_id": sid,
          "kind": "tool", "name": "tool:terminal", "started_at": 1732000000000.0},
@@ -348,12 +349,12 @@ def test_sessiondb_incremental_persistence(tmp_path):
          "kind": "approval", "name": "approval_wait", "started_at": 1732000000000.0},
         {"phase": "end", "turn_id": "tt2", "seq": 2, "duration_ms": 90.0},
     ])
-    db.finalize_turn({"turn_id": "tt2", "status": "completed", "total_ms": 500.0,
+    trace_store.finalize_turn({"turn_id": "tt2", "status": "completed", "total_ms": 500.0,
                       "attribution": {"tool": 310.0, "approval": 90.0, "gap": 100.0},
                       "counts": {"tool_calls": 1, "approval_waits": 1},
                       "spans": [{"seq": 1, "owned_ms": 310.0}, {"seq": 2, "owned_ms": 90.0}]})
 
-    agg = db.aggregate_turn_traces(sk)
+    agg = trace_store.aggregate_turn_traces(sk)
     assert agg["turns"] == 2
     assert agg["avg_turn_ms"] == pytest.approx(311.7, abs=0.1)
     assert agg["aggregate"]["model_ms"] == 100.0
@@ -364,28 +365,28 @@ def test_sessiondb_incremental_persistence(tmp_path):
 
     # reopen: fresh connection sees the same rows
     db2 = SessionDB(config={})
-    assert db2.get_turn_trace("tt1")["total_ms"] == 123.4
+    assert trace_store.get_turn_trace("tt1")["total_ms"] == 123.4
 
     # regenerate: truncating from turn tt2's user row sweeps its trace rows —
     # the re-run will record under a NEW turn_id, stale rows would orphan
-    db.rewrite_messages(sid, [
+    message_store.rewrite_messages(sid, [
         {"role": "user", "content": "q2", "_turn_id": "tt2"},
         {"role": "assistant", "content": "a2", "_turn_id": "tt2"},
     ])
-    anchor = db._execute("SELECT id FROM messages WHERE content='q2'").fetchone()
+    anchor = db.execute("SELECT id FROM messages WHERE content='q2'").fetchone()
     assert anchor is not None
-    n = db.truncate_messages_from(sk, sid, anchor[0])
+    n = message_store.truncate_messages_from(sk, sid, anchor[0])
     assert n == 2   # q2 + a2
-    left = [r[0] for r in db._execute(
+    left = [r[0] for r in db.execute(
         "SELECT turn_id FROM turn_traces WHERE session_key=?", (sk,)).fetchall()]
     assert "tt2" not in left
     assert "tt1" in left and "tt-dead" in left   # untouched turns survive
-    assert db.get_turn_trace("tt1") is not None   # earlier turn untouched
+    assert trace_store.get_turn_trace("tt1") is not None   # earlier turn untouched
 
     # deleting the conversation sweeps the turn AND its event rows
-    assert db.delete_session(sk)
-    assert db.get_turn_trace("tt1") is None
-    assert db._execute(
+    assert session_store.delete_session(sk)
+    assert trace_store.get_turn_trace("tt1") is None
+    assert db.execute(
         "SELECT COUNT(*) FROM turn_traces WHERE session_key=?", (sk,)).fetchone()[0] == 0
 
 
@@ -486,17 +487,17 @@ def test_full_turn_writes_trace_and_fires_callback(make_agent):
     assert ("start", "测回声") in tool_frames
     assert ("result", "测回声") in tool_frames
     tool_row = next(m for m in
-                    agent.db.load_messages(agent.db.get_or_create_session(src))
+                    message_store.load_messages(session_store.get_or_create_session(src))
                     if m.get("role") == "tool")
     assert json.loads(tool_row["content"])["echo"] == "hi"
-    goal_col = agent.db._execute(
+    goal_col = get_db().execute(
         "SELECT tool_goal FROM messages WHERE role='tool' AND session_key=?",
-        (agent.db.build_key(src),)).fetchall()
+        (session_store.build_key(src),)).fetchall()
     assert goal_col and goal_col[0][0] == "测回声"
 
     # the timing span carries the goal via JOIN with messages.goal — the
     # timing table never stores it (single home, no attrs duplication)
-    tr = agent.db.get_turn_trace("e2e-turn-1")
+    tr = trace_store.get_turn_trace("e2e-turn-1")
     tool_span = next(s for s in tr["spans"] if s["kind"] == "tool")
     assert tool_span["tool_call_id"] == "tc1"
     assert tool_span["tool_goal"] == "测回声"
@@ -525,11 +526,11 @@ def test_full_turn_writes_trace_and_fires_callback(make_agent):
     assert rec["status"] == "completed"
     assert rec["spans"][0]["owned_ms"] > 0
 
-    persisted = agent.db.get_turn_trace("e2e-turn-1")
+    persisted = trace_store.get_turn_trace("e2e-turn-1")
     assert persisted is not None and persisted["status"] == "completed"
     assert persisted["attribution"]["model"] > 0
-    sk = agent.db.build_key(src)
-    rows = agent.db._execute(
+    sk = session_store.build_key(src)
+    rows = get_db().execute(
         "SELECT turn_id FROM messages WHERE session_key=? AND role='assistant'",
         (sk,)).fetchall()
     assert any(r[0] == "e2e-turn-1" for r in rows)

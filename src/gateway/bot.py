@@ -1,6 +1,7 @@
 """Gateway mode — messaging platform server (WeCom, Telegram, etc.)."""
 
 import asyncio
+from core.session import session_store, build_session_key
 import json
 import logging
 import re
@@ -325,8 +326,8 @@ def run_gateway(args):
         /stop-as-message approach hit). Mirrors Claude Code's control channel
         for interrupts.
         """
-        from core.session import build_session_key
-        session_key = build_session_key(event.to_session_source(platform_adapter.name))
+        session_key = session_store.build_key(
+            event.to_session_source(platform_adapter.name))
         interrupted = interrupt_session(session_key)
         msg = ("⏹ 已发送停止信号，正在中断当前任务..."
                if interrupted else "没有正在运行的任务。")
@@ -345,8 +346,8 @@ def run_gateway(args):
         ack the user; return True so the adapter does NOT also queue it. If no
         turn is active, return False and the adapter queues it as a new turn.
         """
-        from core.session import build_session_key
-        session_key = build_session_key(event.to_session_source(platform_adapter.name))
+        session_key = session_store.build_key(
+            event.to_session_source(platform_adapter.name))
         # A bare y/n while an approval is pending is the user's verdict, not a
         # steer for the model. Consumed silently here — the result callback in
         # handle_message delivers the 已批准/未批准 reply.
@@ -380,7 +381,6 @@ def run_gateway(args):
         except Exception as e:
             logger.warning("Steer ack failed: %s", e)
         return True
-
     async def handle_message(event: MessageEvent):
         text = event.text.strip()
         if not text and not event.media_urls:
@@ -394,7 +394,7 @@ def run_gateway(args):
             return
 
         source = event.to_session_source(platform_adapter.name)
-        session_key = shared_ctx.db.build_key(source)
+        session_key = session_store.build_key(source)
 
         # Safety net: if a turn is somehow still active for this session (e.g.
         # a platform without per-session queue serialization), interrupt it
@@ -421,7 +421,6 @@ def run_gateway(args):
             plan_requested = True
         elif text.startswith("/"):
             cmd_ctx = {
-                "db": shared_ctx.db,
                 "config": shared_ctx.config,
                 "compressor": shared_ctx.compressor,
                 "session_key": session_key,
@@ -435,7 +434,7 @@ def run_gateway(args):
 
         # First contact in this chat ever (no session row yet): a short intro
         # before the first turn — /help exists, but nothing told the user.
-        if shared_ctx.db.get_entry(session_key) is None:
+        if session_store.get_entry(session_key) is None:
             try:
                 await platform_adapter.send(
                     event.chat_id, FIRST_CONTACT_WELCOME,

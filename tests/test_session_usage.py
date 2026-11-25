@@ -6,6 +6,7 @@ message_meta) writes nothing new, so usage written onto a completed turn's
 final assistant row stays durable without re-persistence.
 """
 import json
+from core.session import message_store, session_store
 
 from core.session import SessionDB, SessionSource
 
@@ -15,23 +16,23 @@ def _mk_db():
 
 
 def _seed_turn(db) -> str:
-    sid = db.get_or_create_session(SessionSource(platform="serve", chat_id="c1"))
-    db.append_message(sid, "user", "hi")
-    db.append_message(sid, "assistant", "hello")
+    sid = session_store.get_or_create_session(SessionSource(platform="serve", chat_id="c1"))
+    message_store.append_message(sid, "user", "hi")
+    message_store.append_message(sid, "assistant", "hello")
     return sid
 
 
 def test_set_last_assistant_usage_targets_newest_assistant_row():
     db = _mk_db()
-    sid = db.get_or_create_session(SessionSource(platform="serve", chat_id="c1"))
-    db.append_message(sid, "assistant", "old turn")
-    db.append_message(sid, "user", "next question")
-    db.append_message(sid, "assistant", "new turn")
+    sid = session_store.get_or_create_session(SessionSource(platform="serve", chat_id="c1"))
+    message_store.append_message(sid, "assistant", "old turn")
+    message_store.append_message(sid, "user", "next question")
+    message_store.append_message(sid, "assistant", "new turn")
 
-    db.set_last_assistant_usage(sid, {"prompt": 10, "completion": 5,
+    message_store.set_last_assistant_usage(sid, {"prompt": 10, "completion": 5,
                                       "total": 15, "calls": 1})
 
-    rows = db.load_messages_with_id(sid)
+    rows = message_store.load_messages_with_id(sid)
     with_usage = [m for m in rows if m.get("usage")]
     assert len(with_usage) == 1
     assert with_usage[0]["content"] == "new turn"
@@ -42,17 +43,17 @@ def test_usage_survives_next_turn_append():
     """Usage rides the row in message_meta; appends of new rows leave it alone."""
     db = _mk_db()
     sid = _seed_turn(db)
-    db.set_last_assistant_usage(sid, {"prompt": 100, "completion": 40,
+    message_store.set_last_assistant_usage(sid, {"prompt": 100, "completion": 40,
                                       "total": 140, "calls": 2})
 
-    loaded = db.load_messages(sid)
+    loaded = message_store.load_messages(sid)
     assert loaded[-1]["_usage"]["total"] == 140
 
     loaded.append({"role": "user", "content": "again"})
     loaded.append({"role": "assistant", "content": "sure"})
-    db.rewrite_messages(sid, loaded)
+    message_store.rewrite_messages(sid, loaded)
 
-    rows = db.load_messages_with_id(sid)
+    rows = message_store.load_messages_with_id(sid)
     usage_rows = [m for m in rows if m.get("usage")]
     assert len(usage_rows) == 1
     assert usage_rows[0]["content"] == "hello"
@@ -61,9 +62,9 @@ def test_usage_survives_next_turn_append():
 def test_load_messages_usage_stays_internal_and_json():
     db = _mk_db()
     sid = _seed_turn(db)
-    db.set_last_assistant_usage(sid, {"prompt": 1, "completion": 2,
+    message_store.set_last_assistant_usage(sid, {"prompt": 1, "completion": 2,
                                       "total": 3, "calls": 1})
-    loaded = db.load_messages(sid)
+    loaded = message_store.load_messages(sid)
     assert loaded[-1]["_usage"] == {"prompt": 1, "completion": 2,
                                     "total": 3, "calls": 1}
     # nothing non-underscore beyond the OpenAI shape leaks into the model path
@@ -75,12 +76,12 @@ def test_load_messages_usage_stays_internal_and_json():
 def test_append_without_usage_column_data_is_fine():
     """Messages lacking _usage (e.g. a fresh in-memory list) write no meta row."""
     db = _mk_db()
-    sid = db.get_or_create_session(SessionSource(platform="serve", chat_id="c2"))
-    db.rewrite_messages(sid, [{"role": "user", "content": "x"}])
-    rows = db._execute(
+    sid = session_store.get_or_create_session(SessionSource(platform="serve", chat_id="c2"))
+    message_store.rewrite_messages(sid, [{"role": "user", "content": "x"}])
+    rows = db.execute(
         "SELECT mt.usage FROM messages m LEFT JOIN message_meta mt "
         "ON mt.message_id = m.id WHERE m.session_id = ?", (sid,)).fetchall()
-    assert rows == [(None,)]
+    assert [tuple(r) for r in rows] == [(None,)]
 
 
 def test_reshape_history_folds_usage():

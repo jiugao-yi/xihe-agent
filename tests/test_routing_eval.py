@@ -210,7 +210,7 @@ RESULTS: list = []
 
 @pytest.fixture(scope="module")
 def core():
-    import core.session as session_mod
+    import core.session._base as session_mod
 
     EVAL_DIR.mkdir(exist_ok=True)
     logging.basicConfig(
@@ -243,12 +243,12 @@ def core():
                           model=config["model"], config=config)
     compressor = ContextCompressor(
         context_length=XiheAgent._get_context_length_static(config, config["model"]),
-        threshold_percent=config["compression_threshold"], aux=aux, db=db)
+        threshold_percent=config["compression_threshold"], aux=aux)
     main_toolsets, main_skills = merge_mounts(
         "main", *resolve_roster(config, where="config.yaml"))
 
     def create_agent(cwd=None):
-        return XiheAgent(config, shared_db=db, shared_aux=aux,
+        return XiheAgent(config, shared_aux=aux,
                          shared_compressor=compressor,
                          enabled_toolsets=main_toolsets,
                          skills_allowed=main_skills, cwd=cwd)

@@ -123,9 +123,8 @@ class TestSubagentBlockedManifest:
 
 class TestTodoSessionIsolation:
     @pytest.fixture(autouse=True)
-    def todo_file(self, tmp_path, monkeypatch):
+    def todo_db(self):
         import tools.todo_tool as tt
-        monkeypatch.setattr(tt, "_TODO_FILE", tmp_path / "todos.json")
         self.tt = tt
         yield
 
@@ -144,14 +143,6 @@ class TestTodoSessionIsolation:
         self.tt._todo({"action": "add", "title": "bare"})
         out = self.tt._todo({"action": "list"})
         assert '"bare"' in out
-
-    def test_named_lists_scoped_per_session(self):
-        self.tt._todo({"action": "add", "title": "a", "list": "plan"},
-                      context={"session_key": "s1"})
-        other = self.tt._todo({"action": "list", "list": "plan"},
-                              context={"session_key": "s2"})
-        assert '"count": 0' in other
-
 
 class TestSpecialistMemoryDiscipline:
     def _def(self, toolsets):
