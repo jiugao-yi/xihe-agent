@@ -109,3 +109,28 @@ def test_write_file_stale_append_only_warns(tmp_path):
     result = json.loads(raw)
     assert result["success"] is True
     assert result["_warning"]
+
+
+def test_concurrent_patches_same_file_both_changes_land(tmp_path):
+    """Two patches on the same file in one concurrent batch serialize on the
+    per-path lock — neither change is silently lost, both report success.
+    Regression for the patch read-modify-write lost-update found in review."""
+    import threading
+
+    target = tmp_path / "app.py"
+    target.write_text("ALPHA\nBETA\n", encoding="utf-8")
+    _mark_read(str(target))
+
+    def run_patch(old, new):
+        raw = file_tools._patch({"path": str(target), "old": old, "new": new})
+        return json.loads(raw)
+
+    results = {}
+    t1 = threading.Thread(target=lambda: results.update(a=run_patch("ALPHA", "ALPHA-1")))
+    t2 = threading.Thread(target=lambda: results.update(b=run_patch("BETA", "BETA-1")))
+    t1.start(); t2.start(); t1.join(); t2.join()
+
+    assert results["a"]["success"] is True
+    assert results["b"]["success"] is True
+    final = target.read_text(encoding="utf-8")
+    assert "ALPHA-1" in final and "BETA-1" in final

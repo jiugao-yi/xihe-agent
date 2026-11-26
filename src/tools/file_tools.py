@@ -481,6 +481,23 @@ def _read_file(args: dict, **kw) -> str:
         return tool_error(str(e))
 
 
+# Per-path write locks — patch is read-modify-write and write_file is a full
+# replace; two concurrent mutations of one file (same batch or two
+# conversations) would silently lose one side's change while both report
+# success. Locks are held across each tool's whole modify span. Entries
+# accumulate one Lock per distinct path — bounded by real usage, negligible.
+_patch_locks_guard = threading.Lock()
+_patch_locks: dict[str, threading.Lock] = {}
+
+
+def _file_write_lock(path: str) -> threading.Lock:
+    with _patch_locks_guard:
+        lk = _patch_locks.get(path)
+        if lk is None:
+            lk = _patch_locks[path] = threading.Lock()
+        return lk
+
+
 def _write_file(args: dict, **kw) -> str:
     path = args.get("path", "")
     content = args.get("content", "")
@@ -526,31 +543,35 @@ def _write_file(args: dict, **kw) -> str:
                 path=str(p),
             )
 
-        if mode == "append":
-            with open(p, "a", encoding=encoding) as f:
-                f.write(content)
-        else:
-            # tmp + os.replace: two overwrites of the same path in a parallel
-            # group each land whole-file (last writer wins) instead of two
-            # open('w') handles interleaving.
-            tmp_fd, tmp_path = tempfile.mkstemp(
-                dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
-            try:
-                with os.fdopen(tmp_fd, "w", encoding=encoding) as f:
+        # Per-path lock shared with patch: a same-file patch/write pair in one
+        # concurrent batch must serialize, or the patch's read-modify-write
+        # lands after the write_file replace and silently drops its change.
+        with _file_write_lock(str(p)):
+            if mode == "append":
+                with open(p, "a", encoding=encoding) as f:
                     f.write(content)
-                # mkstemp creates 0600 — restore the target's existing mode so
-                # a POSIX overwrite doesn't narrow a group-readable file.
+            else:
+                # tmp + os.replace: two overwrites of the same path in a parallel
+                # group each land whole-file (last writer wins) instead of two
+                # open('w') handles interleaving.
+                tmp_fd, tmp_path = tempfile.mkstemp(
+                    dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
                 try:
-                    os.chmod(tmp_path, stat.S_IMODE(os.stat(p).st_mode))
-                except OSError:
-                    pass
-                os.replace(tmp_path, p)
-            except BaseException:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-                raise
+                    with os.fdopen(tmp_fd, "w", encoding=encoding) as f:
+                        f.write(content)
+                    # mkstemp creates 0600 — restore the target's existing mode so
+                    # a POSIX overwrite doesn't narrow a group-readable file.
+                    try:
+                        os.chmod(tmp_path, stat.S_IMODE(os.stat(p).st_mode))
+                    except OSError:
+                        pass
+                    os.replace(tmp_path, p)
+                except BaseException:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+                    raise
 
         _update_read_timestamp(str(p), context=kw.get("context"))
 
@@ -827,45 +848,50 @@ def _patch(args: dict, **kw) -> str:
         if p.stat().st_size > 5 * 1024 * 1024:
             return tool_error(f"File too large: {p.stat().st_size} bytes (max 5MB)")
 
-        stale_warning = _check_staleness(str(p), context=kw.get("context"))
+        # Per-path lock held across the whole read-modify-write: two
+        # concurrent patches on one file would both read V0 and the
+        # second write silently drop the first change (atomic replace
+        # alone does not help — atomicity is not mutual exclusion).
+        with _file_write_lock(str(p)):
+            stale_warning = _check_staleness(str(p), context=kw.get("context"))
 
-        content = p.read_text(encoding="utf-8")
+            content = p.read_text(encoding="utf-8")
 
-        count = content.count(old)
-        actual_old = old
+            count = content.count(old)
+            actual_old = old
 
-        if count == 0:
-            fuzzy_match = _fuzzy_find_match(content, old)
-            if fuzzy_match is not None:
-                actual_old = fuzzy_match
-                count = content.count(actual_old)
-                if count == 0:
-                    old_lines = old.split('\n')
-                    content_lines = content.split('\n')
-                    for start_i in range(len(content_lines) - len(old_lines) + 1):
-                        window = content_lines[start_i:start_i + len(old_lines)]
-                        actual_old = '\n'.join(window)
-                        if actual_old in content:
-                            count = content.count(actual_old)
-                            break
             if count == 0:
-                return tool_error(
-                    "old string not found in file (fuzzy match also failed). "
-                    "Use read_file to verify the current content, or search_files to locate the text.",
-                    path=str(p),
-                )
+                fuzzy_match = _fuzzy_find_match(content, old)
+                if fuzzy_match is not None:
+                    actual_old = fuzzy_match
+                    count = content.count(actual_old)
+                    if count == 0:
+                        old_lines = old.split('\n')
+                        content_lines = content.split('\n')
+                        for start_i in range(len(content_lines) - len(old_lines) + 1):
+                            window = content_lines[start_i:start_i + len(old_lines)]
+                            actual_old = '\n'.join(window)
+                            if actual_old in content:
+                                count = content.count(actual_old)
+                                break
+                if count == 0:
+                    return tool_error(
+                        "old string not found in file (fuzzy match also failed). "
+                        "Use read_file to verify the current content, or search_files to locate the text.",
+                        path=str(p),
+                    )
 
-        if count > 1 and not args.get("replace_all", False):
-            return tool_error(f"old string found {count} times; set replace_all=true or provide more context", path=str(p))
+            if count > 1 and not args.get("replace_all", False):
+                return tool_error(f"old string found {count} times; set replace_all=true or provide more context", path=str(p))
 
-        if args.get("replace_all", False):
-            new_content = content.replace(actual_old, new)
-        else:
-            new_content = content.replace(actual_old, new, 1)
+            if args.get("replace_all", False):
+                new_content = content.replace(actual_old, new)
+            else:
+                new_content = content.replace(actual_old, new, 1)
 
-        p.write_text(new_content, encoding="utf-8")
+            p.write_text(new_content, encoding="utf-8")
 
-        _update_read_timestamp(str(p), context=kw.get("context"))
+            _update_read_timestamp(str(p), context=kw.get("context"))
 
         diff = list(difflib.unified_diff(
             content.splitlines(keepends=True),
