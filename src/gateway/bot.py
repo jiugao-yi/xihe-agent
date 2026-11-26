@@ -804,7 +804,7 @@ def run_gateway(args):
                     logger.warning("timing tail send failed: %s", e)
 
             from tools.send_message_tool import get_pending_media
-            pending_items = get_pending_media()
+            pending_items = get_pending_media(event.chat_id)
             logger.info("Processing %d pending media items", len(pending_items))
             for item in pending_items:
                 try:

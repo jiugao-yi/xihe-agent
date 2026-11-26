@@ -18,8 +18,8 @@ logger = logging.getLogger(__name__)
 def _get_os_hint() -> str:
     system = platform.system()
     if system == "Windows":
-        return ("Current OS is Windows. Use Windows commands and backslash paths. "
-                "Prefer PowerShell commands when more capable.")
+        return ("Current OS is Windows (shell is cmd). Use Windows commands and "
+                "backslash paths; avoid wrapping everything in powershell -Command.")
     elif system == "Linux":
         return "Current OS is Linux. Use Unix commands and forward-slash paths."
     elif system == "Darwin":
@@ -251,6 +251,8 @@ registry.register(
                 "Do NOT use sed/awk — use patch. "
                 "Do NOT use echo/cat heredoc — use write_file. "
                 "Reserve terminal for: builds, installs, git, processes, network, package managers.\n"
+                "Each call runs in a FRESH shell — cd and environment changes do NOT "
+                "persist between calls; pass directories via the cwd parameter.\n"
                 + _get_os_hint()
             ),
             "parameters": {

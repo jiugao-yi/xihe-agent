@@ -223,6 +223,17 @@ def ask_clarify(question: str = "", options: list = None, reason: str = "",
                 "instruction": "The user answered. Continue with their answer.",
             })
         logger.info("Clarification unanswered (%s)", status)
+        if status == "busy":
+            # A second clarify in one concurrent batch: the question never
+            # reached the user — 'unanswered/stop-and-ask' would make the
+            # model believe it was seen.
+            return tool_result({
+                "action": "clarify", "status": "not_delivered", "reason": answer,
+                "question": question, "options": options,
+                "instruction": "这次追问没有投递给用户(已有另一条澄清在等待回答)。"
+                               "不要假设用户看到了它;等用户回复当前澄清后,"
+                               "确有必要再追问。",
+            })
         return tool_result({
             "action": "clarify", "status": "unanswered", "reason": answer,
             "question": question, "options": options,

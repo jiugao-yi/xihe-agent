@@ -290,43 +290,12 @@ def handle_command(text: str, ctx: dict) -> str | None:
         return "\n".join(lines)
 
     elif cmd == "/resume":
-        # CLI-only: switch the active session mid-REPL (gateway sessions are
-        # bound to the incoming chat_id, so switching is meaningless there).
-        if ctx.get("platform_adapter"):
-            return "/resume 仅在 CLI 可用。"
-        # Only sessions with a real chat_id are resumable (CLI resume rebuilds
-        # the key from chat_id); legacy rows with empty chat_id can't switch.
-        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
-        if not rows:
-            return "没有可恢复的 CLI 会话。"
+        # CLI-only: gateway sessions are bound to the incoming chat_id, so
+        # switching is meaningless there — and the CLI REPL intercepts
+        # /resume before handle_command (cli_resume owns the interactive
+        # menu). Return honestly rather than fall through to a silent no-op.
+        return "/resume 仅在 CLI 可用。"
 
-        def _resolve(choice):
-            if choice.isdigit() and 1 <= int(choice) <= len(rows):
-                return rows[int(choice) - 1].get("chat_id")
-            return next((r.get("chat_id") for r in rows if r.get("chat_id") == choice), None)
-
-        if args.strip():
-            target = _resolve(args.strip())
-            if not target:
-                return f"未找到 '{args.strip()}'(可恢复 {len(rows)} 条)。用法:/resume(选号)或 /resume <序号/名字>。"
-        else:
-            print("最近的 CLI 会话 — 选序号切换(回车取消):")
-            for i, r in enumerate(rows, 1):
-                title = r.get("title") or "(未命名)"
-                ts = (r.get("updated_at") or "")[:16].replace("T", " ")
-                name = r.get("chat_id") or r.get("session_key", "")
-                print(f"  {i:2d}. {name} — {title}  ({ts}, {r.get('msg_count', 0)} msgs)")
-            try:
-                choice = input("resume> ").strip()
-            except (EOFError, KeyboardInterrupt):
-                return None
-            if not choice:
-                return None
-            target = _resolve(choice)
-            if not target:
-                return f"未找到 '{choice}'(可恢复 {len(rows)} 条)。"
-
-        
     elif cmd == "/compress":
         compressor = ctx.get("compressor")
         if compressor is None:

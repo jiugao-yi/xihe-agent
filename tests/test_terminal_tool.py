@@ -86,3 +86,6 @@ def test_runs_are_scoped_per_conversation(monkeypatch):
         command="echo mine", timeout=10, context={"session_key": "t-main"})
     streamed, _ = other.read_from(before_other)
     assert "echo mine" not in streamed
+
+
+

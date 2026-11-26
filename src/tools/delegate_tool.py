@@ -27,6 +27,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional
 
+from core.support.pools import new_marked_pool
 from core.services.delegation import (
     MAX_DEPTH,
     run_single_child as _run_single_child,
@@ -233,7 +234,9 @@ def _delegate_sub_agent(args: dict, **kw) -> str:
                                    context=kw.get("context"))
         results.append(result)
     else:
-        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_CHILDREN) as executor:
+        # Marked threads: child turns dispatch their tools into per-batch
+        # ephemeral pools (never back into the parent's shared dispatch pool).
+        with new_marked_pool(MAX_CONCURRENT_CHILDREN, "delegate-children") as executor:
             futures = {}
             for i, t, child in children:
                 future = executor.submit(

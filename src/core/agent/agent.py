@@ -1,6 +1,7 @@
 """Core agent loop — OpenAI-compatible tool-calling agent."""
 
 import contextlib
+from concurrent.futures import as_completed
 from core.session import message_store, session_store, trace_store, usage_store, SessionSource, INTERNAL_USER_PREFIX, SessionDB, get_db
 import json
 import logging
@@ -25,6 +26,7 @@ from core.config import load_config
 from core.support.llm_payload_log import llm_http_client
 from core.agent import model_catalog
 from core.registry import registry, tool_error
+from core.support.pools import DISPATCH_POOL_SIZE, get_dispatch_pool, new_marked_pool, in_dispatch_thread
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +65,6 @@ _EMPTY_RESPONSE_WARNING = (
     "可发送任意消息让我继续，或考虑重置会话。"
 )
 
-
-# Tools that block on the process-wide mid-turn slot (clarify / approval
-# asks) — excluded from parallel read coalescing, which would race for
-# MidturnHub's single pending slot and answer the loser with 'busy'.
-_BLOCKING_SLOT_TOOLS = frozenset({"clarify"})
 
 
 def _strip_budget_warnings(messages: list[dict]) -> None:
@@ -497,14 +494,14 @@ class XiheAgent:
         payload = {"tool": tool, "summary": summary, "args": args}
         # Span wraps ONLY the blocking wait — busy/no-callback paths resolve
         # instantly and read as ~0ms instead of polluting the attribution.
-        _asp = self._trace.begin("approval_wait", "approval", tool=tool) \
+        _asp = self._trace.fork("approval_wait", "approval", tool=tool) \
             if self._trace else None
         q = self._midturn.request(
             "approval", payload,
             on_request=self._approval_shared["request_cb"],
             timeout=timeout)
         if _asp is not None:
-            self._trace.end(status=q.status)
+            self._trace.close_span(_asp, status=q.status)
         info = {"id": q.id, **payload}
 
         if q.status == "busy":
@@ -578,14 +575,14 @@ class XiheAgent:
         except (TypeError, ValueError):
             timeout = 300.0
 
-        _csp = self._trace.begin("clarify_wait", "clarify") if self._trace else None
+        _csp = self._trace.fork("clarify_wait", "clarify") if self._trace else None
         q = self._midturn.request(
             "clarify", {"question": question, "options": options or [],
                         "multi_select": bool(multi_select)},
             on_request=self._clarify_shared["request_cb"],
             timeout=timeout)
         if _csp is not None:
-            self._trace.end(status=q.status)
+            self._trace.close_span(_csp, status=q.status)
 
         if q.status == "answered":
             self._notify_clarify_result(q.id, "answered", str(q.answer or ""))
@@ -1348,20 +1345,19 @@ class XiheAgent:
             return contextlib.nullcontext()
         return self._trace.span(name, kind)
 
-    def _dispatch_one(self, tc: dict, tool_context: dict, parallel: bool):
+    def _dispatch_one(self, tc: dict, tool_context: dict):
         """One registry.dispatch call with its span lifecycle — single site so
-        every dispatch path (parallel/sequential/future) traces identically.
-        Returns (result, raw_result, elapsed)."""
+        every dispatch path traces identically. Returns (result, raw_result,
+        elapsed)."""
         t0 = time.monotonic()
         span = None
         if self._trace:
-            span = (self._trace.fork(tc["name"], "tool",
-                                     ref=tc["id"], tool_goal=tc.get("tool_goal"))
-                    if parallel
-                    else self._trace.begin(tc["name"], "tool",
-                                           ref=tc["id"], tool_goal=tc.get("tool_goal")))
+            span = self._trace.fork(tc["name"], "tool",
+                                    ref=tc["id"], tool_goal=tc.get("tool_goal"))
         from core.support.interrupt import bind_current_agent, reset_current_agent
+        from core.support.session_ctx import set_current_session
         _ctx_token = bind_current_agent(self)
+        set_current_session((tool_context or {}).get("session_key") or "")
         try:
             result = registry.dispatch(tc["name"], tc.get("clean_arguments") or tc["arguments"],
                                        context=tool_context, parent_agent=self)
@@ -1382,163 +1378,115 @@ class XiheAgent:
                         tool_call_callback: Callable | None,
                         tool_call_start_callback: Callable | None,
                         tool_result_callback: Callable | None) -> None:
-        """Dispatch one batch of tool calls — order-preserving segmentation:
-        consecutive read-only calls coalesce into a parallel group
-        (reads never conflict with each other); every non-read-only call runs
-        alone, in model order, so a read AFTER a write still observes the
-        write's effect. Appends one tool row per call onto messages."""
+        """Dispatch one batch of tool calls — full-parallel wave: every call
+        runs on a ThreadPoolExecutor worker; there is no per-call gating and
+        no execution-order guarantee inside the batch. Independence is the
+        prompt contract's job (TOOL_DISPATCH_GUIDANCE), per-command danger the
+        approval gate's job; mechanical constraints (browser worker queue,
+        desk lock, media buckets, SQLite RLock) live in the tools themselves.
+        Appends one tool row per call onto messages in model order."""
 
-        # Dispatch tool calls — order-preserving segmentation:
-        # consecutive read-only calls coalesce into a parallel group
-        # (reads never conflict with each other); every non-read-only
-        # call runs alone, in model order, so a read AFTER a write
-        # still observes the write's effect. One write in the batch
-        # therefore no longer serializes the batch's independent reads.
         from core.support.tool_result_storage import maybe_persist_tool_result
 
-        groups: list[list[int]] = []   # index groups into tool_calls
-        groups_read: list[bool] = []
+        _gspan = self._trace.begin("tool_dispatch", "dispatch") if self._trace else None
+
+        def _finish(idx: int, result, raw_result: str, elapsed: float) -> str:
+            tc = tool_calls[idx]
+            result = maybe_persist_tool_result(
+                content=result, tool_name=tc["name"], tool_use_id=tc["id"])
+            if tool_call_callback:
+                try:
+                    tool_call_callback(tc["name"],
+                                       tc.get("clean_arguments", tc["arguments"]),
+                                       elapsed, tool_goal=tc.get("tool_goal"))
+                except Exception:
+                    pass
+            if tool_result_callback:
+                try:
+                    tool_result_callback(tc["name"], raw_result, elapsed,
+                                         tool_call_id=tc["id"],
+                                         tool_goal=tc.get("tool_goal"))
+                except Exception:
+                    pass
+            logger.info("Tool %s returned (%.3fs): %s", tc["name"], elapsed,
+                        result[:500] if isinstance(result, str) else str(result)[:500])
+            return result
+
+        # Starts up-front (main thread) so the CLI isn't silent during the wave;
+        # completions print as they finish.
+        if tool_call_start_callback:
+            for tc in tool_calls:
+                try:
+                    tool_call_start_callback(tc["name"],
+                                             tc.get("clean_arguments", tc["arguments"]),
+                                             tool_call_id=tc["id"],
+                                             tool_goal=tc.get("tool_goal"))
+                except Exception:
+                    pass
+
+        results_map: dict[int, str] = {}
+        children_map: dict[int, list] = {}
+
+        def _run_tool(idx: int):
+            tc = tool_calls[idx]
+            logger.info("Tool call [parallel]: %s(%s)", tc["name"],
+                        tc.get("clean_arguments", tc["arguments"])[:200])
+            # Fresh context copy with a fresh sink per call — pool workers
+            # share tool_context, and delegation tools append child-session
+            # pointers to the sink during dispatch.
+            ctx = dict(tool_context)
+            ctx["_children_sink"] = []
+            result, raw_result, elapsed = self._dispatch_one(tc, ctx)
+            children = ctx.get("_children_sink")
+            if children:
+                children_map[idx] = children
+            return idx, _finish(idx, result, raw_result, elapsed)
+
+        # Nested dispatch (a delegation child's turn, running on the delegate
+        # executor's marked threads) must not submit into the shared
+        # persistent pool — workers all blocked by delegating handlers
+        # waiting on their own children would deadlock it. Nested waves use
+        # a per-batch ephemeral pool instead; top-level waves reuse the
+        # process pool.
+        nested = in_dispatch_thread()
+        if nested:
+            pool = new_marked_pool(min(len(tool_calls), DISPATCH_POOL_SIZE),
+                                   "tool-dispatch-nested")
+        else:
+            pool = get_dispatch_pool()
+        futures = {pool.submit(_run_tool, i): i for i in range(len(tool_calls))}
+        try:
+            # Wait for ALL tools — no aggregate cutoff. Each tool governs its
+            # own timeout; interrupt (user /stop) makes responsive tools
+            # return early. A cutoff wouldn't save wall-clock anyway (the
+            # pool's shutdown(wait=True) blocks for stragglers) and would
+            # discard real results (e.g. a slow search_files) with false
+            # "timed out" errors.
+            for future in as_completed(futures):
+                try:
+                    idx, result = future.result()
+                    results_map[idx] = result
+                except Exception as exc:
+                    idx = futures[future]
+                    logger.error("Tool %d failed: %s", idx, exc)
+                    results_map[idx] = tool_error(f"Tool execution failed: {exc}")
+        finally:
+            if nested:
+                pool.shutdown(wait=True)
+
         for i, tc in enumerate(tool_calls):
-            _is_ro = (registry.is_read_only(tc["name"])
-                      and tc["name"] not in _BLOCKING_SLOT_TOOLS)
-            if groups and groups_read[-1] and _is_ro:
-                groups[-1].append(i)
-            else:
-                groups.append([i])
-                groups_read.append(_is_ro)
+            row = {"role": "tool", "content": results_map[i], "tool_call_id": tc["id"]}
+            if tc.get("tool_goal"):
+                row["_tool_goal"] = tc["tool_goal"]
+            # Delegation tools registered child-session pointers into the
+            # per-call sink — attach to the tool row so persist writes them
+            # to message_meta.children.
+            if i in children_map:
+                row["_children"] = children_map[i]
+            messages.append(row)
 
-        for g, idxs in enumerate(groups):
-            _gspan = self._trace.begin("tool_dispatch", "dispatch") if self._trace else None
-            if groups_read[g] and len(idxs) > 1:
-                from concurrent.futures import ThreadPoolExecutor, as_completed
-                results_map: dict[int, str] = {}
-
-                def _run_tool(idx_tc):
-                    idx, tc = idx_tc
-                    logger.info("Tool call [parallel]: %s(%s)", tc["name"],
-                                tc.get("clean_arguments", tc["arguments"])[:200])
-                    result, raw_result, elapsed = self._dispatch_one(
-                        tc, tool_context, parallel=True)
-                    # Layer 2: persist oversized single results
-                    result = maybe_persist_tool_result(
-                        content=result,
-                        tool_name=tc["name"],
-                        tool_use_id=tc["id"],
-                    )
-                    if tool_call_callback:
-                        try:
-                            tool_call_callback(tc["name"],
-                                               tc.get("clean_arguments", tc["arguments"]),
-                                               elapsed,
-                                               tool_goal=tc.get("tool_goal"))
-                        except Exception:
-                            pass
-                    if tool_result_callback:
-                        try:
-                            tool_result_callback(tc["name"], raw_result, elapsed,
-                                                 tool_call_id=tc["id"],
-                                                 tool_goal=tc.get("tool_goal"))
-                        except Exception:
-                            pass
-                    logger.info("Tool %s returned (%.3fs): %s", tc["name"], elapsed,
-                                result[:500] if isinstance(result, str) else str(result)[:500])
-                    return idx, result
-
-                # Print tool starts up-front (main thread) so the CLI isn't
-                # silent during the parallel run; completions print as they finish.
-                if tool_call_start_callback:
-                    for i in idxs:
-                        _tc = tool_calls[i]
-                        try:
-                            tool_call_start_callback(_tc["name"],
-                                                     _tc.get("clean_arguments", _tc["arguments"]),
-                                                     tool_call_id=_tc["id"],
-                                                     tool_goal=_tc.get("tool_goal"))
-                        except Exception:
-                            pass
-
-                with ThreadPoolExecutor(max_workers=min(len(idxs), 4)) as pool:
-                    futures = {pool.submit(_run_tool, (i, tool_calls[i])): i
-                               for i in idxs}
-                    # Wait for ALL tools — no aggregate cutoff. Each tool
-                    # governs its own timeout; interrupt (user /stop) makes
-                    # responsive tools return early. A cutoff wouldn't save
-                    # wall-clock anyway (the pool's shutdown(wait=True) blocks
-                    # for stragglers) and would discard real results (e.g. a
-                    # slow search_files) with false "timed out" errors.
-                    for future in as_completed(futures):
-                        try:
-                            idx, result = future.result()
-                            results_map[idx] = result
-                        except Exception as exc:
-                            idx = futures[future]
-                            logger.error("Parallel tool %d failed: %s", idx, exc)
-                            tc = tool_calls[idx]
-                            results_map[idx] = tool_error(f"Tool execution failed: {exc}")
-
-                for i in idxs:
-                    _tc = tool_calls[i]
-                    row = {"role": "tool", "content": results_map[i],
-                           "tool_call_id": _tc["id"]}
-                    if _tc.get("tool_goal"):
-                        row["_tool_goal"] = _tc["tool_goal"]
-                    messages.append(row)
-            else:
-                for i in idxs:
-                    tc = tool_calls[i]
-                    if tool_call_start_callback:
-                        try:
-                            tool_call_start_callback(tc["name"],
-                                                     tc.get("clean_arguments", tc["arguments"]),
-                                                     tool_call_id=tc["id"],
-                                                     tool_goal=tc.get("tool_goal"))
-                        except Exception:
-                            pass
-                    logger.info("Tool call: %s(%s)", tc["name"],
-                                tc.get("clean_arguments", tc["arguments"])[:200])
-                    # Fresh sink for THIS call — a delegation tool appends its
-                    # child pointers here during dispatch.
-                    tool_context["_children_sink"] = []
-                    result, raw_result, elapsed = self._dispatch_one(
-                        tc, tool_context, parallel=False)
-                    # Layer 2: persist oversized single results
-                    result = maybe_persist_tool_result(
-                        content=result,
-                        tool_name=tc["name"],
-                        tool_use_id=tc["id"],
-                    )
-                    logger.info("Tool %s returned (%.3fs): %s", tc["name"], elapsed,
-                                result[:500] if isinstance(result, str) else str(result)[:500])
-                    if tool_call_callback:
-                        try:
-                            tool_call_callback(tc["name"],
-                                               tc.get("clean_arguments", tc["arguments"]),
-                                               elapsed,
-                                               tool_goal=tc.get("tool_goal"))
-                        except Exception:
-                            pass
-                    if tool_result_callback:
-                        try:
-                            tool_result_callback(tc["name"], raw_result, elapsed,
-                                                 tool_call_id=tc["id"],
-                                                 tool_goal=tc.get("tool_goal"))
-                        except Exception:
-                            pass
-                    tool_row = {"role": "tool", "content": result,
-                                "tool_call_id": tc["id"]}
-                    if tc.get("tool_goal"):
-                        tool_row["_tool_goal"] = tc["tool_goal"]
-                    # Delegation tools registered their child-session pointers
-                    # into the sink during dispatch — attach to the tool row so
-                    # persist writes them to message_meta.children.
-                    children = tool_context.get("_children_sink")
-                    if children:
-                        tool_row["_children"] = children
-                    messages.append(tool_row)
-            if _gspan is not None:
-                self._trace.close_span(_gspan)
-
-        # Reset read-loop counter when non-read tools are called
+        if _gspan is not None:
+            self._trace.close_span(_gspan)
 
     @staticmethod
     def _is_retryable_error(e: BaseException) -> bool:

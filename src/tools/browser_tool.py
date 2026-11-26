@@ -137,7 +137,7 @@ def _ensure_browser_thread():
 
 def _browser_worker_main():
     """Worker loop: owns all Playwright state, runs submitted tasks on its thread."""
-    global _browser_thread_ident, _pw
+    global _browser_thread_ident, _pw, _worker_inflight
     _browser_thread_ident = threading.get_ident()
     while True:
         task = _browser_queue.get()
@@ -156,11 +156,56 @@ def _browser_worker_main():
             logger.info("Browser worker thread stopping")
             break
         try:
+            _worker_inflight = True
             task.result_slot[0] = task.fn(*task.args, **task.kwargs)
         except BaseException as e:
             task.error_slot[0] = e
         finally:
+            _worker_inflight = False
             task.done.set()
+
+
+class BrowserBusyError(RuntimeError):
+    """Raised when another conversation holds the unexpired browser lease."""
+
+
+# Cross-conversation lease: one browser/page/login per process is a product
+# design; the lease keeps a second conversation's browser_* calls from
+# interleaving with (and clobbering) an active session's page sequence.
+# Idle-expiry frees the lease without needing a turn-end callback.
+_BROWSER_LEASE_TTL = 30.0
+_lease_lock = threading.Lock()
+_lease = {"holder": None, "last": 0.0}
+_worker_inflight = False  # an op is executing on the worker thread right now
+
+
+def _browser_lease_acquire() -> None:
+    """Acquire/renew the caller session's lease; raise BrowserBusyError if
+    another session holds an unexpired one. A mid-flight worker op counts as
+    activity regardless of TTL — a slow 60s navigate must not let the lease
+    be stolen at t=30s and hand the spurious busy error back to its owner."""
+    from core.support.session_ctx import current_session_key
+    me = current_session_key() or "default"
+    now = time.monotonic()
+    with _lease_lock:
+        holder = _lease["holder"]
+        if holder != me and (
+                (holder and now - _lease["last"] < _BROWSER_LEASE_TTL)
+                or _worker_inflight):
+            remain = int(max(_BROWSER_LEASE_TTL - (now - _lease["last"]), 0)) + 1
+            raise BrowserBusyError(
+                f"浏览器正被另一会话使用,本次操作未执行;请向用户说明,约 {remain}s "
+                f"后重试(不要反复尝试)")
+        _lease["holder"] = me
+        _lease["last"] = now
+
+
+def _browser_lease_renew() -> None:
+    from core.support.session_ctx import current_session_key
+    me = current_session_key() or "default"
+    with _lease_lock:
+        if _lease["holder"] == me:
+            _lease["last"] = time.monotonic()
 
 
 def _run_on_browser_thread(fn, *args, timeout=_BROWSER_OP_TIMEOUT, **kwargs):
@@ -173,6 +218,7 @@ def _run_on_browser_thread(fn, *args, timeout=_BROWSER_OP_TIMEOUT, **kwargs):
             threading.get_ident() == _browser_thread_ident:
         return fn(*args, **kwargs)
     _ensure_browser_thread()
+    _browser_lease_acquire()
     task = _Task(fn, args, kwargs)
     _browser_queue.put(task)
     if not task.done.wait(timeout=timeout):
@@ -183,6 +229,7 @@ def _run_on_browser_thread(fn, *args, timeout=_BROWSER_OP_TIMEOUT, **kwargs):
         raise TimeoutError(f"browser-worker did not respond in {timeout}s")
     if task.error_slot[0] is not None:
         raise task.error_slot[0]
+    _browser_lease_renew()
     return task.result_slot[0]
 
 
@@ -2642,6 +2689,22 @@ _BR_HOLDER = {"holder": None}        # current recording's buffer (set per call)
 _BR_ACTIVE = {"on": False}           # master switch for popup-enablement
 _BR_ENABLE_JS = ("(()=>{window.__pw_recording=true; window.__pw_done=false; window.__rec__=[];"
                  "if(window.__pw_mount) window.__pw_mount();})()")
+# One recording at a time process-wide: _BR_HOLDER/_BR_ACTIVE are single-slot
+# globals — two concurrent records would overwrite each other's buffer.
+_br_record_gate = threading.Lock()
+
+
+def _br_record_begin() -> bool:
+    with _br_record_gate:
+        if _BR_ACTIVE["on"]:
+            return False
+        _BR_ACTIVE["on"] = True
+        return True
+
+
+def _br_record_end() -> None:
+    with _br_record_gate:
+        _BR_ACTIVE["on"] = False
 
 
 def _br_on_rec(source, payload=None):
@@ -2780,6 +2843,8 @@ def _browser_record(args: dict, *, context=None, parent_agent=None, **kw) -> str
     if timeout < 10:
         timeout = 10
 
+    if not _br_record_begin():
+        return tool_error("已有录制进行中(另一会话或另一调用),请等它结束后再录。")
     holder = {"pages": {}, "order": [], "done": False, "closed": False}
     _BR_HOLDER["holder"] = holder
     try:
@@ -2825,6 +2890,7 @@ def _browser_record(args: dict, *, context=None, parent_agent=None, **kw) -> str
     finally:
         _BR_HOLDER["holder"] = None
         _BR_ACTIVE["on"] = False
+        _br_record_end()
 
     if not actions:
         return tool_error("没捕获到操作。在 agent 的 Chrome 窗口里操作后点右下角「完成录制」按钮结束。")

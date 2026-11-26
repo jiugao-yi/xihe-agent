@@ -37,3 +37,17 @@ def delete_memory(key: str, subject_id: str = "local") -> bool:
             "DELETE FROM memories WHERE subject_id = ? AND key = ?",
             (subject_id, key))
     return cur.rowcount > 0
+
+
+def rename_memory(old_key: str, new_key: str, value: str,
+                  subject_id: str = "local") -> None:
+    """Key rename as ONE transaction — delete+upsert across two separate
+    transactions loses the value if the process dies in between."""
+    db = get_db()
+    with db.transaction():
+        db.execute("DELETE FROM memories WHERE subject_id = ? AND key = ?",
+                   (subject_id, old_key))
+        db.execute(
+            "INSERT INTO memories (subject_id, key, value, created_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(subject_id, key) DO UPDATE SET value = excluded.value",
+            (subject_id, new_key, value, _now()))

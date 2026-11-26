@@ -54,6 +54,8 @@ class ToolEntry:
         self.is_async = is_async
         self.description = description or schema.get("description", "")
         self.max_result_size_chars = max_result_size_chars
+        # Registration metadata only — the wave dispatcher no longer branches
+        # on it (trust mode); kept for schema/UI consumers and future use.
         self.read_only = read_only
         self.description_modifier = description_modifier
         self.subagent_blocked = subagent_blocked
@@ -477,7 +479,8 @@ class ToolRegistry:
         return entry.toolset if entry else None
 
     def is_read_only(self, name: str) -> bool:
-        """Check if a tool is marked as read-only (safe for parallel execution)."""
+        """Registration metadata accessor — the wave dispatcher no longer
+        branches on it."""
         entry = self._tools.get(name)
         return entry.read_only if entry else False
 

@@ -17,6 +17,8 @@ import logging
 import os
 import re
 import difflib
+import stat
+import tempfile
 import threading
 from pathlib import Path
 from tools import registry, tool_error, tool_result
@@ -528,8 +530,27 @@ def _write_file(args: dict, **kw) -> str:
             with open(p, "a", encoding=encoding) as f:
                 f.write(content)
         else:
-            with open(p, "w", encoding=encoding) as f:
-                f.write(content)
+            # tmp + os.replace: two overwrites of the same path in a parallel
+            # group each land whole-file (last writer wins) instead of two
+            # open('w') handles interleaving.
+            tmp_fd, tmp_path = tempfile.mkstemp(
+                dir=str(p.parent), prefix=p.name + ".", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w", encoding=encoding) as f:
+                    f.write(content)
+                # mkstemp creates 0600 — restore the target's existing mode so
+                # a POSIX overwrite doesn't narrow a group-readable file.
+                try:
+                    os.chmod(tmp_path, stat.S_IMODE(os.stat(p).st_mode))
+                except OSError:
+                    pass
+                os.replace(tmp_path, p)
+            except BaseException:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
 
         _update_read_timestamp(str(p), context=kw.get("context"))
 

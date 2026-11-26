@@ -267,10 +267,16 @@ class SessionDB:
     @contextmanager
     def transaction(self):
         """Multi-statement atomic write — lock span + commit on exit, so no
-        other thread's statements interleave into the transaction."""
+        other thread's statements interleave into the transaction. A body
+        exception rolls back: partial statements must not linger on the
+        shared connection to be committed by the next unrelated commit()."""
         with self._db_lock:
-            yield
-            self._conn.commit()
+            try:
+                yield
+                self._conn.commit()
+            except BaseException:
+                self._conn.rollback()
+                raise
 
     def _init_fts(self) -> None:
         """Create FTS5 virtual table and triggers for auto-sync.

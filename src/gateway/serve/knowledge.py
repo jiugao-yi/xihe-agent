@@ -66,8 +66,10 @@ async def put_memory(request):
             existing = memory_store.get_memories()
             if previous_key not in existing:
                 raise HttpError(409, "原键不存在(数据已被修改),请刷新后重试")
-            memory_store.delete_memory(previous_key)
-        memory_store.upsert_memory(key, value)
+            # 单事务重命名:delete+upsert 分两个事务会在中间崩溃时丢值
+            memory_store.rename_memory(previous_key, key, value)
+        else:
+            memory_store.upsert_memory(key, value)
         out = {"ok": True, "key": key}
         if renaming:
             out["renamed_from"] = previous_key

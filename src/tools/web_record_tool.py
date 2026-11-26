@@ -40,6 +40,7 @@ import logging
 import re
 import subprocess
 import sys
+import threading
 import time
 
 from core.config import AGENT_HOME
@@ -48,6 +49,8 @@ from tools import registry, tool_error, tool_result
 from core.support.interrupt import is_interrupted, register_subprocess, unregister_subprocess
 
 logger = logging.getLogger(__name__)
+
+_record_lock = threading.Lock()
 
 _RECORDINGS_DIR = AGENT_HOME / "browser" / "recordings"
 # Persistent profile for the RECORDING browser. Survives across recordings, so
@@ -163,6 +166,20 @@ def _web_record(args: dict, **kw) -> str:
     if timeout < 10:
         timeout = 10
 
+    # One codegen at a time process-wide: concurrent runs would fight over
+    # the shared --user-data-dir profile and the seconds-named artifact
+    # paths (each retry also unlinks them). Bounded acquire — blocking for
+    # minutes on a held lock would starve the wave pool silently; a second
+    # concurrent call gets an honest busy error instead.
+    if not _record_lock.acquire(timeout=5):
+        return tool_error("另一录制正在进行,本次未执行;等它结束后再录。")
+    try:
+        return _web_record_locked(url, save_login, timeout)
+    finally:
+        _record_lock.release()
+
+
+def _web_record_locked(url: str, save_login: bool, timeout: int) -> str:
     _RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
     _RECORDING_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     ts = time.strftime("%Y%m%d-%H%M%S")

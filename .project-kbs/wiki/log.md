@@ -220,3 +220,4 @@
 
 - **回写 2026-11-24**: 新增 Change 0071_timing-trace-feature + Insight 0072_optional-meta-field-emission + raw 快照 timing-trace-design-20261124;index 变更/洞察两行 + active/recent/lint-status 同步;total_pages 69→71。源头:时序追踪功能全链路落地(goal 字段三轮定稿 + 评审修复批次)。
 - **回写 2026-11-25**: 新增 Change 0073_db-store-layer-consolidation + Insight 0074_db-access-singleton-and-sweep-lessons;index 变更/洞察两行 + 页面数 69→73(顺带校正 0071/0072 后漏更) + active/recent/lint-status 同步。源头:DB 访问分层重构(数据文件迁 SQLite + session.py 拆包 + get_db 单例 + tool→store→db 定调)。
+- **回写 2026-11-25 (二)**: 新增 Change 0075_tool-dispatch-wave-and-cross-session-resources + Insight 0076_dispatch-trust-model-lessons;index 变更/洞察两行 + active 顶部条目 + recent 2026-11-25 段新增 bullet + lint-status 页数 73→75。内容=工具派发全并行 Wave(kind 系统拆除/信任模式契约/单池重写)+ 跨会话资源修复(browser 租约/录制 gate/媒体桶 chat_id 化)+ code review 10 项闭环;来源=用户三轮设计质询 + 双探查代理盘点 + /code-review。pytest 全量绿。

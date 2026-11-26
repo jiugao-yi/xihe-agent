@@ -3,6 +3,10 @@
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
 
+## 已完成：工具派发全并行 Wave + 跨会话资源修复（2026-11-25，pytest 全量绿）
+
+[[0075_tool-dispatch-wave-and-cross-session-resources]] 承载实现与 [[0076_dispatch-trust-model-lessons]] 沉淀定调。**两层职责**:调用内容危险性归审批门、同批独立性归提示词契约(TOOL_DISPATCH_GUIDANCE 全局层,信任模式);派发器零门槛——`_dispatch_tools` 单池 Wave,registry 删 parallel_ok 与 kind 系统(58 处标注清扫),children-sink 逐调用浅拷贝(delegate 进池)。机械约束下沉工具自身:browser 跨会话租约(30s TTL + worker in-flight 保护,异会话 busy 拒绝)、录制 gate、web_record 限时锁、媒体桶按 chat_id 分桶(修子会话静默丢失)。code review 10 项闭环(clarify busy→not_delivered / 审批等待 span fork 化 / transaction 回滚 / rename 单事务 / write_file 权限保持 / /resume 死代码)。**明示放弃批内一切执行顺序**(写后读观察序、browser 提交序——契约管,自愈)。多会话盘点:除本轮 4 项外无错投/崩溃级风险;未修边界=computer _last_shot 串档、skill TOCTOU。需重启 serve/gateway。
+
 ## 已完成：DB 访问分层重构——tool→store→db + 数据文件迁 SQLite（2026-11-25，pytest 全量绿 + tsc 0 错）
 
 [[0073_db-store-layer-consolidation]] 承载实现与判决。依赖链定调：tool/agent/serve/cli → store 模块函数（唯一 SQL 归宿）→ get_db() 进程单例 → 执行器（_base：连接/锁/execute/commit/transaction/DDL）；不引 ORM（与三核心架构决策冲突，判决存档）。数据文件 memories/todos/usage 迁入 sessions.db 三表（subject 分区就绪、值先 'local'，迁移只做 memories）；session.py 神类拆包。[[0074_db-access-singleton-and-sweep-lessons]] 沉淀四条纪律（注入模式劣化判据 / sweep 删除正则禁 continuation 组 + grep 被删名残余 / 懒单例双检锁 / 签名重排必核调用点实参——usage 参数序错位静默写坏实测）。需重启 serve/gateway。

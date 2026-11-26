@@ -385,6 +385,14 @@ def _platform_prompt(ctx: PromptCtx) -> Optional[str]:
     return PLATFORM_PROMPTS.get(ctx.platform)
 
 
+TOOL_DISPATCH_GUIDANCE = (
+    "# 工具并发与顺序\n"
+    "同一条回复里发出的多个工具调用会并发执行,完成顺序不定:只有相互独立的调用"
+    "才放进同一批;后一个调用依赖前一个的结果或副作用时,必须拆到下一轮等结果"
+    "再继续。每个调用的结果都回传给调用本身,不会串位。"
+)
+
+
 TOOL_GOAL_GUIDANCE = (
     "# 调用意图\n"
     "每次发起工具调用时,在 arguments 里附 `tool_goal` 字段:用不超过 20 个字概括"
@@ -397,7 +405,7 @@ TOOL_GOAL_GUIDANCE = (
 def _tool_use(ctx: PromptCtx) -> Optional[str]:
     if not ctx.tools:
         return None
-    parts = [TOOL_USE_ENFORCEMENT, TOOL_GOAL_GUIDANCE]
+    parts = [TOOL_USE_ENFORCEMENT, TOOL_DISPATCH_GUIDANCE, TOOL_GOAL_GUIDANCE]
     mtu = build_mandatory_tool_use(ctx.tools)
     if mtu:
         parts.append(mtu)

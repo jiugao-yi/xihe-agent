@@ -16,10 +16,30 @@ if TYPE_CHECKING:
 _adapter: Optional["BasePlatformAdapter"] = None
 _main_loop: Optional[object] = None
 
-# Thread-safe queue for media that should be sent to the current chat
-# after the agent's chat() call returns. Gateway drains this queue.
+# Thread-safe per-conversation buckets for media that should be sent to the
+# sender's own chat after the agent's chat() call returns. Bucketed by
+# chat_id (the delivery target), NOT session_key: delegate/specialist children
+# have their own session key but deliver into the parent conversation's chat,
+# and the end-of-turn drain only knows the conversation's chat_id. Distinct
+# conversations have distinct chat_ids, so concurrent turns never take each
+# other's pending media.
 _pending_media_lock = threading.Lock()
-_pending_media: list[dict] = []
+_pending_media: dict[str, list[dict]] = {}
+
+
+def _queue_pending_media(chat_id: str, item: dict) -> None:
+    with _pending_media_lock:
+        _pending_media.setdefault(chat_id or "default", []).append(item)
+
+
+def get_pending_media(chat_id: str) -> list[dict]:
+    """Return and clear THIS conversation's pending media. Called by the
+    gateway after chat() — draining one conversation must never take
+    another's."""
+    with _pending_media_lock:
+        items = _pending_media.get(chat_id or "default", [])
+        _pending_media[chat_id or "default"] = []
+    return items
 
 
 def set_adapter(adapter):
@@ -30,14 +50,6 @@ def set_adapter(adapter):
 def set_loop(loop):
     global _main_loop
     _main_loop = loop
-
-
-def get_pending_media() -> list[dict]:
-    """Return and clear the pending media queue. Called by gateway after chat()."""
-    with _pending_media_lock:
-        items = _pending_media[:]
-        _pending_media.clear()
-    return items
 
 
 def _check_send_message() -> bool:
@@ -120,13 +132,12 @@ def _send_image(args: dict, **kw) -> str:
     logger.info("is_current_chat=%s chat_id=%s current_chat=%s", is_current_chat, chat_id, current_chat)
 
     if is_current_chat:
-        with _pending_media_lock:
-            _pending_media.append({
-                "type": "image",
-                "path": image_path,
-                "caption": caption,
-                "reply_to_msg_id": context.get("msg_id", ""),
-            })
+        _queue_pending_media(context.get("chat_id", ""), {
+            "type": "image",
+            "path": image_path,
+            "caption": caption,
+            "reply_to_msg_id": context.get("msg_id", ""),
+        })
         logger.info("Image queued for current chat: %s", image_path)
         return tool_result(success=True, image_path=image_path,
                            note="Image will be sent after response")
@@ -173,13 +184,12 @@ def _send_file(args: dict, **kw) -> str:
     is_current_chat = (not chat_id) or (chat_id == current_chat)
 
     if is_current_chat:
-        with _pending_media_lock:
-            _pending_media.append({
-                "type": "file",
-                "path": file_path,
-                "caption": caption,
-                "reply_to_msg_id": context.get("msg_id", ""),
-            })
+        _queue_pending_media(context.get("chat_id", ""), {
+            "type": "file",
+            "path": file_path,
+            "caption": caption,
+            "reply_to_msg_id": context.get("msg_id", ""),
+        })
         return tool_result(success=True, file_path=file_path,
                            note="File will be sent after response")
 

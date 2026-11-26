@@ -144,15 +144,26 @@ def _register_dispatch_tools():
     if "test_write_seq" not in registry._tools:
         registry.register(name="test_write_seq", schema=_dispatch_schema("test_write_seq"),
                           handler=_write_handler, toolset="files", read_only=False)
+    if "test_write_par" not in registry._tools:
+        registry.register(name="test_write_par", schema=_dispatch_schema("test_write_par"),
+                          handler=_barrier_handler, toolset="files", read_only=False)
+    if "test_children_sink" not in registry._tools:
+        def _children_handler(args, **kw):
+            sink = (kw.get("context") or {}).get("_children_sink")
+            if sink is not None:
+                sink.append({"session_key": "child-session-1", "slug": "coder"})
+            return json.dumps({"delegated": True})
+        registry.register(name="test_children_sink", schema=_dispatch_schema("test_children_sink"),
+                          handler=_children_handler, toolset="files", read_only=False)
     _DISPATCH_STATE["barrier"] = threading.Barrier(2)
     _DISPATCH_STATE["events"] = []
     yield
 
 
-def test_mixed_batch_parallel_reads_around_sequential_write(make_agent):
-    """[read, read, write, read]: the leading read pair runs concurrently
-    (barrier passes), the write runs alone after them, the trailing read
-    follows the write — model order preserved."""
+def test_mixed_batch_all_runs_concurrently(make_agent):
+    """Wave dispatch: reads AND writes in one batch all overlap — the read
+    pair's barrier passes (needs both threads), the write's event lands
+    between their enters and exits (no ordering guarantee)."""
     client = FakeChatClient(script=[
         {"tool_calls": [
             {"id": "c1", "name": "test_barrier_echo",
@@ -171,17 +182,59 @@ def test_mixed_batch_parallel_reads_around_sequential_write(make_agent):
 
     assert result == "done"
     ev = _DISPATCH_STATE["events"]
-    enters = [i for i, e in enumerate(ev) if e[0] == "enter"]
-    exits = [i for i, e in enumerate(ev) if e[0] == "exit"]
-    write = [i for i, e in enumerate(ev) if e[0] == "write"][0]
-    # leading pair ran concurrently and both succeeded
+    # the read pair ran concurrently (barrier passes only with two threads)
     pair_ok = [e for e in ev if e[0] == "exit" and e[1] in ("a", "b")]
     assert pair_ok and all(e[2] for e in pair_ok), ev
-    # both pair exits landed before the write; the solo read follows it
-    assert max(i for i in exits if ev[i][1] in ("a", "b")) < write
-    assert write < min(i for i in enters if ev[i][1] == "c")
-    # solo read after the write also succeeded
+    # every call in the batch actually ran, no execution-order guarantee
+    assert [e for e in ev if e[0] == "write"], ev
     assert [e for e in ev if e[0] == "exit" and e[1] == "c"][0][2]
+
+
+def test_write_batch_parallelizes_by_default(make_agent):
+    """Two plain writes in one batch run concurrently: the barrier passes
+    only if they execute on two threads at once."""
+    client = FakeChatClient(script=[
+        {"tool_calls": [
+            {"id": "w1", "name": "test_write_par",
+             "arguments": '{"text": "p1", "wait": true}'},
+            {"id": "w2", "name": "test_write_par",
+             "arguments": '{"text": "p2", "wait": true}'},
+        ]},
+        {"content": "done"},
+    ])
+    agent = make_agent(client)
+
+    result = agent.chat(source=_src("t_write_par"), user_message="parallel writes")
+
+    assert result == "done"
+    pair_ok = [e for e in _DISPATCH_STATE["events"]
+               if e[0] == "exit" and e[1] in ("p1", "p2")]
+    assert len(pair_ok) == 2 and all(e[2] for e in pair_ok)
+
+
+def test_children_sink_attaches_to_pooled_call(make_agent):
+    """Delegation tools run on pool workers — each call gets a fresh context
+    copy with its own _children_sink, drained onto the tool row so persist
+    writes them to message_meta.children."""
+    client = FakeChatClient(script=[
+        {"tool_calls": [
+            {"id": "d1", "name": "test_children_sink", "arguments": "{}"},
+            {"id": "d2", "name": "test_children_sink", "arguments": "{}"},
+        ]},
+        {"content": "done"},
+    ])
+    agent = make_agent(client)
+
+    result = agent.chat(source=_src("t_children_sink"), user_message="delegate twice")
+
+    assert result == "done"
+    src = _src("t_children_sink")
+    msgs = message_store.load_messages(session_store.get_or_create_session(src))
+    rows = [m for m in msgs if m.get("role") == "tool"]
+    assert len(rows) == 2
+    # two concurrent pool calls must each see their OWN sink (no cross-talk)
+    assert all(m.get("_children") == [{"session_key": "child-session-1",
+                                       "slug": "coder"}] for m in rows), rows
 
 
 # --- empty-response escalation chain -------------------------------------------
