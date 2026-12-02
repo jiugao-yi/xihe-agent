@@ -12,7 +12,7 @@ import logging
 
 from aiohttp import web
 
-from gateway.serve._common import HttpError, err, run
+from serve._common import HttpError, err, run
 
 logger = logging.getLogger(__name__)
 

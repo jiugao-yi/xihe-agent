@@ -48,18 +48,37 @@ class SessionDB:
         # CREATEs carry the full current schema (dev stage: no ALTER migrations —
         # recreate the db file if a schema diverges).
         self.execute("""
+            CREATE TABLE IF NOT EXISTS conv_bindings (
+                chat_id TEXT NOT NULL,       -- endpoint's conversation address (e.g. wecom chat_id)
+                platform TEXT NOT NULL,      -- which endpoint namespace this chat_id belongs to
+                session_key TEXT NOT NULL,   -- the conversation this chat is routed to
+                created_at TEXT,
+                updated_at TEXT,
+                -- (platform, chat_id) is the identity: two platforms' id
+                -- spaces are external and can collide numerically.
+                PRIMARY KEY (platform, chat_id)
+            )
+        """)
+        self.execute("""
+            CREATE TABLE IF NOT EXISTS workspaces (
+                id          TEXT PRIMARY KEY,  -- workspace uuid (the cross-endpoint identity)
+                name        TEXT NOT NULL,
+                workdir     TEXT NOT NULL,     -- absolute path (agent cwd binding)
+                created_at  TEXT,
+                updated_at  TEXT
+            )
+        """)
+        self.execute("""
             CREATE TABLE IF NOT EXISTS sessions (
                 session_key TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
-                platform TEXT,
-                chat_id TEXT,
-                user_id TEXT,
-                chat_type TEXT DEFAULT 'dm',
                 title TEXT,
-                origin TEXT,
                 was_auto_reset INTEGER DEFAULT 0,
                 auto_reset_reason TEXT,
                 model TEXT,             -- per-session model override (/model switching)
+                kind TEXT NOT NULL DEFAULT 'user',  -- user | cron | delegate | subagent
+                                                -- who this conversation belongs to; list filters on it
+                workspace_id TEXT,      -- FK → workspaces.id (user-maintained conversation binding)
                 created_at TEXT,
                 updated_at TEXT,
                 last_prompt_tokens INTEGER DEFAULT 0

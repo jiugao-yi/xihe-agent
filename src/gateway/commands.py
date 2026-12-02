@@ -136,14 +136,18 @@ def handle_command(text: str, ctx: dict) -> str | None:
     adapter = ctx.get("platform_adapter")
 
     if cmd in ("/new", "/reset"):
-        session_store.reset_session(sk)
-        return "Session reset."
+        if session_store.reset_session(sk) is None:
+            return "会话不存在，无需重置。"
+        # Notify serve so subscribed endpoints (desktop viewing this conv)
+        # draw the round divider live — the reset is cross-endpoint state.
+        _notify_serve_reset(sk, ctx.get("platform") or "")
+        return "已重置 ✅（上下文已清空，历史消息仍可查看）"
 
     elif cmd in ("/stop", "/cancel"):
         # Interrupt the active turn without starting a new one. The adapter
         # usually intercepts stop intents out-of-band before they reach here;
         # this is the fallback (CLI, or platforms that route /stop as a message).
-        from gateway.bot import interrupt_session
+        from core.agent.turn_control import interrupt_session
         if interrupt_session(sk):
             logger.info("User requested stop for session %s", sk)
             return "⏹ 已发送停止信号，正在中断当前任务..."
@@ -271,21 +275,78 @@ def handle_command(text: str, ctx: dict) -> str | None:
             return "No conversation history."
         return "\n".join(lines[-limit:])
 
+    elif cmd == "/bind":
+        # Cross-endpoint conversation binding for passive endpoints: point
+        # THIS chat at any conversation (list → pick → its turns run here).
+        # First version: DM chats only — group binding semantics (whose
+        # binding counts) are deliberately undecided.
+        from core.session import conv_bindings
+        chat_id = str(ctx.get("chat_id") or "")
+        platform = str(ctx.get("platform") or "")
+        if not chat_id or not platform:
+            return "/bind 仅在网关平台会话中可用。"
+
+        cur = conv_bindings.get_binding(platform, chat_id)
+        arg = args.strip()
+        if not arg:
+            if cur:
+                entry = session_store.get_entry(cur)
+                title = session_store.get_session_title(entry.session_id) \
+                    if entry else None
+                return (f"当前聊天已绑定会话:\n  {cur}\n"
+                        f"  标题: {title or '(未命名)'}\n"
+                        f"用 /bind <序号或 key> 重新绑定,/unbind 解除。")
+            rows = session_store.list_sessions(limit=20)
+            if not rows:
+                return "没有可绑定的会话。"
+            lines = ["可绑定的会话(全端) — /bind <序号或 key 尾段>:"]
+            for i, r in enumerate(rows, 1):
+                key = r.get("session_key", "")
+                name = key.split(":")[-1] if key.count(":") >= 4 else key
+                ts = (r.get("updated_at") or "")[:16].replace("T", " ")
+                lines.append(f"  {i:2d}. {name} — "
+                             f"{r.get('title') or '(未命名)'}  ({ts})")
+            return "\n".join(lines)
+
+        rows = session_store.list_sessions(limit=30)
+        target = None
+        if arg.isdigit() and 1 <= int(arg) <= len(rows):
+            target = rows[int(arg) - 1].get("session_key")
+        else:
+            for r in rows:
+                if r.get("session_key") == arg or \
+                        r.get("session_key", "").rsplit(":", 1)[-1] == arg:
+                    target = r["session_key"]
+                    break
+        if not target:
+            return f"未找到 '{arg}'。先发 /bind 看列表。"
+        conv_bindings.set_binding(platform, chat_id, target)
+        return (f"已绑定会话 {target}。\n"
+                f"之后在本聊天的消息会接续该会话的上下文;发 /unbind 解除。")
+
+    elif cmd == "/unbind":
+        from core.session import conv_bindings
+        chat_id = str(ctx.get("chat_id") or "")
+        platform = str(ctx.get("platform") or "")
+        if not chat_id or not platform:
+            return "/unbind 仅在网关平台会话中可用。"
+        conv_bindings.set_binding(platform, chat_id, None)
+        return "已解除绑定;本聊天的消息回到独立会话。"
+
     elif cmd == "/sessions":
-        # Scope to the current user's sessions (gateway sets user_id=sender_id);
-        # CLI sessions have user_id=None → no filter (single-user admin view).
-        entry = session_store.get_entry(sk)
-        cur_user = entry.origin.user_id if (entry and entry.origin) else None
-        rows = session_store.list_sessions(limit=30, user_id=cur_user)
+        # Single-user product: list every conversation regardless of the
+        # endpoint that started it (endpoint shown from the key's namespace
+        # segment — sessions no longer store platform columns).
+        rows = session_store.list_sessions(limit=30)
         if not rows:
             return "No sessions."
         lines = ["Sessions (most recent first):"]
         for i, r in enumerate(rows, 1):
             title = r.get("title") or "(untitled)"
             ts = (r.get("updated_at") or "")[:16].replace("T", " ")
-            name = r.get("chat_id") or r.get("session_key", "")
-            plat = r.get("platform") or "?"
-            lines.append(f"  {i:2d}. [{plat}] {name} — {title}  ({ts}, {r.get('msg_count', 0)} msgs)")
+            key = r.get("session_key", "")
+            name = key.split(":")[-1] if key.count(":") >= 4 else key
+            lines.append(f"  {i:2d}. {name} — {title}  ({ts}, {r.get('msg_count', 0)} msgs)")
         lines.append(f"\n{len(rows)} session(s); internal cron/delegate sessions hidden. CLI: resume with `xihe chat -r`.")
         return "\n".join(lines)
 
@@ -365,3 +426,20 @@ def handle_command(text: str, ctx: dict) -> str | None:
         return msg
 
     return None
+
+
+def _notify_serve_reset(session_key: str, origin: str) -> None:
+    """Tell the hub a reset happened (it broadcasts session_reset to every
+    subscribed endpoint). Best-effort: the bridge runs beside serve."""
+    import urllib.request
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:7788/convs/" + urllib.parse.quote(
+                str(session_key), safe="") + "/reset?notify=1&origin=" + urllib.parse.quote(origin),
+            data=b"{}", method="POST",
+            headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=3).read()
+    except Exception:
+        import logging
+        logging.getLogger(__name__).info(
+            "serve reset broadcast failed", exc_info=True)

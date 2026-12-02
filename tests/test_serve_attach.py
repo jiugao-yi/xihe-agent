@@ -10,7 +10,7 @@ had to refetch unconditionally, which wiped live bubbles — the missing
 """
 import asyncio
 
-from gateway.serve import ServeApp
+from serve import ServeApp
 
 from tests.test_serve_first_run import FakeCtx, FakeWs
 
@@ -26,25 +26,35 @@ def _ack(ws):
 def test_attach_idle_conv_acks_not_running():
     app = _make_app()
     ws = FakeWs()
-    adopted = asyncio.run(app._handle_attach(ws, {"conv_id": "c1", "type": "attach"}))
+    adopted = asyncio.run(app._handle_attach(ws, {"conv": "c1", "session_key": "agent:main:serve:dm:c1", "type": "attach"}))
     assert adopted is False
-    assert app._conv_sockets.get("c1") is None
-    assert _ack(ws) == [{"type": "attached", "conv_id": "c1", "running": False}]
+    ack = _ack(ws)[0]
+    assert ack["type"] == "attached" and ack["conv"] == "c1"
+    assert ack["session_key"] == "agent:main:serve:dm:c1" and ack["running"] is False
 
 
-def test_attach_running_conv_adopts_socket_and_acks_running():
+def test_attach_running_conv_acks_running():
     app = _make_app()
-    app._active["c1"] = object()
-    ws = FakeWs()
-    adopted = asyncio.run(app._handle_attach(ws, {"conv_id": "c1", "type": "attach"}))
-    assert adopted is True
-    assert app._conv_sockets["c1"] is ws
-    assert _ack(ws) == [{"type": "attached", "conv_id": "c1", "running": True}]
+    # Active turns key by session_key (the conversation identity)
+    key = "agent:main:serve:dm:c1"
+    agent = object()
+    app._tc.register_active_agent(key, agent)
+    try:
+        ws = FakeWs()
+        adopted = asyncio.run(app._handle_attach(
+            ws, {"conv": "c1", "session_key": key, "type": "attach"}))
+        assert adopted is True
+        ack = _ack(ws)[0]
+        assert ack["type"] == "attached" and ack["session_key"] == key and ack["running"] is True
+    finally:
+        # turn_control is module-global: a leaked registration poisons other
+        # tests' `no active agents` asserts (xdist worker reuse).
+        app._tc.unregister_active_agent(key, agent)
 
 
 def test_attach_empty_conv_id_is_silent_noop():
     app = _make_app()
     ws = FakeWs()
-    adopted = asyncio.run(app._handle_attach(ws, {"conv_id": "", "type": "attach"}))
+    adopted = asyncio.run(app._handle_attach(ws, {"conv": "", "type": "attach"}))
     assert adopted is False
     assert ws.sent == []

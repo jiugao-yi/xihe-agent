@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 let cached: string | null = null
 
-/** Desktop data dir ~/.xihe-desktop (workspaces.json, settings.json, serve.log). */
+/** Desktop data dir ~/.xihe-desktop (windows.json, settings.json, serve.log). */
 export function desktopDataDir(): string {
   if (cached) return cached
   cached = join(homedir(), '.xihe-desktop')

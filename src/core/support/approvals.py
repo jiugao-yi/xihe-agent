@@ -763,3 +763,23 @@ def card_click(kind: str, card_id: str, choice: str) -> bool:
         logger.warning("card resolve failed (kind=%s id=%s)", kind, card_id,
                        exc_info=True)
     return True
+
+
+# ---- 审批中继卡 task_id 编码契约（卡片协议跨进程边界） ----
+
+_CARD_KINDS = ("approval", "clarify")
+
+
+def encode_task_id(kind: str, card_id: str) -> str:
+    """task_id = "<kind>-<id>"。连字符分隔——实测冒号使卡片静默不渲染；
+    card_id（MidturnHub uuid hex）自身不含连字符，partition 反解安全。"""
+    return f"{kind}-{card_id}"
+
+
+def _parse_task_id(task_id: str) -> "tuple[str | None, str]":
+    """反解 encode_task_id。kind 必须在白名单内（防 id 含连字符时被
+    partition 截断出错误路由），不认识返回 (None, "")。"""
+    kind, sep, card_id = task_id.partition("-")
+    if sep and kind in _CARD_KINDS:
+        return kind, card_id
+    return None, ""

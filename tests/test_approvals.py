@@ -522,7 +522,7 @@ def test_chat_approval_key_overrides_bucket(make_agent, monkeypatch):
 
 
 def test_ws_approval_key_normalization():
-    from gateway.serve.conversations import _ws_approval_key
+    from serve.conversations import _ws_approval_key
     # Windows 盘符大小写不敏感 + 正反斜杠 + 尾斜杠 → 同一工作空间同一桶
     assert _ws_approval_key("E:\\Proj\\X") == _ws_approval_key("e:/proj/x")
     assert _ws_approval_key("e:/proj/x/") == "ws:e:/proj/x"

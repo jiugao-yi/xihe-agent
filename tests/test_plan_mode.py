@@ -20,7 +20,7 @@ class TestPlanTurn:
         from core.session import SessionSource
         src = SessionSource(platform="cli", chat_id="t-plan")
 
-        result = agent.chat(src, "plan something", plan_mode=True)
+        result = agent.chat("plan something", source=src, plan_mode=True)
 
         # The API call saw ONLY the base read floor (+ clarify): no write/exec.
         sent = {t["function"]["name"] for t in client.calls[0].get("tools") or []}
@@ -38,7 +38,7 @@ class TestPlanTurn:
         from core.session import SessionSource
         src = SessionSource(platform="cli", chat_id="t-plan2")
 
-        agent.chat(src, "x", plan_mode=True)
+        agent.chat("x", source=src, plan_mode=True)
         sys_text = json.dumps(client.calls[0].get("messages") or [], ensure_ascii=False)
         assert "PLAN MODE" in sys_text
 
@@ -50,7 +50,7 @@ class TestPlanTurn:
         from core.session import SessionSource
         src = SessionSource(platform="cli", chat_id="t-norm")
 
-        agent.chat(src, "hello")
+        agent.chat("hello", source=src)
         sent = {t["function"]["name"] for t in client.calls[0].get("tools") or []}
         assert "write_file" in sent and "terminal" in sent
 
@@ -62,7 +62,7 @@ class TestPlanTurn:
         from core.session import SessionSource
         src = SessionSource(platform="cli", chat_id="t-hist")
 
-        agent.chat(src, "plan x", plan_mode=True)
+        agent.chat("plan x", source=src, plan_mode=True)
         sid = session_store.get_or_create_session(src)
         rows = message_store.load_messages(sid)
         assert not any("PLAN MODE" in (r.get("content") or "") for r in rows)

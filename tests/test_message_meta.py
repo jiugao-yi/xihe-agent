@@ -158,7 +158,7 @@ def test_ord_monotonic_within_and_across_rounds():
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "a1"},
     ])
-    sid2 = session_store.reset_session(key)  # new round
+    sid2 = session_store.reset_session(session_store.build_key(_src()))  # new round
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
     # transcript 顺序即 ord 顺序，且跨轮严格递增

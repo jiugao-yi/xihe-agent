@@ -25,7 +25,7 @@ superseded_by: []
 
 # 三端会话打通——hub-and-spoke 架构定调（未实施）
 
-> **状态：方案定调，未实施。** 2026-10-22 会话内多轮锤炼定稿（用户连续质询驱动：统一进程 → bot 免重启热插拔 → 桥进程分离 → workspace/并发语义 → 通信方式）。动手改造前以本页为准，实施后转为 change 页 + 本页订正。
+> **状态：方案定调，未实施。** 2026-10-22 会话内多轮锤炼定稿（用户连续质询驱动：统一进程 → bot 免重启热插拔 → 桥进程分离 → workspace/并发语义 → 通信方式）。2026-11-26 二轮设计增量（多端同见同续/企微 bind 语义/包布局）补入「设计增量（2026-11-26 二轮）」节。动手改造前以本页为准，实施后转为 change 页 + 本页订正。
 
 ## 摘要
 
@@ -129,3 +129,63 @@ superseded_by: []
 - [[0048_sessions-messages-reset]] — 会话数据模型（绑定存储落点）
 - [[0052_three-mode-architecture]] — 三模式调用架构（runtime 抽取的基线）
 - [[0056_wecom-aibot-card-protocol]] — 企微长连接协议实测（桥的平台侧）
+
+
+## 设计定稿（2026-11-26 三轮——推翻二轮绑定设计，会话模型重构）
+
+二轮方案（bind_session_key 字段 / 独立绑定表 / conv_bindings 两表）全部废弃：绑定存进会话行或建关系实体都是把"入口的指认动作"错置为"会话的属性"。三轮由「三端共享缺什么」倒推——**现有 source→key→session_id 体系完备，唯一缺口是入口的 source 构造**。
+
+### 缺口分析（结论：存储层零缺陷）
+
+```
+SessionSource(platform, chat_id, ...) ──确定性──▶ session_key ──▶ session_id/轮次
+transcript/trace/title/记忆/队列 全按 key 归档（平台无关，现成）
+```
+
+缺口仅两个，都在入口：① key 烙死 platform（同一对话各端 key 必不同）；② "这一端对应哪个对话"的指认无载体。**不缺**的：共享历史检索、轮次队列（Phase 1 runtime 归一）、记忆/工作空间（按 key）。
+
+### sessions 表瘦身（用户定调）
+
+删五列：`platform / chat_id / user_id / chat_type / origin`。理由：三端共享后"会话从哪端来"是**入口的事**不是会话属性——投递地址、平台限制在入口映射层解决。sessions 表只回答"有哪些对话、每轮在哪"：session_key（唯一身份）+ session_id + title/model/reset 元数据。origin 的消费者（重建 source）转移：source 只在**入口**构造完再进 get_or_create_session，行内不再存档。
+
+### session_key 策略：去 platform 烙印
+
+key 不再拼 platform 段（`agent:main:{chat_type}:{对话标识}`）。共享语义 = **指认后才归一，自然开不合并**：企微/桌面/CLI 未指认时各落各 key（各自的对话标识空间，防跨端 id 撞车）；任一端显式指认同一对话后，两端入口构造出同一 source → 同一 key → 同一会话。build_session_key 保留"确定性投影"性质，换字母表。
+
+### 入口映射（每端一层，仅企微必须）
+
+| 端 | 映射 | 理由 |
+|---|---|---|
+| 企微 | **chat_id → session_key（必须，数据表）** | chat_id 是外部标识（不可控）+ /bind 可重指（多对一可变关系） |
+| 桌面 | **无映射表** | conv_id 自 mint 即对话标识，key=f(conv_id) 确定性转换（转换函数不是映射）；绑定 = conv 上存指向（仅绑定过的 conv 有） |
+| CLI | **无映射** | --session / /resume 直接给 key |
+
+### 多端同收响应：订阅组广播（投递层改造，agent 零改动）
+
+现状 `_conv_sockets: {conv_id: ws}` 单 socket 定向 → 改 **`_subscribers: {session_key: set[conn]}`** 订阅组：
+
+- 事件流循环按 turn 的 session_key 分发，逐个 `_safe_send`，单连接死只摘自己
+- 桌面 attach 即订阅（多窗口/重连天然支持）；桥 = 订阅组里的一员（一条 WS 连 hub，代表平台全部会话）
+- **端点过滤**：stream_delta 桌面/CLI 逐字流，桥只做企微时间线帧（4000 字/无代码块，按端能力降级——三模式规则落在桥的翻译层）；tool/approval/clarify/complete 三端各渲染；**成文 final 桥投递到 origin chat_id（发起端必达）**，桌面断线重连拉 transcript 补现（现成）
+- 多端同发消息：per-**session_key** 回合队列串行（Phase 1 runtime，锁粒度从 per-conv 改 per-key），turn_start 广播全组
+- 审批单点裁决：MidturnHub 在 hub，三端卡片都是它的 UI 面，谁先答谁生效
+
+### 桌面/企微/CLI 会话选择
+
+- CLI：/resume 放开 platform 过滤 + 按标签注平台来源 + --session <key> 直达（入口本地，零协议）
+- 企微：/bind slash 命令（列表数据源=GET /convs scope=all；bind 写 chat_id→key 映射；切换=重指；仅私聊；锚 chat_id）
+- 桌面：绑定=conv 指认（serve 端点），列表 scope=all 可选企微会话"用新 conv 打开"
+
+### 代码包布局（不变，二轮定稿维持）
+
+src/gateway/bridges/（桥进程）+ platforms/（纯协议库）+ serve/（hub，增 platforms_admin/runtime）+ src/cli/client.py；serve 不提级（运行时角色非包层级角色）。
+
+### 实施顺序（全量）
+
+1. **回退**二轮试改的 bind_session_key 三文件痕迹（已确认废弃）
+2. **store 层**：sessions DDL 删五列 + SessionEntry/get_entry/_save_entry/list_sessions 瘦身（去 origin 重建路径）
+3. **key 策略**：build_session_key 去 platform 段；get_or_create_session 改接受入口构造完的 source/key
+4. **serve 投递层**：_conv_sockets → _subscribers 按 key 订阅组广播
+5. **CLI**：/resume 放开过滤 + --session 直达
+6. **企微**：chat_id→key 映射层（先 hub 侧存储 + bot 消息链查映射；桥化在 Phase 1）
+7. 测试：绑定读写/跨端同 key/广播分发/CLI 直达；全量 pytest

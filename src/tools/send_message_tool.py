@@ -1,240 +1,82 @@
-"""Send message tool — proactive messaging and media delivery to chats."""
+"""Send tools — the agent's delivery face for rich-media output.
 
+The ONLY real scenario: the turn's deliverable is a file/image and the
+conversation's channel can carry it — the tools deliver to the CURRENT
+conversation, address-free. Which chat that is gets resolved inside
+delivery (binding table / hub endpoint) — the model never sees, holds,
+or guesses an address. Plain-text replies are the turn result itself;
+there is no send_message (double-delivery of text).
+"""
 import logging
-import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
-from tools import registry, tool_error, tool_result
+
+from core.protocols import delivery
+from tools import registry, tool_result, tool_error
 
 logger = logging.getLogger(__name__)
 
-# Annotation-only use — platforms/__init__ eagerly imports every adapter
-# (wecom→websockets chain, ~870ms), which load_all_tools must not pay.
-if TYPE_CHECKING:
-    from gateway.platforms.base import BasePlatformAdapter
-
-_adapter: Optional["BasePlatformAdapter"] = None
-_main_loop: Optional[object] = None
-
-# Thread-safe per-conversation buckets for media that should be sent to the
-# sender's own chat after the agent's chat() call returns. Bucketed by
-# chat_id (the delivery target), NOT session_key: delegate/specialist children
-# have their own session key but deliver into the parent conversation's chat,
-# and the end-of-turn drain only knows the conversation's chat_id. Distinct
-# conversations have distinct chat_ids, so concurrent turns never take each
-# other's pending media.
-_pending_media_lock = threading.Lock()
-_pending_media: dict[str, list[dict]] = {}
-
-
-def _queue_pending_media(chat_id: str, item: dict) -> None:
-    with _pending_media_lock:
-        _pending_media.setdefault(chat_id or "default", []).append(item)
-
-
-def get_pending_media(chat_id: str) -> list[dict]:
-    """Return and clear THIS conversation's pending media. Called by the
-    gateway after chat() — draining one conversation must never take
-    another's."""
-    with _pending_media_lock:
-        items = _pending_media.get(chat_id or "default", [])
-        _pending_media[chat_id or "default"] = []
-    return items
-
-
-def set_adapter(adapter):
-    global _adapter
-    _adapter = adapter
-
-
-def set_loop(loop):
-    global _main_loop
-    _main_loop = loop
-
-
-def _check_send_message() -> bool:
-    return _adapter is not None
-
 
 def _check_media_send() -> bool:
-    """Media/file delivery needs an adapter that can carry attachments — the
-    gateway platforms do; serve's text-only conversation bridge does not."""
-    return _adapter is not None and bool(getattr(_adapter, "supports_media", False))
+    return delivery.channel_supports_media()
 
 
-def _run_async(coro, timeout: float = 30.0):
-    """Run an async coroutine from a sync worker thread via the main event loop."""
-    import asyncio
-
-    loop = _main_loop
-    if loop and loop.is_running():
-        future = asyncio.run_coroutine_threadsafe(coro, loop)
-        return future.result(timeout=timeout)
-
-    try:
-        current_loop = asyncio.get_running_loop()
-        if current_loop and current_loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(coro, current_loop)
-            return future.result(timeout=timeout)
-    except RuntimeError:
-        pass
-
-    return asyncio.run(coro)
-
-
-def _send_message(args: dict, **kw) -> str:
-    chat_id = args.get("chat_id", "")
-    message = args.get("message", "")
-    if not chat_id or not message:
-        return tool_error("chat_id and message are required")
-
-    if not _adapter:
-        return tool_error("Platform adapter not available")
-
-    try:
-        _run_async(_adapter.send(chat_id, message))
-        logger.info("Proactive message sent to %s", chat_id)
-        return tool_result(success=True, chat_id=chat_id)
-    except Exception as e:
-        logger.exception("Failed to send message")
-        return tool_error(f"Failed to send message: {e}")
+def _resolve_path(value: str) -> str | None:
+    """Local paths resolve against cwd (absolute/URL pass through); None =
+    not found."""
+    if value.startswith(("http://", "https://")):
+        return value
+    p = Path(value).expanduser()
+    if not p.is_absolute():
+        p = (Path.cwd() / p).resolve()
+    if not p.exists():
+        return None
+    return str(p)
 
 
 def _send_image(args: dict, **kw) -> str:
-    """Send an image to the current chat or a specific chat.
-
-    For the current conversation: adds to a pending media queue that
-    the gateway drains after chat() returns. No async needed in tool.
-
-    For other chats: schedules the async send via the main event loop.
-    """
     context = kw.get("context", {}) or {}
-    chat_id = args.get("chat_id") or context.get("chat_id", "")
+    session_key = context.get("session_key", "")
     image_path = args.get("image_path", "")
     caption = args.get("caption", "")
 
-    logger.info("send_image called: path=%s chat_id=%s", image_path, chat_id)
-
     if not image_path:
         return tool_error("image_path is required")
+    resolved = _resolve_path(image_path)
+    if resolved is None:
+        return tool_error(f"File not found: {image_path}")
+    image_path = resolved
+    if not session_key:
+        return tool_error("conversation context missing (session_key)")
 
-    if not image_path.startswith(("http://", "https://")):
-        p = Path(image_path).expanduser()
-        if not p.is_absolute():
-            p = (Path.cwd() / p).resolve()
-        if not p.exists():
-            return tool_error(f"File not found: {p}")
-        image_path = str(p)
-        logger.info("Resolved image path: %s", image_path)
-
-    current_chat = context.get("chat_id", "")
-    is_current_chat = (not chat_id) or (chat_id == current_chat)
-    logger.info("is_current_chat=%s chat_id=%s current_chat=%s", is_current_chat, chat_id, current_chat)
-
-    if is_current_chat:
-        _queue_pending_media(context.get("chat_id", ""), {
-            "type": "image",
-            "path": image_path,
-            "caption": caption,
-            "reply_to_msg_id": context.get("msg_id", ""),
-        })
-        logger.info("Image queued for current chat: %s", image_path)
-        return tool_result(success=True, image_path=image_path,
-                           note="Image will be sent after response")
-    else:
-        if not _adapter:
-            return tool_error("Platform adapter not available")
-        if not hasattr(_adapter, 'send_image'):
-            return tool_error("Current platform does not support sending images")
-
-        try:
-            result = _run_async(_adapter.send_image(chat_id, image_path, caption=caption))
-            success = getattr(result, 'success', False)
-            if success:
-                logger.info("Image sent to %s: %s", chat_id, image_path)
-                return tool_result(success=True, chat_id=chat_id, image_path=image_path)
-            else:
-                error = getattr(result, 'error', 'unknown error')
-                logger.warning("Image send failed: %s", error)
-                return tool_error(f"Failed to send image: {error}")
-        except Exception as e:
-            logger.exception("Failed to send image")
-            return tool_error(f"Failed to send image: {e}")
+    ok, error = delivery.deliver_to_conversation(
+        session_key, "image", image_path=image_path, caption=caption)
+    if not ok:
+        return tool_error(f"Failed to send image: {error}")
+    logger.info("Image delivered to conversation %s: %s", session_key, image_path)
+    return tool_result(success=True, image_path=image_path)
 
 
 def _send_file(args: dict, **kw) -> str:
-    """Send a file to the current chat (queued for the gateway to drain after
-    chat() returns) or a specific chat (direct adapter send_document)."""
     context = kw.get("context", {}) or {}
-    chat_id = args.get("chat_id") or context.get("chat_id", "")
+    session_key = context.get("session_key", "")
     file_path = args.get("file_path", "")
     caption = args.get("caption", "")
 
     if not file_path:
         return tool_error("file_path is required")
+    resolved = _resolve_path(file_path)
+    if resolved is None:
+        return tool_error(f"File not found: {file_path}")
+    file_path = resolved
+    if not session_key:
+        return tool_error("conversation context missing (session_key)")
 
-    p = Path(file_path).expanduser()
-    if not p.is_absolute():
-        p = (Path.cwd() / p).resolve()
-    if not p.exists():
-        return tool_error(f"File not found: {p}")
-    file_path = str(p)
-
-    current_chat = context.get("chat_id", "")
-    is_current_chat = (not chat_id) or (chat_id == current_chat)
-
-    if is_current_chat:
-        _queue_pending_media(context.get("chat_id", ""), {
-            "type": "file",
-            "path": file_path,
-            "caption": caption,
-            "reply_to_msg_id": context.get("msg_id", ""),
-        })
-        return tool_result(success=True, file_path=file_path,
-                           note="File will be sent after response")
-
-    if not _adapter:
-        return tool_error("Platform adapter not available")
-    if not hasattr(_adapter, 'send_document'):
-        return tool_error("Current platform does not support sending files")
-
-    try:
-        result = _run_async(_adapter.send_document(chat_id, file_path, caption=caption))
-        success = getattr(result, 'success', False)
-        if success:
-            return tool_result(success=True, chat_id=chat_id, file_path=file_path)
-        error = getattr(result, 'error', 'unknown error')
+    ok, error = delivery.deliver_to_conversation(
+        session_key, "document", file_path=file_path, caption=caption)
+    if not ok:
         return tool_error(f"Failed to send file: {error}")
-    except Exception as e:
-        logger.exception("Failed to send file")
-        return tool_error(f"Failed to send file: {e}")
+    return tool_result(success=True, file_path=file_path)
 
-
-registry.register(
-    name="send_message",
-    schema={
-        "type": "function",
-        "function": {
-            "name": "send_message",
-            "description": (
-                "Send a message to a specific chat or user proactively. "
-                "Use when you need to notify someone or send results to another conversation."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "chat_id": {"type": "string", "description": "Target chat ID or user ID"},
-                    "message": {"type": "string", "description": "Message content to send"},
-                },
-                "required": ["chat_id", "message"],
-            },
-        },
-    },
-    handler=lambda args, **kw: _send_message(args, **kw),
-    check_fn=_check_send_message,
-    toolset="communication",
-    subagent_blocked=True,
-)
 
 registry.register(
     name="send_image",
@@ -243,9 +85,8 @@ registry.register(
         "function": {
             "name": "send_image",
             "description": (
-                "Send an image to the current chat or a specific chat. "
-                "Supports local file paths (e.g., C:\\Users\\xxx\\Desktop\\image.png) or URLs. "
-                "If chat_id is not provided, sends to the current conversation."
+                "Deliver an image to the CURRENT conversation. "
+                "Supports local file paths or URLs."
             ),
             "parameters": {
                 "type": "object",
@@ -253,10 +94,6 @@ registry.register(
                     "image_path": {
                         "type": "string",
                         "description": "Local file path or URL of the image to send"
-                    },
-                    "chat_id": {
-                        "type": "string",
-                        "description": "Target chat ID (optional, uses current chat if not provided)"
                     },
                     "caption": {
                         "type": "string",
@@ -281,11 +118,10 @@ registry.register(
         "function": {
             "name": "send_file",
             "description": (
-                "Send a local file (document/archive/office doc/audio/video/any "
-                "non-image file) to the current chat or a specific chat as a "
-                "file attachment. For images prefer send_image (inline preview); "
-                "for rendered charts/diagrams prefer image_render + send_image. "
-                "If chat_id is not provided, delivers after the current reply."
+                "Deliver a local file (document/archive/office doc/audio/video/any "
+                "non-image file) to the CURRENT conversation as an attachment. "
+                "For images prefer send_image (inline preview); for rendered "
+                "charts/diagrams prefer image_render + send_image."
             ),
             "parameters": {
                 "type": "object",
@@ -293,10 +129,6 @@ registry.register(
                     "file_path": {
                         "type": "string",
                         "description": "Absolute or cwd-relative path of the local file to send"
-                    },
-                    "chat_id": {
-                        "type": "string",
-                        "description": "Target chat ID (optional, uses current chat if not provided)"
                     },
                     "caption": {
                         "type": "string",

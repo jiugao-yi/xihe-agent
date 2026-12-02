@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""serve 记忆端点（gateway/serve/knowledge.py），以普通函数直调。
+"""serve 记忆端点（serve/knowledge.py），以普通函数直调。
 
 存储为 memories 表（经 get_db() 直调;conftest 隔离单例）——文件时代的
 corrupt-store/backup 契约随存储换底退役：表无解析错误面，行级事务替代
@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from gateway.serve import knowledge
+from serve import knowledge
 from core.session import get_db, memory_store
 
 
@@ -196,7 +196,7 @@ def test_get_kbs_missing_root(tmp_path, monkeypatch):
 
 def test_add_routes_smoke():
     from aiohttp import web
-    from gateway.serve import knowledge
+    from serve import knowledge
     app = web.Application()
     knowledge.add_routes(app.router)
     # add_get also registers HEAD per route — assert on paths, not counts

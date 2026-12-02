@@ -62,6 +62,9 @@ class SendResult:
     success: bool
     error: str = ""
     message_id: str = ""
+    degraded: bool = False  # delivered via a fallback transport (plain text
+                            # instead of stream/edit) — callers stop per-frame
+                            # sends when they see this
 
 
 # Type alias for the message callback
@@ -136,11 +139,12 @@ class BasePlatformAdapter(ABC):
                   reply_to_msg_id: str = None) -> SendResult:
         """Send a text message to a chat."""
 
-    async def send_image(self, chat_id: str, image_url: str,
+    async def send_image(self, chat_id: str, image_path: str,
                          caption: str = None,
                          reply_to_msg_id: str = None) -> SendResult:
-        """Send an image. Default: send URL as text."""
-        text = f"{caption}\n{image_url}" if caption else image_url
+        """Send an image (local path or URL — same param name as the delivery
+        kind table). Default: send as text."""
+        text = f"{caption}\n{image_path}" if caption else image_path
         return await self.send(chat_id, text, reply_to_msg_id=reply_to_msg_id)
 
     async def send_voice(self, chat_id: str, audio_path: str,
@@ -163,7 +167,17 @@ class BasePlatformAdapter(ABC):
     async def _emit_message(self, event: MessageEvent):
         """Invoke the message callback — subclasses call this on inbound messages."""
         if self._on_message:
+            import logging
+            logging.getLogger(__name__).info(
+                "%s: emitting message chat=%r (handler=%s)",
+                self.name, event.chat_id,
+                getattr(self._on_message, "__qualname__",
+                        type(self._on_message).__name__))
             await self._on_message(event)
+        else:
+            import logging
+            logging.getLogger(__name__).warning(
+                "%s: inbound message but NO _on_message handler", self.name)
 
     def set_interrupt_handler(self, handler: MessageCallback) -> None:
         """Register the out-of-band interrupt handler (called by the gateway).

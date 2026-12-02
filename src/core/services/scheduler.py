@@ -13,7 +13,6 @@ Injectables (duck-typed, never imports the gateway layer):
 """
 
 
-import asyncio
 import json
 import logging
 import os
@@ -24,7 +23,6 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta
-from pathlib import Path
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -94,17 +92,6 @@ def clear_cancel_flag(session_key: str) -> None:
 def set_platform_adapter(adapter):
     global _platform_adapter
     _platform_adapter = adapter
-
-
-_main_loop: "asyncio.AbstractEventLoop | None" = None
-
-
-def set_main_loop(loop) -> None:
-    """Capture the gateway/serve event loop. Scheduler threads run loopless —
-    asyncio.run there builds a throwaway loop whose futures never resolve
-    cross-loop, stalling every adapter send."""
-    global _main_loop
-    _main_loop = loop
 
 
 def _inject_agent(agent):
@@ -556,20 +543,17 @@ def _compute_next_run(schedule: dict, last_run_at: Optional[str] = None) -> str 
 
 
 # --- delivery channels -------------------------------------------------------
-# Outbound-only senders ("快递"): narrow contract — `async def send(target,
-# message) -> bool`. Deliberately NOT named *Adapter — that suffix is
-# reserved for BasePlatformAdapter subclasses (full-duplex platform
-# residents, gateway mode). The legacy single-adapter stays as the routing
-# fallback so gateway behavior is untouched.
-_channels: dict[str, Any] = {}
+# Outbound senders live in ONE registry: core.protocols.delivery (bridges
+# register on attach, serve registers its conversation channel at boot).
+# scheduler routes cron delivery through it by platform name; the legacy
+# single-adapter below stays as the embedded-gateway fallback.
 
 
 def register_channel(name: str, sender: Any) -> None:
-    """Register an outbound channel under a routing name. Multiple names may
-    point at one sender — serve registers its DesktopChannel as both
-    "desktop" and "serve" (its conversation platform), so `deliver: origin`
-    on desktop-created jobs routes to the desktop client."""
-    _channels[name] = sender
+    """Re-export: registers into the delivery registry (see
+    core.protocols.delivery.register_channel)."""
+    from core.protocols.delivery import register_channel as _reg
+    _reg(name, sender)
 
 
 def _resolve_delivery_targets(job: dict) -> list:
@@ -613,15 +597,17 @@ def _resolve_delivery_target(job: dict) -> dict | None:
 
 
 def _send_to_chat(target: dict, message: str) -> bool:
-    """Route one message to its target: a registered channel first, else the
-    legacy gateway adapter. Called from scheduler threads; the coroutine is
-    driven onto whatever loop is live (serve/gateway event loop), with a
-    bounded wait so per-target failure is observable."""
+    """Route one message to its target: the delivery registry first (by
+    platform name), else the legacy gateway adapter. Called from scheduler
+    threads; run_via_loop crosses onto the live event loop with a bounded
+    wait so per-target failure is observable."""
+    from core.protocols import delivery
     platform = str(target.get("platform"))
     chat_id = str(target.get("chat_id"))
     if not chat_id:
         return False
-    sender = _channels.get(platform)
+    with delivery._channels_lock:
+        sender = delivery._channels.get(platform)
     # Channels promise `send -> bool`. The legacy adapter does NOT (returns
     # None on success) — for it, "didn't raise" stays the success signal.
     as_bool = sender is not None
@@ -631,19 +617,8 @@ def _send_to_chat(target: dict, message: str) -> bool:
         logger.warning("No channel/adapter for '%s' — not delivered", platform)
         return False
     try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is None and _main_loop is not None and _main_loop.is_running():
-            loop = _main_loop
-        if loop and loop.is_running():
-            fut = asyncio.run_coroutine_threadsafe(
-                sender.send(chat_id, message), loop
-            )
-            result = fut.result(timeout=15)
-        else:
-            result = asyncio.run(sender.send(chat_id, message))
+        result = delivery.run_via_loop(sender.send(chat_id, message),
+                                       timeout=15)
         return bool(result) if as_bool else True
     except Exception as e:
         logger.error("Delivery to %s:%s failed: %s", platform, chat_id, e)
@@ -651,30 +626,33 @@ def _send_to_chat(target: dict, message: str) -> bool:
 
 
 def _send_card_to_chat(target: dict, card: dict) -> bool:
-    """Send a relay card when the delivery channel supports it (gateway
-    WeCom adapter). Same thread→loop crossing as _send_to_chat."""
+    """Send a relay card through the delivery registry (a bridge channel
+    carries it to the platform); the legacy gateway adapter stays as the
+    embedded-mode fallback."""
+    from core.protocols import delivery
+    chat_id = str(target.get("chat_id"))
+    platform = str(target.get("platform"))
+    if not chat_id:
+        return False
+    with delivery._channels_lock:
+        channel = delivery._channels.get(platform)
+    if channel is not None and hasattr(channel, "send_card"):
+        try:
+            ok, _err = delivery._deliver_card(channel, chat_id, card)
+            return ok
+        except Exception as e:
+            logger.error("Card delivery to %s:%s failed: %s", platform,
+                         chat_id, e)
+            return False
     sender = _platform_adapter
     if sender is None or not hasattr(sender, "send_card"):
         return False
-    chat_id = str(target.get("chat_id"))
-    if not chat_id:
-        return False
     try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop is None and _main_loop is not None and _main_loop.is_running():
-            loop = _main_loop
-        coro = sender.send_card(chat_id, card)
-        if loop and loop.is_running():
-            result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=15)
-        else:
-            result = asyncio.run(coro)
+        result = delivery.run_via_loop(sender.send_card(chat_id, card),
+                                       timeout=15)
         return bool(getattr(result, "success", False))
     except Exception as e:
-        logger.error("Card delivery to %s:%s failed: %s",
-                     target.get("platform"), chat_id, e)
+        logger.error("Card delivery to %s:%s failed: %s", platform, chat_id, e)
         return False
 
 
@@ -707,59 +685,55 @@ def _deliver_result(job: dict, content: str) -> None:
 
 def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, Callable | None]":
     """Build approval callbacks that surface this job's approval cards on its
-    delivery chat (gateway adapter). Returns (request_cb, result_cb); both None
-    when the job has no delivery channel — the agent then keeps the unattended
-    behavior (ask → immediate deny instead of waiting out the timeout).
+    delivery chat. Card channel (bridge via the delivery registry, legacy
+    adapter in embedded gateway mode) pushes the card; clicks come back as
+    approve frames to the hub's active-agent registry (the cron turn is
+    registered there while it runs). Text y/n/a fallback rides the same
+    delivery channel — serve's steer resolution folds it onto the pending
+    approval. Returns (request_cb, result_cb); both None when the job has
+    no delivery channel — the agent then keeps the unattended behavior
+    (ask → immediate deny instead of waiting out the timeout).
     """
+    from core.protocols import delivery
     target = _resolve_delivery_target(job)
-    if not target or not _platform_adapter:
+    if not target:
         return None, None
-    # 路由表按实际投递的通道登记：回复永远从这张适配器回来，deliver 里
-    # 写的平台名（platform:chat_id 形式）与回复所在的通道未必一致。
-    platform = str(getattr(_platform_adapter, "name", target["platform"]))
+    platform = str(target["platform"])
     chat_id = str(target["chat_id"])
     job_name = job.get("name", job.get("id", "?"))
+    with delivery._channels_lock:
+        channel = delivery._channels.get(platform)
+    card_capable = (channel is not None and hasattr(channel, "send_card")) \
+        or (channel is None and _platform_adapter is not None
+            and hasattr(_platform_adapter, "send_card"))
+    if not card_capable:
+        # Text-only channel: y/n/a still works via the delivery target (the
+        # bridge folds verdicts onto the pending approval through steer).
+        if channel is None and _platform_adapter is None:
+            return None, None
 
     def _request(info: dict) -> None:
-        from core.support.approvals import register_card, register_pending
+        from core.support.approvals import encode_task_id
         card_id = str(info.get("id") or "")
-        resolve = (lambda choice, _id=card_id:
-                   agent.resolve_approval(
-                       _id, approved=choice is not False,
-                       always=choice == "always"))
-        # 卡片优先（按钮直达）；文本 y/n/a 通道并存兜底——两条路由同一
-        # resolve，谁先到谁裁决，MidturnHub 按状态幂等。
-        card_sent = False
-        if hasattr(_platform_adapter, "send_card"):
+        summary = f"[定时任务: {job_name}] {info.get('summary', '')}"
+        if card_capable:
             from gateway.platforms.wecom import build_approval_card
-            summary = f"[定时任务: {job_name}] {info.get('summary', '')}"
-            # task_id 用连字符编码——实测冒号使卡片静默不渲染
             card_sent = _send_card_to_chat(
                 {"platform": platform, "chat_id": chat_id},
-                build_approval_card(summary, f"approval-{card_id}"))
-        if card_sent:
-            register_card("approval", card_id, resolve,
-                          meta={"summary": summary})
-        register_pending(
-            platform, chat_id, info["id"],
-            lambda approved, always, _id=info["id"]:  # type: ignore[misc]  # 位置签名由 approvals.register_pending 约定
-                agent.resolve_approval(_id, approved, always=always))
-        if not card_sent:
-            card = (f"[定时任务: {job_name}] ⚠️ 需要人工确认\n"
-                    f"{info.get('summary', '')}\n"
-                    "回复 y 批准本次 / n 拒绝 / a 总是允许")[:4000]
-            if not _send_to_chat({"platform": platform, "chat_id": chat_id}, card):
-                # 卡片没送到就没有确认通道：抛错让 request_approval 立即拒绝，
-                # 不空等超时
-                raise RuntimeError(f"approval card delivery failed ({chat_id})")
+                build_approval_card(summary, encode_task_id("approval", card_id)))
+            if card_sent:
+                return
+            logger.warning("Job '%s': card send failed — falling back to "
+                           "text approval", job.get("id"))
+        card = (f"[定时任务: {job_name}] ⚠️ 需要人工确认\n"
+                f"{info.get('summary', '')}\n"
+                "回复 y 批准本次 / n 拒绝 / a 总是允许")[:4000]
+        if not _send_to_chat({"platform": platform, "chat_id": chat_id}, card):
+            # 卡片没送到就没有确认通道：抛错让 request_approval 立即拒绝，
+            # 不空等超时
+            raise RuntimeError(f"approval card delivery failed ({chat_id})")
 
     def _result(info: dict, approved: bool, reason: str) -> None:
-        from core.support.approvals import unregister_card, unregister_pending
-        unregister_pending(platform, chat_id, str(info.get("id") or ""))
-        card_id = str(info.get("id") or "")
-        disposition = unregister_card("approval", card_id)
-        if disposition == "clicked":
-            return  # 卡面终态已在点击事件 5 秒窗口内就地更新
         verdict = "✅ 已批准" if approved else "❌ 已拒绝"
         _send_to_chat({"platform": platform, "chat_id": chat_id},
                       f"[定时任务: {job_name}] {verdict}（{reason}）")
@@ -904,7 +878,7 @@ def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | Non
         "[SYSTEM: You are running as a scheduled cron job. "
         "Execute the task efficiently and respond with the final answer directly. "
         "Your final text response will be automatically delivered to the user — "
-        "do NOT use send_message. "
+        "do not try to send the result via tools; reply with the final answer directly. "
         "If nothing new to report, respond with exactly \"[SILENT]\". "
         "Be concise — avoid unnecessary tool calls.]\n\n"
     )
@@ -932,6 +906,12 @@ def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | Non
         _active_sessions[job_id] = session_key
         _active_agents[job_id] = agent
 
+    # Register in the turn-control plane so approve/clarify/interrupt frames
+    # from any endpoint reach the cron turn the same way they reach serve
+    # turns (a cron job's chat turn resolves like any other).
+    from core.agent import turn_control
+    turn_control.register_active_agent(session_key, agent)
+
     try:
         from core.session import SessionSource
         cron_source = SessionSource(platform="cron", chat_id=session_key, chat_type="dm")
@@ -940,10 +920,12 @@ def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | Non
             user_message=full_prompt,
             approval_key=f"cron_job:{job_name}",
             callbacks=callbacks,
+            session_kind="cron",
         )
     except Exception as e:
         exc = e
     finally:
+        turn_control.unregister_active_agent(session_key, agent)
         with _lock:
             _active_sessions.pop(job_id, None)
             _active_agents.pop(job_id, None)

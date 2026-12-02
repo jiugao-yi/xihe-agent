@@ -1,14 +1,16 @@
 # -*- coding: utf-8 -*-
-"""P1：通道路由层（ChannelSender 注册表）与多目标 deliver。
+"""P1：通道路由层（delivery 注册表）与多目标 deliver。
 
-通道 = 纯出站"快递"（窄契约 async send），按目标 platform 名路由；网关
-适配器保留为兜底，gateway 行为零改动。多目标投递的部分失败不判死任务。
+通道 = 纯出站"快递"（窄契约 async send），按目标 platform 名路由到
+core.protocols.delivery 的注册表（scheduler 不再自建）；网关适配器保留
+为兜底，gateway 行为零改动。多目标投递的部分失败不判死任务。
 """
 import asyncio
 
 import pytest
 
 import core.services.scheduler as sched
+from core.protocols import delivery
 
 
 class FakeChannel:
@@ -25,7 +27,7 @@ class FakeChannel:
 
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
-    monkeypatch.setattr(sched, "_channels", {})
+    monkeypatch.setattr(delivery, "_channels", {})
     monkeypatch.setattr(sched, "_platform_adapter", None)
 
 

@@ -107,16 +107,28 @@ function isBinary(buf: Buffer): boolean {
   return false
 }
 
-// Plaintext workspace store. Mirrors the ~/.xihe-agent/ convention so it sits
-// next to the agent's data root and is easy to find/edit by hand:
-//   ~/.xihe-desktop/workspaces.json
-//   { "workspaces": [{id,name,workdir}], "convWorkspace": {convId: wsId},
-//     "windows": [{id, workspaceId, convId, tabs, active}] }
+// Window-layout store (desktop-local; the workspace registry and conversation
+// bindings live on the SERVE side — sessions.db is their durable home):
+//   ~/.xihe-desktop/windows.json
+//   { "windows": [{id, workspaceId, convId, tabs, active}] }
 function workspaceStoreDir(): string {
   return desktopDataDir()
 }
-function workspaceStorePath(): string {
-  return join(workspaceStoreDir(), 'workspaces.json')
+function windowsStorePath(): string {
+  return join(workspaceStoreDir(), 'windows.json')
+}
+
+/** The serve hub's workspace registry (allowed write roots come from there —
+ * sessions.db is the durable home of workspaces, not this desktop's file). */
+async function serveWorkspaces(): Promise<{ workdir?: unknown }[]> {
+  try {
+    const r = await net.fetch('http://127.0.0.1:7788/workspaces')
+    if (!r.ok) return []
+    const data = (await r.json()) as { workspaces?: unknown }
+    return Array.isArray(data.workspaces) ? (data.workspaces as { workdir?: unknown }[]) : []
+  } catch {
+    return []
+  }
 }
 
 // Desktop-local settings, same plaintext convention:
@@ -167,33 +179,28 @@ async function writeSettings(
 }
 
 // Workspace-root sandbox — confines DESTRUCTIVE writes to a known workspace.
-// Roots are the authoritative workdirs from workspaces.json, realpath-resolved
+// Roots are the authoritative workdirs from the serve workspace registry, realpath-resolved
 // on each call so add/remove are honoured. realpath() on both sides defeats
 // symlink/junction escapes; a not-yet-existing target resolves via its parent.
 
 type FsFailReason = 'outsideWorkspace' | 'exists' | 'notFound' | 'io'
 export type FsResult = { ok: true } | { ok: false; reason: FsFailReason }
 
-/** Realpath-resolved workdirs of every workspace (existing dirs only). */
+/** Realpath-resolved workdirs of every workspace (existing dirs only) — from
+ * the serve registry (its durable home). */
 async function allowedRoots(): Promise<string[]> {
-  try {
-    const raw = await fs.readFile(workspaceStorePath(), 'utf8')
-    const parsed = JSON.parse(raw) as { workspaces?: { workdir?: unknown }[] }
-    if (!Array.isArray(parsed.workspaces)) return []
-    const roots: string[] = []
-    for (const w of parsed.workspaces) {
-      const wd = w?.workdir
-      if (typeof wd !== 'string' || !wd) continue
-      try {
-        roots.push(await fs.realpath(wd))
-      } catch {
-        // root itself missing — can't write under it; skip
-      }
+  const workspaces = await serveWorkspaces()
+  const roots: string[] = []
+  for (const w of workspaces) {
+    const wd = w?.workdir
+    if (typeof wd !== 'string' || !wd) continue
+    try {
+      roots.push(await fs.realpath(wd))
+    } catch {
+      // root itself missing — can't write under it; skip
     }
-    return roots
-  } catch {
-    return []
   }
+  return roots
 }
 
 /** `relative(root, real)` not escaping upward and not absolute → inside. */
@@ -285,30 +292,15 @@ function registerIpc(): void {
   // did-finish-load (pushed events aren't reliably delivered until then).
   ipcMain.handle('xihe:status', () => supervisor?.snapshot() ?? null)
 
-  // Missing/corrupt file → empty store; renderer never touches the fs.
-  ipcMain.handle('workspace:load', async () => {
+  // Window-layout store (workspace registry + bindings live on serve).
+  // Missing/corrupt file → empty; renderer never touches the fs.
+  ipcMain.handle('windows:load', async () => {
     try {
-      const raw = await fs.readFile(workspaceStorePath(), 'utf8')
-      const parsed = JSON.parse(raw) as { workspaces?: unknown; convWorkspace?: unknown }
-      const workspaces = Array.isArray(parsed.workspaces)
-        ? parsed.workspaces.filter(
-            (w): w is { id: string; name: string; workdir: string } =>
-              !!w &&
-              typeof w.id === 'string' &&
-              typeof w.name === 'string' &&
-              typeof w.workdir === 'string'
-          )
-        : []
-      const convWorkspace: Record<string, string> = {}
-      if (parsed.convWorkspace && typeof parsed.convWorkspace === 'object') {
-        for (const [k, v] of Object.entries(parsed.convWorkspace as Record<string, unknown>)) {
-          if (typeof v === 'string') convWorkspace[k] = v
-        }
-      }
+      const raw = await fs.readFile(windowsStorePath(), 'utf8')
+      const parsed = JSON.parse(raw) as { windows?: unknown }
       const windows: WindowState[] = []
-      const ws = (parsed as { windows?: unknown }).windows
-      if (Array.isArray(ws)) {
-        for (const w of ws) {
+      if (Array.isArray(parsed.windows)) {
+        for (const w of parsed.windows) {
           const rec = w as Partial<WindowState> | null
           if (!rec || typeof rec !== 'object' || typeof rec.id !== 'string') continue
           windows.push({
@@ -319,18 +311,18 @@ function registerIpc(): void {
           })
         }
       }
-      return { workspaces, convWorkspace, windows }
+      return { windows }
     } catch {
-      return { workspaces: [], convWorkspace: {}, windows: [] }
+      return { windows: [] }
     }
   })
 
   // Atomic write (tmp + rename) so a crash mid-write can't corrupt the file.
-  ipcMain.handle('workspace:save', async (_e, data: unknown) => {
+  ipcMain.handle('windows:save', async (_e, data: unknown) => {
     if (!data || typeof data !== 'object') return false
     try {
       await fs.mkdir(workspaceStoreDir(), { recursive: true })
-      const filePath = workspaceStorePath()
+      const filePath = windowsStorePath()
       const tmp = filePath + '.tmp'
       await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8')
       await fs.rename(tmp, filePath)

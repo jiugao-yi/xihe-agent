@@ -8,7 +8,7 @@ without touching a real OpenAI client (works under openai 1.x and 2.x alike).
 """
 import asyncio
 
-from gateway.serve import ServeApp
+from serve import ServeApp
 
 
 class FakeWs:
@@ -69,43 +69,46 @@ def _events(ws, etype):
 def test_send_missing_api_key_emits_ws_error():
     app = _make_app({"api_key": "", "model": "m"})  # create_agent raises
     ws = FakeWs()
-    asyncio.run(app._handle_send(ws, {"conv_id": "c1", "text": "hi"}))
+    asyncio.run(app._handle_send(ws, {"session_key": "agent:main:serve:dm:c1", "text": "hi"}))
     errors = _events(ws, "error")
     assert len(errors) == 1
-    assert errors[0]["conv_id"] == "c1"
+    assert errors[0]["session_key"] == "agent:main:serve:dm:c1"
     assert errors[0]["turn_id"]
     assert "api_key" in errors[0]["message"]
     assert "未配置" in errors[0]["message"]
     assert errors[0]["code"] == "api_key_missing"
-    assert app._active == {}
+    assert not app._tc._active_agents
 
 
 def test_send_agent_creation_failure_generic():
     app = _make_app({"api_key": "sk-x", "model": "m"})
     ws = FakeWs()
-    asyncio.run(app._handle_send(ws, {"conv_id": "c1", "text": "hi"}))
+    asyncio.run(app._handle_send(ws, {"session_key": "agent:main:serve:dm:c1", "text": "hi"}))
     errors = _events(ws, "error")
     assert len(errors) == 1
     assert "创建 agent 失败" in errors[0]["message"]
     assert errors[0]["code"] == "agent_create_failed"
-    assert app._active == {}
+    assert not app._tc._active_agents
 
 
 def test_complete_carries_api_error_reason():
     # openai 1.x path: construction succeeds, the first call 401s, chat()
     # RETURNS the error text with _last_exit_reason="api_error".
+    # Event routing is attach-driven: the endpoint's socket subscribes first
+    # (stream-side attach in production; the test registers directly).
     app = _make_app(
         {"api_key": "sk-x", "model": "m"},
         create_agent=lambda **kw: StubAgent("API error: Error code: 401 - bad key",
                                             "api_error"),
     )
     ws = FakeWs()
-    asyncio.run(app._handle_send(ws, {"conv_id": "c1", "text": "hi"}))
+    app._subscribers.setdefault("agent:main:serve:dm:c1", set()).add(ws)
+    asyncio.run(app._handle_send(ws, {"session_key": "agent:main:serve:dm:c1", "text": "hi"}))
     dones = _events(ws, "complete")
     assert len(dones) == 1
     assert dones[0]["reason"] == "api_error"
     assert dones[0]["text"].startswith("API error")
-    assert app._active == {}
+    assert not app._tc._active_agents
 
 
 def test_api_key_missing_message():

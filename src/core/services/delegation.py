@@ -185,7 +185,8 @@ def run_single_child(
             tool_result=_child_tool_result if parent_tool_result else None,
             span_event=_child_span_event,
         )
-        response = child.chat(source=source, user_message=goal, callbacks=chat_callbacks)
+        response = child.chat(source=source, user_message=goal,
+                             callbacks=chat_callbacks, session_kind="delegate")
 
         duration = round(time.monotonic() - child_start, 2)
 

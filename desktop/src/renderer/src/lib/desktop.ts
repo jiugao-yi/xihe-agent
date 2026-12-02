@@ -68,9 +68,9 @@ export interface WindowState {
 /** On-disk workspace store (~/.xihe-desktop/workspaces.json). Split by
  *  ownership: `workspaces`/`convWorkspace` are app-global ENTITIES (window-
  *  independent), `windows` is per-window VIEW state restored on boot. */
-export interface WorkspaceStore {
-  workspaces: Workspace[]
-  convWorkspace: Record<string, string>
+/** Desktop-local window layout (workspace registry + conversation bindings
+ *  live on serve — windows.json only keeps per-window view state). */
+export interface WindowStore {
   windows: WindowState[]
 }
 
@@ -190,9 +190,9 @@ export interface DesktopAPI {
   /** Plain-text read of the system clipboard — terminal paste. */
   clipReadText: () => Promise<string>
   /** Load the workspace store file (empty on missing/corrupt). */
-  workspaceLoad: () => Promise<WorkspaceStore>
+  windowsLoad: () => Promise<WindowStore>
   /** Persist the workspace store (atomic write). */
-  workspaceSave: (data: WorkspaceStore) => Promise<boolean>
+  windowsSave: (data: WindowStore) => Promise<boolean>
   /** Read effective xihe config from ~/.xihe-agent/config.yaml (file value or
    *  xihe's default). api_key returned only as api_key_set, never plaintext. */
   xiheConfigLoad: () => Promise<XiheConfig>

@@ -92,9 +92,13 @@ def _resolve_agent_home() -> Path:
 
     Side effect: when ``--config`` is present, its path is exported to the
     ``XIHE_CONFIG_FILE`` env var so ``load_config()`` can pick it up without
-    being threaded through every caller.
+    being threaded through every caller — and so a spawned child process
+    (serve spawned by a gateway/CLI on the same instance) inherits the
+    instance selector: argv flag first, env var as the child-side fallback.
     """
-    cli_cfg = _peek_config_flag()
+    cli_cfg = _peek_config_flag() \
+        or (Path(os.environ["XIHE_CONFIG_FILE"]).expanduser().resolve()
+            if os.environ.get("XIHE_CONFIG_FILE") else None)
     if cli_cfg:
         os.environ["XIHE_CONFIG_FILE"] = str(cli_cfg)
         cli_home = _read_agent_home_from_file(cli_cfg)

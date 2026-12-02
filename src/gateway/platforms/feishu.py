@@ -453,14 +453,14 @@ class FeishuAdapter(BasePlatformAdapter):
         except Exception as e:
             return SendResult(success=False, error=str(e))
 
-    async def send_image(self, chat_id: str, image_url: str,
+    async def send_image(self, chat_id: str, image_path: str,
                          caption: str = None,
                          reply_to_msg_id: str = None) -> SendResult:
         if not self._client:
             return SendResult(success=False, error="Not connected")
 
         try:
-            image_data = await self._load_media_data(image_url)
+            image_data = await self._load_media_data(image_path)
             if not image_data:
                 return SendResult(success=False, error="Failed to load image")
 
@@ -487,7 +487,7 @@ class FeishuAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.error("[Feishu] Send image error: %s", e)
             # Fallback to text
-            text = f"{caption}\n{image_url}" if caption else image_url
+            text = f"{caption}\n{image_path}" if caption else image_path
             return await self.send(chat_id, text, reply_to_msg_id=reply_to_msg_id)
 
     async def send_document(self, chat_id: str, file_path: str,

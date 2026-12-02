@@ -15,7 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from core.session import SessionSource
-from gateway.serve import ServeApp
+from serve import ServeApp
 
 
 class FakeDb:
@@ -42,7 +42,7 @@ def _client(tmp_path, monkeypatch):
     # AGENT_HOME from core.config, so patch that import target's attribute.
     import core.config as cfg
     monkeypatch.setattr(cfg, "AGENT_HOME", Path(tmp_path))
-    from gateway.serve import conversations as conv_mod
+    from serve import conversations as conv_mod
     app_obj = ServeApp(FakeCtx({"api_key": "sk-x", "model": "m"}), version="test")
     app = web.Application()
     conv_mod.add_routes(app.router, app_obj)
@@ -127,7 +127,7 @@ def test_attachments_roundtrip_and_reshape(tmp_path):
     _prepare_api_messages 注入提示块且不污染持久化行。"""
     from core.session import SessionDB
     from core.agent.agent import XiheAgent
-    from gateway.serve.conversations import _reshape_history
+    from serve.conversations import _reshape_history
 
     db = SessionDB({})
     src = SessionSource(platform="serve", chat_id="t-rt", chat_type="dm")

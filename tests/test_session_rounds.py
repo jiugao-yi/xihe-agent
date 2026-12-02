@@ -16,7 +16,7 @@ def test_reset_preserves_title_and_model():
     session_store.set_session_title(sid, "调研")
     session_store.set_session_model(key, "glm-flash")
 
-    new_sid = session_store.reset_session(key)
+    new_sid = session_store.reset_session(session_store.build_key(_src()))
 
     assert new_sid and new_sid != sid
     # INSERT OR REPLACE here used to wipe both columns on every reset
@@ -33,7 +33,7 @@ def test_transcript_spans_reset_rounds():
         {"role": "assistant", "content": "a1"},
     ])
 
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
     rows = message_store.load_transcript(key)
@@ -47,7 +47,7 @@ def test_delete_removes_all_rounds():
     key = session_store.build_key(_src())
     sid1 = session_store.get_or_create_session(_src())
     message_store.rewrite_messages(sid1, [{"role": "user", "content": "q1"}])
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
     assert session_store.delete_session(key) is True
@@ -62,7 +62,7 @@ def test_reset_marks_persist_reasons():
     sid1 = session_store.get_or_create_session(_src())
     assert session_store.reset_marks(key) == {}  # the first round is creation, not a reset
 
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     assert session_store.reset_marks(key) == {sid2: "manual"}
 
 
@@ -119,7 +119,7 @@ def test_pending_auto_reset_prediction(monkeypatch):
 
 
 def test_reshape_marks_round_boundaries():
-    from gateway.serve.conversations import _reshape_history
+    from serve.conversations import _reshape_history
 
     rows = [
         {"id": 1, "role": "user", "content": "q1", "session_id": "A",
@@ -147,7 +147,7 @@ def test_truncate_spans_rounds():
         {"role": "user", "content": "q1"},
         {"role": "assistant", "content": "a1"},
     ])
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
     q1_id = message_store.load_transcript(key)[0]["id"]
 
@@ -162,7 +162,7 @@ def test_search_spans_reset_rounds():
     key = session_store.build_key(_src())
     sid1 = session_store.get_or_create_session(_src())
     message_store.rewrite_messages(sid1, [{"role": "user", "content": "唯一标记词 zebra"}])
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "current round"}])
 
     hits = fts.search("zebra")

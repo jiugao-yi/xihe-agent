@@ -148,30 +148,16 @@ class ResetPolicy:
         return None
 
 
-def load_reset_policy(config: dict, platform: Optional[str] = None,
-                      chat_type: Optional[str] = None) -> ResetPolicy:
-    """Load reset policy from config, with per-platform overrides.
+def load_reset_policy(config: dict) -> ResetPolicy:
+    """Load the (unified, all-endpoint) reset policy from config.
 
     Config structure (in config.yaml):
         session:
           default_reset: none
           idle_minutes: 1440
           daily_reset_hour: 4
-          platforms:
-            wecom:
-              idle_minutes: 720
     """
     session_cfg = config.get("session", {}) or {}
-
-    if platform:
-        platform_cfg = session_cfg.get("platforms", {}).get(platform, {}) or {}
-        if platform_cfg:
-            return ResetPolicy(
-                mode=platform_cfg.get("reset", session_cfg.get("default_reset", "none")),
-                idle_minutes=platform_cfg.get("idle_minutes", session_cfg.get("idle_minutes", 1440)),
-                daily_reset_hour=platform_cfg.get("daily_reset_hour", session_cfg.get("daily_reset_hour", 4)),
-            )
-
     return ResetPolicy(
         mode=session_cfg.get("default_reset", "none"),
         idle_minutes=session_cfg.get("idle_minutes", 1440),
@@ -181,42 +167,40 @@ def load_reset_policy(config: dict, platform: Optional[str] = None,
 
 @dataclass
 class SessionEntry:
-    """Entry in the session store — maps session_key to current session_id."""
+    """Entry in the session store — maps session_key to current session_id.
+
+    Deliberately carries no origin/platform fields: where a conversation
+    STARTED is endpoint-side state (each entrypoint holds or maps its own
+    conv identifier → session_key); the store only knows conversations by
+    key and rounds by session_id."""
     session_key: str
     session_id: str
     created_at: str        # ISO format
     updated_at: str        # ISO format
-    origin: Optional[SessionSource] = None
-    chat_type: str = "dm"
     was_auto_reset: bool = False
     auto_reset_reason: Optional[str] = None   # "idle" or "daily"
+    kind: str = "user"                        # user | cron | delegate | subagent
+    workspace_id: Optional[str] = None        # FK → workspaces.id (user-maintained binding)
 
     def to_dict(self) -> dict:
-        result = {
+        return {
             "session_key": self.session_key,
             "session_id": self.session_id,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
-            "chat_type": self.chat_type,
             "was_auto_reset": self.was_auto_reset,
             "auto_reset_reason": self.auto_reset_reason,
+            "kind": self.kind,
+            "workspace_id": self.workspace_id,
         }
-        if self.origin:
-            result["origin"] = self.origin.to_dict()
-        return result
 
     @classmethod
     def from_dict(cls, data: dict) -> "SessionEntry":
-        origin = None
-        if "origin" in data and data["origin"]:
-            origin = SessionSource.from_dict(data["origin"])
         return cls(
             session_key=data["session_key"],
             session_id=data["session_id"],
             created_at=data["created_at"],
             updated_at=data["updated_at"],
-            origin=origin,
-            chat_type=data.get("chat_type", "dm"),
             was_auto_reset=data.get("was_auto_reset", False),
             auto_reset_reason=data.get("auto_reset_reason"),
         )

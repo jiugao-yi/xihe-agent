@@ -11,7 +11,7 @@ import logging
 
 from aiohttp import web
 
-logger = logging.getLogger("gateway.serve.timing")
+logger = logging.getLogger("serve.timing")
 
 
 def add_routes(router, app):
@@ -22,8 +22,9 @@ def add_routes(router, app):
             return web.json_response({"conv_id": conv_id, "timing": None})
 
         def work():
-            source = app._source(conv_id)
-            session_key = session_store.build_key(source)
+            # Path param IS the full session_key (clients address
+            # conversations by key)
+            session_key = str(conv_id)
             rec = trace_store.get_turn_trace(turn_id)
             # turn_id is globally unique, but scope the read to the conv so a
             # guessed id can't pull another conversation's trace
@@ -38,8 +39,9 @@ def add_routes(router, app):
         conv_id = request.match_info["conv_id"]
 
         def work():
-            source = app._source(conv_id)
-            session_key = session_store.build_key(source)
+            # Path param IS the full session_key (clients address
+            # conversations by key)
+            session_key = str(conv_id)
             return {"conv_id": conv_id,
                     "summary": trace_store.aggregate_turn_traces(session_key)}
 

@@ -77,7 +77,7 @@ TOOLSETS = {
     "communication": {
         "label": "消息通知",
         "description": "跨平台发消息/发图/发文件、向用户澄清提问",
-        "tools": ["send_message", "send_image", "send_file", "clarify"],
+        "tools": ["send_image", "send_file", "clarify"],
     },
     "office": {
         "label": "办公文档",
@@ -184,13 +184,13 @@ CONDITIONAL_TOOLSETS = {
 # roster — registry flags are the enforcement, this set is the documented
 # source of truth that tests assert against. Rationale per group:
 #   recursion:        delegate_sub_agent, run_*_agent (dynamic, not listed here)
-#   user face:        clarify, send_message, send_image, send_file
+#   user face:        clarify, send_image, send_file
 #   escalation / persistent mutation:
 #                     cronjob (cron jobs run unrestricted), skill_manage,
 #                     kbs_init, web_record, browser_record*, browser_state_delete
 #                     (shared login-state asset)
 SUBAGENT_BLOCKED_TOOLS = {
-    "delegate_sub_agent", "clarify", "send_message", "send_image", "send_file",
+    "delegate_sub_agent", "clarify", "send_image", "send_file",
     "cronjob", "skill_manage", "kbs_init",
     "web_record", "browser_record", "browser_record_start",
     "browser_record_stop", "browser_state_delete",

@@ -6,22 +6,21 @@ def _prompt(tools, **kw):
     kw.setdefault("identity_override", "IDENT")
     kw.setdefault("project_context", False)
     kw.setdefault("skills_allowed", set())
-    return build_system_prompt(platform="cli", available_tools=set(tools), **kw)
+    return build_system_prompt(available_tools=set(tools), **kw)
 
 
 class TestLayerContract:
     def test_every_layer_returns_str_or_none(self):
-        ctx = PromptCtx(tools=set(), platform="cli")
+        ctx = PromptCtx(tools=set())
         for layer in LAYERS:
             out = layer(ctx)
             assert out is None or isinstance(out, str), getattr(layer, "__name__", layer)
 
 
 class TestSkeleton:
-    def test_empty_tools_is_identity_platform_behavior(self):
+    def test_empty_tools_is_identity_only(self):
         p = _prompt(set())
         assert "IDENT" in p
-        assert "terminal CLI" in p
         assert "# Behavior Rules" in p
         assert "# Tool-Use Discipline" not in p
         assert "# Memory" not in p

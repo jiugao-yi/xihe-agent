@@ -3,7 +3,7 @@
 Exit code 2 (vs 1 for the model api_key gate) so deploy scripts can tell
 "model not configured" from "platform credentials missing".
 """
-from gateway.bot import PLATFORM_REQUIRED_FIELDS, platform_config_missing_message
+from core.services.diagnostics import PLATFORM_REQUIRED_FIELDS, platform_config_missing_message
 
 
 def test_required_fields_mirror_adapter_checks():

@@ -19,8 +19,7 @@ def search(query: str, limit: int = 5) -> list[dict]:
     # existed (NULL key).
     try:
         rows = get_db().execute(
-            "SELECT m.session_id, m.role, snippet(messages_fts, 1, '>>>', '<<<', '...', 20) AS snippet, "
-            "s.platform "
+            "SELECT m.session_id, m.role, snippet(messages_fts, 1, '>>>', '<<<', '...', 20) AS snippet "
             "FROM messages_fts fts "
             "JOIN messages m ON m.id = fts.message_id "
             "JOIN sessions s ON m.session_key = s.session_key "
@@ -32,8 +31,7 @@ def search(query: str, limit: int = 5) -> list[dict]:
         ).fetchall()
         return [
             {"session_id": r["session_id"], "role": r["role"],
-             "content": r["snippet"][:500] if r["snippet"] else "",
-             "platform": r["platform"]}
+             "content": r["snippet"][:500] if r["snippet"] else ""}
             for r in rows
         ]
     except (sqlite3.OperationalError, Exception) as e:
@@ -42,7 +40,7 @@ def search(query: str, limit: int = 5) -> list[dict]:
     # LIKE fallback
     try:
         rows = get_db().execute(
-            "SELECT m.session_id, m.role, m.content, s.platform "
+            "SELECT m.session_id, m.role, m.content "
             "FROM messages m JOIN sessions s ON m.session_key = s.session_key "
             "                OR m.session_id = s.session_id "
             "WHERE m.content LIKE ? ORDER BY m.created_at DESC, m.ord DESC LIMIT ?",
@@ -50,7 +48,7 @@ def search(query: str, limit: int = 5) -> list[dict]:
         ).fetchall()
         return [
             {"session_id": r["session_id"], "role": r["role"],
-             "content": r["content"][:200], "platform": r["platform"]}
+             "content": r["content"][:200]}
             for r in rows
         ]
     except Exception as e:

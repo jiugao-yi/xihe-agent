@@ -8,9 +8,9 @@ import threading
 import time
 from collections import OrderedDict
 
-from gateway.serve._common import _WS_ARGS_LIMIT, _WS_RESULT_LIMIT
+from serve._common import _WS_ARGS_LIMIT, _WS_RESULT_LIMIT
 
-logger = logging.getLogger("gateway.serve.emitter")
+logger = logging.getLogger("serve.emitter")
 
 # Sentinel pushed onto the emitter queue when the worker thread finishes.
 _DONE = object()
@@ -57,7 +57,7 @@ class Emitter:
     """Thread-safe bridge: the agent's sync worker-thread callbacks → WebSocket.
 
     The agent fires ``stream_delta_callback`` / ``tool_call_*`` synchronously
-    from a worker thread (see ``gateway.stream_consumer``). We push JSON events
+    from a worker thread (see ``gateway.turn_feed``). We push JSON events
     onto a stdlib ``queue.Queue``; the asyncio WS handler drains it. This keeps
     the hot path lock-free (``queue.Queue`` is thread-safe) and the event loop
     responsive.
@@ -141,7 +141,7 @@ class Emitter:
                 logger.debug(
                     "[newline-debug] conv=%s flush text_delta: len=%d chunks=%d prefix=%r",
                     self._conv_id, len(text), len(chunks), text[:200])
-            event = {"type": etype, "conv_id": self._conv_id, "text": text}
+            event = {"type": etype, "session_key": self._session_key, "text": text}
             if by:
                 event["by"] = by
             event["turn_id"] = self._turn_id
@@ -150,7 +150,7 @@ class Emitter:
         if self._span_buffer:
             frames = [self._build_span_frame(ev) for ev in self._span_buffer]
             self._span_buffer.clear()
-            self._q.put({"type": "span_frames", "conv_id": self._conv_id,
+            self._q.put({"type": "span_frames", "session_key": self._session_key,
                          "turn_id": self._turn_id, "frames": frames})
         self._last_flush = time.monotonic()
 
@@ -185,7 +185,7 @@ class Emitter:
         i = put_tool_args(name, args)
         if tool_call_id:
             self._call_ring[tool_call_id] = i
-        event = {"type": "tool_call", "conv_id": self._conv_id,
+        event = {"type": "tool_call", "session_key": self._session_key,
                  "name": name, "args": args[:_WS_ARGS_LIMIT], "id": i}
         if tool_goal:
             event["tool_goal"] = tool_goal
@@ -206,7 +206,7 @@ class Emitter:
             truncated = True
         else:
             truncated = False
-        event = {"type": "tool_result", "conv_id": self._conv_id,
+        event = {"type": "tool_result", "session_key": self._session_key,
                  "name": name, "result": text,
                  "elapsed": round(float(elapsed), 3), "truncated": truncated}
         ring_id = self._call_ring.pop(tool_call_id, None) if tool_call_id else None
@@ -217,7 +217,7 @@ class Emitter:
         self._emit(event)
 
     def on_approval_request(self, info: dict) -> None:
-        event = {"type": "approval_request", "conv_id": self._conv_id,
+        event = {"type": "approval_request", "session_key": self._session_key,
                  "id": info.get("id"), "name": info.get("tool"),
                  "summary": info.get("summary")}
         # Raw args (pre-truncated by the caller) — desktop approval cards
@@ -230,26 +230,26 @@ class Emitter:
         # The desktop optimistically settles the card on its own button click;
         # this event covers every other resolution path (timeout / interrupt /
         # the other client's reply).
-        self._emit({"type": "approval_resolved", "conv_id": self._conv_id,
+        self._emit({"type": "approval_resolved", "session_key": self._session_key,
                     "id": info.get("id"), "approved": bool(approved),
                     "reason": reason})
 
     def on_clarify_request(self, info: dict) -> None:
-        self._emit({"type": "clarify_request", "conv_id": self._conv_id,
+        self._emit({"type": "clarify_request", "session_key": self._session_key,
                     "id": info.get("id"), "question": info.get("question"),
                     "options": info.get("options") or []})
 
     def on_clarify_result(self, info: dict) -> None:
         # {id, status, answer} — the desktop settles its card; status
         # "answered" carries the user's answer text.
-        self._emit({"type": "clarify_resolved", "conv_id": self._conv_id,
+        self._emit({"type": "clarify_resolved", "session_key": self._session_key,
                     "id": info.get("id"), "status": info.get("status"),
                     "answer": info.get("answer")})
 
     def on_turn_trace(self, record: dict) -> None:
         # Compact live timing event; the full span tree loads lazily via
         # GET /convs/{conv_id}/timing/{turn_id} (same pattern as tool trace).
-        self._emit({"type": "turn_trace", "conv_id": self._conv_id,
+        self._emit({"type": "turn_trace", "session_key": self._session_key,
                     "turn_id": record.get("turn_id"),
                     "total_ms": record.get("total_ms"),
                     "status": record.get("status"),

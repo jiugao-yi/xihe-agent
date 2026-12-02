@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import gateway.serve.emitter as em
+import serve.emitter as em
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +33,7 @@ def test_emitter_slices_and_carries_id():
     e = em.Emitter.__new__(em.Emitter)  # 不起队列线程，只测 on_tool_start
     e._q = None
     e._conv_id = "c1"
+    e._session_key = "agent:main:serve:dm:c1"
     e._turn_id = "t1"
     captured = {}
     e._emit = lambda ev: captured.update(ev)
@@ -44,7 +45,7 @@ def test_emitter_slices_and_carries_id():
 
 
 def test_toolargs_endpoint(monkeypatch):
-    from gateway.serve import ServeApp
+    from serve import ServeApp
     from tests.test_serve_first_run import FakeCtx
 
     i = em.put_tool_args("write_file", "z" * 900)

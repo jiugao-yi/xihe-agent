@@ -1,4 +1,4 @@
-"""serve ssh-live endpoints (gateway/serve/terminal.py): REST handlers as
+"""serve ssh-live endpoints (serve/terminal.py): REST handlers as
 plain functions (FakeRequest), the WS stream through aiohttp's TestClient.
 
 The stream test pins the panel contract: meta first, cursor-addressed data
@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from gateway.serve import terminal as sr
+from serve import terminal as sr
 from core.services import term_tap as tap_mod
 
 

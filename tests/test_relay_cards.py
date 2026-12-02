@@ -188,7 +188,7 @@ def test_clarify_choice_decodes_via_handler_contract():
 
 
 def test_task_id_roundtrip_and_malformed():
-    from gateway.bot import _parse_task_id, encode_task_id
+    from core.support.approvals import _parse_task_id, encode_task_id
     tid = encode_task_id("approval", "abc123")
     assert tid == "approval-abc123"
     assert ":" not in tid  # 毒字段红线
@@ -198,28 +198,6 @@ def test_task_id_roundtrip_and_malformed():
     assert _parse_task_id("bogus-abc") == (None, "")
     assert _parse_task_id("noseparator") == (None, "")
 
-
-def test_card_channel_health_probe_and_disable(tmp_path):
-    """探测期双发（events==0 → fallback 分支条件）→ 事件回流证实 → 停用
-    判定不再触发。"""
-    from gateway.bot import CardChannelHealth
-    health = CardChannelHealth(tmp_path / "cards.json")
-    assert health.alive(type("A", (), {"send_card": staticmethod(lambda *a, **k: None)})())
-    health.note_sent()
-    health.note_settled()
-    assert not health.disabled  # 探测卡未满 PROBE_MIN
-    health.note_sent()
-    health.note_settled()
-    assert health.disabled  # 2 张 0 事件 → 停用
-    # 事件回流后落盘；新实例读回后不再停用（通道已证实）
-    health2 = CardChannelHealth(tmp_path / "cards2.json")
-    health2.note_sent()
-    health2.note_sent()
-    health2.note_event()
-    health2.note_settled()
-    assert not health2.disabled
-    health3 = CardChannelHealth(tmp_path / "cards2.json")
-    assert health3.events == 1  # 持久化读回
 
 
 def test_clarify_result_card_shape():

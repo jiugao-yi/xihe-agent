@@ -87,7 +87,7 @@ def src():
 def test_trigger_fires_on_interval_boundary(src, monkeypatch):
     with patch.object(mx, "extract_and_persist") as ep:
         agent = _agent(monkeypatch, 5)
-        XiheAgent._maybe_extract_memory(agent, src)
+        XiheAgent._maybe_extract_memory(agent, "agent:main:cli:dm:c1")
         agent._extract_thread.join(timeout=5)
         assert ep.called
         assert ep.call_args[0][0][-1] == ("u4", "a4")
@@ -96,14 +96,14 @@ def test_trigger_fires_on_interval_boundary(src, monkeypatch):
 def test_trigger_skips_off_interval(src, monkeypatch):
     with patch.object(mx, "extract_and_persist") as ep:
         for n in (4, 6):
-            XiheAgent._maybe_extract_memory(_agent(monkeypatch, n), src)
+            XiheAgent._maybe_extract_memory(_agent(monkeypatch, n), "agent:main:cli:dm:c1")
         assert not ep.called
 
 
 def test_explicit_keyword_triggers_regardless_of_interval(src, monkeypatch):
     with patch.object(mx, "extract_and_persist") as ep:
         agent = _agent(monkeypatch, 6, last_msg="请记住我喜欢简洁回复")
-        XiheAgent._maybe_extract_memory(agent, src)
+        XiheAgent._maybe_extract_memory(agent, "agent:main:cli:dm:c1")
         agent._extract_thread.join(timeout=5)
         assert ep.called
 
@@ -118,7 +118,7 @@ def test_disabled_config_never_triggers(src, monkeypatch):
 def test_absent_config_defaults_to_enabled(src, monkeypatch):
     with patch.object(mx, "extract_and_persist") as ep:
         agent = _agent(monkeypatch, 5, config={})
-        XiheAgent._maybe_extract_memory(agent, src)
+        XiheAgent._maybe_extract_memory(agent, "agent:main:cli:dm:c1")
         agent._extract_thread.join(timeout=5)
         assert ep.called
 

@@ -25,8 +25,8 @@ const desktop = {
   clipReadFiles: (): Promise<string[]> => ipcRenderer.invoke('clip:readFiles'),
   clipWriteFiles: (paths: string[]) => ipcRenderer.invoke('clip:writeFiles', paths),
   clipReadText: (): Promise<string> => ipcRenderer.invoke('clip:readText'),
-  workspaceLoad: () => ipcRenderer.invoke('workspace:load'),
-  workspaceSave: (data: unknown) => ipcRenderer.invoke('workspace:save', data),
+  windowsLoad: () => ipcRenderer.invoke('windows:load'),
+  windowsSave: (data: unknown) => ipcRenderer.invoke('windows:save', data),
   // xihe config — main line-patches ~/.xihe-agent/config.yaml (single source).
   // serve reads config at boot, so edits need serveRestart.
   xiheConfigLoad: () => ipcRenderer.invoke('xiheConfig:load'),

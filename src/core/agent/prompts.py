@@ -210,38 +210,6 @@ KBS_SUBAGENT_READ_NOTE = (
     "prefer wiki/ pages."
 )
 
-PLATFORM_PROMPTS = {
-    "wecom": (
-        "You are connected via WeCom (Enterprise WeChat). "
-        "Keep responses concise — WeCom has a 4000 char message limit. "
-        "Do not use markdown formatting as WeCom renders it poorly.\n"
-        "Media support:\n"
-        "- You CAN send images using the send_image tool (charts/diagrams: "
-        "image_render first, then send_image with the returned path).\n"
-        "- NEVER say you cannot send images — always use the send_image tool.\n"
-    ),
-    "feishu": (
-        "You are connected via Feishu (Lark). "
-        "You can use markdown formatting for emphasis, code, and links. "
-        "Keep responses focused.\n"
-        "Media support:\n"
-        "- You CAN send images using the send_image tool (charts/diagrams: "
-        "image_render first, then send_image with the returned path).\n"
-    ),
-    "telegram": (
-        "You are connected via Telegram. "
-        "Keep responses concise. Use plain text — Telegram renders limited markdown.\n"
-    ),
-    "discord": (
-        "You are connected via Discord. "
-        "You can use basic markdown. Keep responses focused.\n"
-    ),
-    "cli": (
-        "You are running in a terminal CLI. "
-        "You can use markdown formatting.\n"
-    ),
-}
-
 from core.support.skills_index import (
     scan_skills_index,
     dir_cache_key,
@@ -346,7 +314,6 @@ class PromptCtx:
     """Everything a layer may branch on, built once per system-prompt build."""
 
     tools: set
-    platform: str = ""
     skills_allowed: Optional[Iterable[str]] = None
     cwd: Optional[Path] = None
     identity_override: Optional[str] = None
@@ -379,10 +346,6 @@ def _identity(ctx: PromptCtx) -> Optional[str]:
         return ctx.identity_override
     from core.agent.prompt_context import load_soul_md
     return load_soul_md() or AGENT_IDENTITY
-
-
-def _platform_prompt(ctx: PromptCtx) -> Optional[str]:
-    return PLATFORM_PROMPTS.get(ctx.platform)
 
 
 TOOL_DISPATCH_GUIDANCE = (
@@ -504,7 +467,6 @@ LAYERS: list[Layer] = [
     # —— Identity ——
     _identity,
     _passthrough("kbs_preamble"),
-    _platform_prompt,
     # —— Discipline ——
     _tool_use,
     _behavior_rules,
@@ -527,7 +489,6 @@ LAYERS: list[Layer] = [
 
 
 def build_system_prompt(
-    platform: str = "",
     *,
     identity_override: Optional[str] = None,
     available_tools: Optional[set] = None,
@@ -551,7 +512,6 @@ def build_system_prompt(
     """
     ctx = PromptCtx(
         tools=available_tools or set(),
-        platform=platform,
         skills_allowed=skills_allowed,
         cwd=Path(cwd) if cwd else None,
         identity_override=identity_override,

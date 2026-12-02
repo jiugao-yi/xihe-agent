@@ -1,4 +1,4 @@
-"""L0/L1 tests for the browser-panel snap core (gateway/serve/browser_window.py).
+"""L0/L1 tests for the browser-panel snap core (serve/browser_window.py).
 
 All Win32 access goes through a monkeypatched user32 shim that simulates
 window/pid/z-order state; no real window is ever touched. The shim's
@@ -13,7 +13,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="win32 snap core")
 
-from gateway.serve import browser_window as bw
+from serve import browser_window as bw
 
 
 class ShimUser32:

@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>xihe 架构总览 · hub-and-spoke 与内核全景（2026-12-03）</title>
+<style>
+  :root{
+    --ink:#1f2733; --sub:#5b6675; --line:#d9e0ea; --bg:#f4f6fa;
+    --client:#eef4ff; --client-edge:#9dbcf5;
+    --proto:#fff4e0; --proto-edge:#e8b45a;
+    --kernel-edge:#5f9e6e;
+    --l1:#e8f1ff; --l2:#e9f7ef; --l3:#f0ecff; --l4:#eef6f4;
+    --ext:#f2f3f5; --mem:#fff7e6;
+    --card:#ffffff; --shadow:0 1px 3px rgba(30,45,70,.10);
+    --diff:#c0392b;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.5;padding:28px 18px;
+  }
+  .wrap{max-width:1240px;margin:0 auto}
+  h1{font-size:22px;margin-bottom:6px}
+  .lead{color:var(--sub);font-size:13.5px;margin-bottom:22px}
+  .lead b{color:var(--ink)}
+
+  .layer-title{font-size:13px;font-weight:700;letter-spacing:.04em;color:var(--sub);margin:0 0 10px}
+  .clients{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:12px}
+  .client{background:var(--client);border:1.5px solid var(--client-edge);border-radius:14px;padding:14px}
+  .client h3{font-size:15px;margin-bottom:8px}
+  .client h3 small{font-weight:400;font-size:11.5px;color:var(--sub);margin-left:6px}
+  .client ul{list-style:none;font-size:12.5px;color:var(--sub)}
+  .client li{padding:2px 0}
+  .client li::before{content:"·";margin-right:6px;color:var(--client-edge);font-weight:700}
+  .client li b{color:var(--ink);font-weight:600}
+  .sdk{background:#fff;border:1.5px dashed var(--client-edge);border-radius:12px;padding:10px 14px;font-size:12.5px;color:var(--sub);text-align:center;margin-bottom:12px}
+  .sdk b{color:var(--ink)}
+  .spawn{background:#fff;border:1.5px dotted var(--client-edge);border-radius:10px;padding:8px 12px;font-size:11.5px;color:var(--sub);text-align:center}
+  .spawn b{color:var(--ink)}
+
+  .proto{display:grid;grid-template-columns:1.1fr .9fr;gap:14px;margin:16px 0}
+  .proto .band{background:var(--proto);border:1.5px solid var(--proto-edge);border-radius:12px;padding:12px 14px}
+  .proto .band h4{font-size:13.5px;margin-bottom:6px}
+  .proto .band p{font-size:12px;color:var(--sub)}
+  .frames{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .tag{background:#fff;border:1px solid var(--proto-edge);border-radius:6px;padding:2px 8px;font-size:11.5px;color:var(--ink)}
+  .tag.new{border-color:var(--diff);color:var(--diff);font-weight:600}
+  .proto table{font-size:11.5px;margin-top:4px}
+  .proto td:first-child{white-space:normal;font-size:11.5px}
+  .new-cell{color:var(--diff);font-weight:600}
+
+  .kernel{border:2px solid var(--kernel-edge);border-radius:18px;background:#fff;box-shadow:var(--shadow);overflow:hidden;margin-bottom:16px}
+  .kernel-head{background:var(--kernel-edge);color:#fff;padding:12px 18px;font-weight:700;font-size:15px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px}
+  .kernel-head small{font-weight:400;font-size:12px;opacity:.9}
+  .krow{padding:14px 18px;border-top:1px solid var(--line)}
+  .krow.l1{background:var(--l1)} .krow.l2{background:var(--l2)}
+  .krow.l3{background:var(--l3)} .krow.l4{background:var(--l4)}
+  .krow .row-title{font-size:13px;font-weight:700;margin-bottom:10px}
+  .krow .row-title span{font-weight:400;color:var(--sub);font-size:11.5px;margin-left:8px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{background:#fff;border:1px solid var(--line);border-radius:9px;padding:7px 11px;font-size:12.5px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+  .chip b{display:block;font-size:12.5px}
+  .chip small{color:var(--sub);font-size:11px}
+  .chip code{font-size:11px;color:var(--sub);background:#f6f8fa;padding:1px 4px;border-radius:4px}
+
+  .mem{margin:0 18px 14px;background:var(--mem);border:1.5px dashed #e0b25c;border-radius:12px;padding:12px 14px}
+  .mem .row-title{font-size:12.5px;font-weight:700;margin-bottom:8px;color:#8a6416}
+  .mem .chips .chip{background:#fffdf7}
+
+  .ext{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:6px 0 22px}
+  .ext .card{background:var(--ext);border:1.5px solid #c9cfd8;border-radius:14px;padding:13px}
+  .ext .card h3{font-size:14px;margin-bottom:6px}
+  .ext .card p{font-size:12px;color:var(--sub)}
+
+  .grid2{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;margin-bottom:22px}
+  .panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow)}
+  .panel h3{font-size:14px;margin-bottom:12px}
+  .model{display:flex;align-items:stretch;gap:10px;flex-wrap:wrap}
+  .entity{border:1.5px solid var(--client-edge);border-radius:12px;padding:12px;background:var(--client);flex:1;min-width:170px}
+  .entity h4{font-size:13px;margin-bottom:6px}
+  .entity dl{font-size:11.5px;color:var(--sub)}
+  .entity dt{font-weight:600;color:var(--ink);display:inline}
+  .rel{align-self:center;font-size:12px;color:var(--sub);text-align:center;min-width:96px}
+  .rel .card-num{font-size:16px;font-weight:700;color:var(--ink)}
+  .note{font-size:11.5px;color:var(--sub);margin-top:10px}
+
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--sub);font-weight:600}
+  td:first-child{white-space:nowrap;font-weight:600}
+
+  .principles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+  .principles .p{background:#fff;border:1px solid var(--line);border-left:3px solid var(--kernel-edge);border-radius:10px;padding:10px 12px;font-size:12.5px}
+  .principles .p b{display:block;margin-bottom:2px}
+  .principles .p.gap{border-left-color:var(--diff)}
+
+  .arrow-h{text-align:center;color:var(--sub);font-size:18px;margin:2px 0}
+  .legend{font-size:11.5px;color:var(--sub);margin:14px 0 4px}
+  .legend .tag{margin-right:8px}
+  @media (max-width:900px){
+    .clients,.ext,.grid2,.principles,.proto{grid-template-columns:1fr}
+    .model{flex-direction:column}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>xihe · 架构总览（2026-12-03）</h1>
+  <p class="lead">单内核多端点：serve 是<b>唯一持有对话内核的常驻进程</b>，桌面 / 企微 / 飞书 / CLI 为接入端点（hub-and-spoke）。本文档 = <b>解耦架构</b>（端点 ↔ hub 协议与投递）+ <b>内核能力全景</b>（工具/多代理/知识/记忆/交互）+ <b>三端能力降级矩阵</b>。谁先启动谁拉起 serve（detached）；桥独立进程持有平台连接，serve 重启不掉线。</p>
+  <p class="legend">
+    <span class="tag">本文档 = 当前实现快照（协议与能力均为正式实现，非待收敛差异）</span>
+  </p>
+
+  <!-- ===== 接入层 ===== -->
+  <div class="layer-title">接入层（独立进程 · 不持有模型 / 工具 / 记忆；桥持平台凭证）</div>
+  <div class="clients">
+    <div class="client">
+      <h3>桌面端 Electron <small>desktop/（TS）</small></h3>
+      <ul>
+        <li>UI 渲染 · 输入采集</li>
+        <li><b>进程监督</b>（spawn / 探活 / 重启 serve · always-fresh：端口上有旧 xihe 先杀再起）</li>
+        <li><b>新会话：POST /convs</b>（serve 签发 session_key + 标题，桌面同步）</li>
+        <li><b>双通道 WS</b>：/stream 事件 + /control 命令（serveClient.ts）</li>
+      </ul>
+    </div>
+    <div class="client">
+      <h3>企微 / 飞书桥 <small>xihe gateway（gateway/bridge.py + bridges/）</small></h3>
+      <ul>
+        <li>平台 WS 连接（adapter：<b>bot_id/secret 在桥进程</b>）</li>
+        <li>消息 → <b>bridge_send 帧</b>（桥侧解析 chat→session_key，serve 不见平台语义）</li>
+        <li><b>声明式注册</b>：bridge_attach 帧自报 platform + media 能力</li>
+        <li>收 deliver/deliver_card 帧执行平台发送 · <b>TurnFeed 两阶段渲染</b>（执行过程消息 + 回复消息，各一条流式定稿；4000 字降级）</li>
+        <li><b>双通道</b>：/control（命令+桥协议）+ /stream（会话事件），各自重连</li>
+        <li><b>斜杠命令桥侧拦截</b>（/reset /bind 等——会话操作不出桥，serve 不见命令文本）· serve 链路永续重连（重启不掉平台线）· <b>serve 掉线自拉起</b></li>
+      </ul>
+    </div>
+    <div class="client">
+      <h3>CLI <small>xihe chat</small></h3>
+      <ul>
+        <li>one-shot：探测 serve → <b>客户端模式</b>（ws 客户端渲染事件流），失败回退嵌入式</li>
+        <li>交互 REPL：<b>已客户端化</b>（ReplClient 双通道持久连接；steer/interrupt/approve 走控制帧；serve 不可达回退嵌入式）</li>
+        <li>/resume 全端会话列表 · key 直达续聊</li>
+      </ul>
+    </div>
+  </div>
+  <div class="sdk">共享 <b>客户端 SDK</b> <code>core/protocols/serve_client.py</code>：帧编解码 · connect(channel=) / reconnect_loop(channel=) / probe（<b>桥、CLI one-shot 与 CLI REPL（ReplClient）复用；桌面为 TS 侧独立实现</b>）</div>
+  <div class="spawn">启动方向：<b>接入方发起</b> —— 任何端先启动即 detached 拉起 `xihe serve`；桥 / CLI attach 注册；无人拥有关闭权</div>
+
+  <div class="arrow-h">▼</div>
+
+  <!-- ===== 协议边界 ===== -->
+  <div class="proto">
+    <div class="band">
+      <h4>WS 双通道（CQRS 形拆分：<b>/stream 事件流 + /control 命令面</b>）</h4>
+      <p><b>GET /stream</b>（conversations.py）— 会话亲和事件流，握手 hello → 帧分发（纯订阅面：上行只有 attach）：</p>
+      <table>
+        <tr><th>上行帧</th><th>作用</th></tr>
+        <tr><td>attach</td><td>订阅会话事件（conv + session_key + subscribe 列表 + <b>last_seq</b>）——<b>事件路由的唯一入口</b>：send 不再自动注册订阅者；重连同义，领养 detached turn 流；<b>mid-turn attach 按 last_seq 重放错过的事件</b>（A-only 事件驱动：缺什么补什么，不查 transcript 渲染）</td></tr>
+      </table>
+      <p style="margin-top:8px"><b>GET /control</b>（control.py）— 命令与桥协议，互发独立帧无排序要求：</p>
+      <table>
+        <tr><th>上行帧</th><th>作用</th></tr>
+        <tr><td>send</td><td>发起 turn（session_key 直入；后台任务派发，不阻塞读循环）</td></tr>
+        <tr><td>interrupt / steer</td><td>打断 / 转向（session_key 直入；steer 空转落回 send，pending 审批/澄清先裁决）</td></tr>
+        <tr><td>approve / clarify</td><td>审批/澄清裁决（<b>所有端</b>：桌面卡片按钮 · 桥卡片点击回传 · CLI REPL——命令统一走 /control，CQRS 纯度）</td></tr>
+        <tr><td>bridge_attach</td><td><b>声明式注册</b>（platform + bot + supports_media）→ _bridge_links + delivery 注册表（BridgeChannel）</td></tr>
+        <tr><td>bridge_send / bridge_interrupt / bridge_steer</td><td>桥侧三件套（桥解析 chat→session_key）</td></tr>
+      </table>
+      <p style="margin-top:6px">/control <b>下行帧</b>（桥方向的推送；桌面/CLI 的控制连接只消费 hello/error）：</p>
+      <table>
+        <tr><th>下行帧</th><th>作用</th></tr>
+        <tr><td>hello</td><td>握手（mode: control）</td></tr>
+        <tr><td>error</td><td>协议错（invalid_json / unknown_command / empty_text / missing_session_key——send 帧校验失败原路退回）</td></tr>
+        <tr><td>deliver</td><td>agent 主动投递（BridgeChannel 组帧 → 桥执行平台发送，kind: text/image/document，<b>字段=delivery 契约名</b>——kind_dispatch 单源）</td></tr>
+        <tr><td>deliver_card</td><td>交互卡（审批/澄清）→ 桥发平台卡；<b>点击回传 approve/clarify 上行帧</b>（task_id 编码路由，选项 id 桥侧映射回原文）</td></tr>
+        <tr><td>backlog 重放</td><td>桥重连 attach 时补投离线期间积压的终态事件（complete/error——按会话 key 归档，重连不丢交付物）</td></tr>
+        <tr><td>subscribe</td><td>桥首用某会话（send 而无订阅者）→ serve 请桥在其 stream 链接上 attach（≤5s 等待订阅落地再跑 turn——turn_start 不落空）</td></tr>
+      </table>
+      <p style="margin-top:8px"><b>下行事件（/stream 全量，全部携带 session_key，按订阅扇出）</b>：</p>
+      <table>
+        <tr><th>事件</th><th>载荷要点</th></tr>
+        <tr><td>hello</td><td>握手（version / model / capabilities）</td></tr>
+        <tr><td>attached</td><td>attach 应答（conv + session_key + running：领养流还是终局）</td></tr>
+        <tr><td>turn_start</td><td>turn_id + <b>text/attachments（触发消息）+ origin（发起端）</b>——非发起端据此外渲染用户输入 + auto_reset（轮次重建提示）</td></tr>
+        <tr><td>text_delta / thought_delta</td><td>流式增量（by：子代理署名；thought=推理流）</td></tr>
+        <tr><td>tool_call / tool_result</td><td>name + args / result + elapsed + truncated + id + tool_goal</td></tr>
+        <tr><td>approval_request / approval_resolved</td><td>id + summary + args / approved + reason——<b>桥收请求发企微审批卡</b>（点击 5s 窗口内就地翻终态卡）</td></tr>
+        <tr><td>clarify_request / clarify_resolved</td><td>id + question + options / status + answer——<b>桥收请求发企微选择卡</b>（选项 id o1/o2 桥侧映射回原文再回传）</td></tr>
+        <tr><td>span_frames</td><td>时间线 span 帧（phase/seq/parent_seq/attrs）</td></tr>
+        <tr><td>turn_trace</td><td>轮次终稿（total_ms + status + attribution 归因）</td></tr>
+        <tr><td>complete / error</td><td>终态（text + reason + usage / message）—— 桥掉线入 backlog 重连补投</td></tr>
+        <tr><td>cron_result</td><td>定时任务结果（DesktopChannel 落库后广播）</td></tr>
+        <tr><td>session_reset</td><td>跨端重置广播（origin 端）——订阅端画轮次分隔线（桌面）/⟲ 提示（企微）</td></tr>
+        <tr><td>assistant_push</td><td>agent 主动媒体投递落库后的推送（kind image/file + path + caption；桌面渲染图）</td></tr>
+        <tr><td>error（协议错）</td><td>invalid_json / empty_text / missing_session_key / unknown_command</td></tr>
+      </table>
+      <p style="margin-top:6px">拆分动机：业务耦合在一个分发链才是真痛点（不是连接多路复用）——事件流保总量有序，命令面解耦互发</p>
+    </div>
+    <div class="band">
+      <h4>REST · 管理面（一次性读写，按路由模块）</h4>
+      <table>
+        <tr><th>模块</th><th>接口</th></tr>
+        <tr><td>system</td><td>GET /health · GET /readiness · POST /test-connection</td></tr>
+        <tr><td>conversations</td><td><b>POST /convs（会话创建统一入口：serve 签发 session_key+标题）</b> · GET /convs/{key}/messages · GET /convs/{key}/trace/{msg_id} · POST /convs/{key}/reset · POST /convs/{key}/truncate · POST /convs/{key}/title · POST /convs/{key}/upload · DELETE /convs/{key} · GET /sessions（?scope=all 跨端列表）· GET /toolresult · GET /toolargs</td></tr>
+        <tr><td>timing</td><td>GET /convs/{key}/timing/{turn_id} · GET /convs/{key}/timing-summary</td></tr>
+        <tr><td>admin</td><td>GET /mcp · GET /skills · GET /cron · GET /cron/{id}/runs · DELETE /cron/{id} · POST /cron/{id}/{action} · GET/PUT/DELETE /specialists/{slug} · GET /store · POST /store/refresh|install|uninstall|mount</td></tr>
+        <tr><td>knowledge</td><td>GET/PUT/DELETE /memory · GET /kbs · GET /kbs/page</td></tr>
+        <tr><td>browser</td><td>GET /browser/status · POST /browser/launch|snap|hide|show|release|appearance|restart</td></tr>
+        <tr><td>terminal</td><td>GET /ssh/live · GET /ssh/live/stream · GET /local/live · GET /local/live/stream · POST /local/live/stop</td></tr>
+        <tr><td>platforms</td><td>GET /platforms（桥注册登记表）</td></tr>
+      </table>
+      <p><b>无鉴权</b>（localhost 信任模型 —— 目标图的令牌握手按用户决定不做）</p>
+    </div>
+  </div>
+
+  <!-- ===== serve 内核 ===== -->
+  <div class="kernel">
+    <div class="kernel-head">
+      serve 常驻进程（唯一对话内核 · 平台无关 · src/serve/ 顶层包）
+      <small>职责与目标图 L1-L4 一致；L1/L2 合居于 conversations.py + control.py（拆分待协议稳定后）</small>
+    </div>
+
+    <div class="krow l1">
+      <div class="row-title">L1 传输层 <span>双通道 WS 分发 · 帧路由 · REST add_routes</span></div>
+      <div class="chips">
+        <div class="chip"><b>stream() 事件流分发</b><small>attach / approve / clarify <code>conversations.py</code></small></div>
+        <div class="chip"><b>control() 命令面</b><small>send / interrupt / steer / approve / clarify / bridge_* / deliver / deliver_card <code>control.py</code></small></div>
+        <div class="chip"><b>REST 路由</b><small>conversations / admin / knowledge / terminal / timing / platforms_admin · POST /convs</small></div>
+        <div class="chip"><b>帧编解码</b><small>共享 SDK core/protocols/serve_client.py（CLI/桥复用，channel 参数区分双通道）</small></div>
+        <div class="chip"><b>桥注册登记</b><small>_bridge_links（attach 帧驱动，serve 只登记；BridgeChannel 同帧注册进投递表）<code>control.py</code></small></div>
+        <div class="chip"><b>投递通道家</b><small>DesktopChannel / BridgeChannel <code>channels.py</code>（serve 侧注册表的全部两端）</small></div>
+        <div class="chip"><b>事件重放环</b><small>per-conv seq + bounded ring（400 条）——attach 带 last_seq 补发错过事件；僵尸订阅者（半开连接）fanout 连败 3 次逐出</small></div>
+      </div>
+    </div>
+
+    <div class="krow l2">
+      <div class="row-title">L2 会话编排层 <span>turn 调度 · 事件广播 · 会话 REST（现居 ChatMixin）</span></div>
+      <div class="chips">
+        <div class="chip"><b>_handle_send</b><small>turn 编排：锁 → 订阅注册 → AgentTurnRunner → 事件扇出</small></div>
+        <div class="chip"><b>_conv_turn_lock</b><small>按 session_key 的跨端回合锁（多端同发排队串行）</small></div>
+        <div class="chip"><b>_fanout（EventBus）</b><small>_subscribers{key: set(ws)} 单表投递 · 发起端=订阅者之一</small></div>
+        <div class="chip"><b>_bridge_backlog</b><small>桥离线积压（terminal 事件），重连补投</small></div>
+        <div class="chip"><b>TurnOrchestrator ≈ AgentTurnRunner</b><small>每 turn 新建 agent（共享重状态，无 AgentPool 实例缓存）</small></div>
+      </div>
+    </div>
+
+    <div class="krow l3">
+      <div class="row-title">L3 领域服务层 <span>core 包 —— 本就不在 serve</span></div>
+      <div class="chips">
+        <div class="chip"><b>XiheAgent / turn 层</b><small>chat(session_key) <b>key 直入</b> · Wave 并行派发 · turn_control.py（interrupt/steer）</small></div>
+        <div class="chip"><b>ToolRegistry / Skills / MCP</b><small>pools.py 派发池 · 0073/0075 沉淀</small></div>
+        <div class="chip"><b>ApprovalGate</b><small>判定只在内核（MidturnHub · 三端卡片=同一 hub 的 UI 面）</small></div>
+        <div class="chip"><b>Memory / Kbs / Scheduler / Specialist</b><small>core/services · <b>cron 投递经 delivery 统一注册表</b>（legacy adapter 仅嵌入式兜底）</small></div>
+        <div class="chip"><b>投递中枢 delivery</b><small><b>唯一出站注册表</b> core/protocols/delivery.py：deliver_to_conversation（agent 面）· deliver_to_chat（cron 面）· run_via_loop 线程桥</small></div>
+        <div class="chip"><b>TurnFeed 渲染器</b><small>桥侧 turn 渲染统一（wecom+feishu）：两阶段累积器（过程/回复）· 传输自适应（stream 帧 / send+edit）· 已替代 561 行 StreamConsumer 状态机</small></div>
+      </div>
+    </div>
+
+    <div class="mem">
+      <div class="row-title">运行态（serve 内存 · 重连按持久态重建）</div>
+      <div class="chips">
+        <div class="chip"><b>_subscribers</b><small>session_key → 订阅连接集（唯一投递表，主路已删）</small></div>
+        <div class="chip"><b>_turn_locks</b><small>key: 前缀的回合锁</small></div>
+        <div class="chip"><b>turn_control._active_agents</b><small>session_key → 活跃 agent（<b>serve turn 与 cron turn 同表</b>；interrupt/steer/approve/clarify 统一路由）<code>core/agent/turn_control.py</code></small></div>
+        <div class="chip"><b>_bridge_links</b><small>platform → 桥连接（注册表）</small></div>
+        <div class="chip"><b>_bridge_backlog</b><small>离线积压：key → 终态事件</small></div>
+        <div class="chip"><b>派发池 / 浏览器租约 / OCR</b><small>进程级单例（0075）</small></div>
+      </div>
+    </div>
+
+    <div class="krow l4">
+      <div class="row-title">L4 存储层 <span>sessions.db（0073 分层：tool→store→get_db）</span></div>
+      <div class="chips">
+        <div class="chip"><b>sessions 主表</b><small><b>kind 列</b>（user/cron/delegate/subagent——会话归属由发起方声明，list_sessions 只出 user）· workspace_id FK · <b>已删 platform/chat_id/user_id/chat_type/origin 五列</b></small></div>
+        <div class="chip"><b>workspaces 表</b><small>工作空间注册表（id/name/workdir）——serve 是持久家；会话绑定 workspace_id；<b>turn cwd 按绑定解析</b>（提示词的工作目录随会话所属工作空间）</small></div>
+        <div class="chip"><b>conv_bindings</b><small>(platform, chat_id) → session_key · 被动端唯一映射 · 黑盒 external_ref</small></div>
+        <div class="chip"><b>Message / meta / traces</b><small>按 session_key + 轮次 session_id</small></div>
+        <div class="chip"><b>统一 reset 策略</b><small>load_reset_policy 无 platform 维度（三端统一）</small></div>
+        <div class="chip"><b>memory / todos / usage</b><small>SQLite 归宿（0073）</small></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 外部依赖 ===== -->
+  <div class="layer-title">外部资源（L3 经契约接入）</div>
+  <div class="ext">
+    <div class="card">
+      <h3>模型 API</h3>
+      <p>key / base_url 只在 serve 配置（config.yaml 单源）；桥/CLI 不带模型配置</p>
+    </div>
+    <div class="card">
+      <h3>MCP Server / 工具系统</h3>
+      <p>经 registry 注册；技能 / 专家 / 委派在内核</p>
+    </div>
+    <div class="card">
+      <h3>本地资源（serve 机器亲和）</h3>
+      <p>浏览器（跨会话租约）· 终端 · 桌面控制 —— 接入层只是遥控</p>
+    </div>
+  </div>
+
+  <!-- ===== 身份模型 + 状态归属 ===== -->
+  <div class="grid2">
+    <div class="panel">
+      <h3>会话与身份模型（key-direct）</h3>
+      <div class="model">
+        <div class="entity">
+          <h4>会话 = session_key</h4>
+          <dl>
+            <dt>session_key</dt> <code>agent:main:{ns}:dm:{对话标识}</code> —— 唯一身份，全链 key-direct<br>
+            <dt>创建</dt> POST /convs（serve 签发）；存量会话本有 key 直接用<br>
+            <dt>conv_id</dt> <b>已全删</b>—— REST/事件/投递统一 session_key；桌面本地 id = key 尾段<br>
+            <dt>来源</dt> sessions 表无来源列；自然派生（入口自持）或绑定指认
+          </dl>
+        </div>
+        <div class="rel">
+          <div class="card-num">N : 1</div>
+          <div>多个聊天地址<br>可指认同一条会话</div>
+        </div>
+        <div class="entity">
+          <h4>conv_bindings（被动端）</h4>
+          <dl>
+            <dt>(platform, chat_id)</dt> 企微/飞书的外部地址<br>
+            <dt>→ session_key</dt> 可重指（/bind = 切换）<br>
+            <dt>未命中</dt> 自然派生 key，<b>不回写绑定</b>（显式指认才共享）
+          </dl>
+        </div>
+      </div>
+      <p class="note">桌面/CLI 会话不经绑定（自持标识，零存储）；AgentTurnParams 只收 session_key，Source 退居入口侧派生材料（agent/turn_runner 不再有 chat_id/source.platform）<b>与目标图差异</b>：图为"未命中即绑定"（隐式共享）+ 全端走绑定表；实现为"显式指认才归一，自然开不合并"（用户三轮定调，更安全）。</p>
+    </div>
+
+    <div class="panel">
+      <h3>状态归属</h3>
+      <table>
+        <tr><th>组件</th><th>运行态（内存）</th><th>持久态（存储）</th></tr>
+        <tr><td>agent 实例</td><td>每 turn 新建（无池）</td><td>消息 / meta</td></tr>
+        <tr><td>回合锁</td><td>session_key → Lock</td><td>—</td></tr>
+        <tr><td>WS 订阅</td><td>key → 连接集</td><td>—</td></tr>
+        <tr><td>待决审批</td><td>MidturnHub（每 agent）</td><td>meta.approval 落库</td></tr>
+        <tr><td>活跃 turn</td><td>turn_control._active_agents（serve + cron 同表）</td><td>—</td></tr>
+        <tr><td>投递通道</td><td>delivery._channels（<b>唯一注册表</b>：serve 启动注册 DesktopChannel，桥 attach 注册 BridgeChannel）</td><td>conv_bindings（路由依据）</td></tr>
+        <tr><td>桥连接</td><td>_bridge_links + backlog</td><td>config platforms（端自持凭证）</td></tr>
+        <tr><td>事件重放环</td><td>_event_rings（per-conv seq+事件，bounded）</td><td>—</td></tr>
+        <tr><td>工作空间</td><td>—</td><td>workspaces 表 + sessions.workspace_id（serve 唯一家）</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <!-- ===== 内核能力全景（L3 展开图） ===== -->
+  <div class="panel" style="margin-bottom:16px">
+    <h3>内核能力全景（L3 展开图 —— 单一 agent 内核的完整功能面）</h3>
+    <table>
+      <tr><th>域</th><th>能力</th><th>位置</th></tr>
+      <tr><td rowspan="3">工具面<br>（约 40+ 静态工具 / 15 toolset）</td><td>base 只读层：文件/office/PDF 读 · memory · kbs_search · todo · run_sandbox_code（RestrictedPython 沙箱）· clarify —— 每个受限 roster 自动并入</td><td>src/tools/ + core/registry.py</td></tr>
+      <tr><td>写/重面：files · terminal/process · dev_tool（maven/node）· http · web（browser_* + 搜索 + 录制）· media（vision/OCR/image_render/TTS/图像生成）· computer（桌面控制）· ssh · communication（send_image/send_file）</td><td>check_fn 按能力 gate（Playwright 缺失→browser 工具整体消失；桌面/桥 media 声明）</td></tr>
+      <tr><td>三层暴露模型：base ∪ roster − blocked（subagent_blocked 剥离递归/用户面工具）；config 驱动（main 顶层 toolsets 键 / 专家 yaml）</td><td>core/toolsets.py</td></tr>
+      <tr><td rowspan="3">多 agent</td><td><b>Specialist 专家</b>：yaml 一文件一专家（bundled：coder/explore/xihe_guide + 用户 agents/*.yaml）→ run_&lt;slug&gt;_agent 工具；PUT/DELETE 热更新（sync_specialist_agent_tools）；bundled slug 冲突时用户文件为 delta</td><td>core/services/agent_defs.py + tools/specialist_agent_tool.py</td></tr>
+      <tr><td><b>delegate 委派</b>：临时子代理（整段 prompt 覆盖，子代理工具跑专属 ephemeral 池，防共享池死锁）；sticky specialist 按（会话,slug）重入</td><td>tools/delegate_tool.py + support/pools.py</td></tr>
+      <tr><td><b>external_agent 双引擎</b>：claude（暖常驻子进程）/ codex —— 外部 CLI 自有工具环，xihe 只做生命周期+流式回传</td><td>core/services/external_agent.py</td></tr>
+      <tr><td rowspan="2">知识面</td><td><b>Skills</b>：目录式 SKILL.md + scripts/；bundled（code-review/ssh-access/visualization/web-record-to-skill）+ 用户 skills/；运行时 skill_manage 管理；浏览器操作录制→skill</td><td>tools/skills_tool.py + skill_manager_tool.py</td></tr>
+      <tr><td><b>KBS 项目知识库</b>：.project-kbs/ 协议（wiki/meta/candidates + AGENT.md 模板）；kbs_search/kbs_status 只读面 + kbs init</td><td>core/kbs_protocol.md + kbs_templates/</td></tr>
+      <tr><td rowspan="2">记忆与上下文</td><td><b>记忆</b>：memory_store（SQLite）+ turn 结束后台自动提取（_maybe_extract_memory）+ 会话搜索 session_search</td><td>core/services/memory*.py</td></tr>
+      <tr><td><b>上下文压缩</b>：ContextCompressor（阈值触发 LLM 摘要，head+summary+tail 结构，compactions 表持久化）；70%/90% 预算压力注入</td><td>core/agent/compressor.py</td></tr>
+      <tr><td rowspan="2">交互与安全</td><td><b>审批</b>：MidturnHub 等待-裁决（danger 工具 y/n/a；审批记忆桶按 approval_key——cron 按任务名/桌面按目录跨轮共享"不再询问"）；三端卡片同一 hub 的 UI 面</td><td>core/support/approvals.py</td></tr>
+      <tr><td><b>澄清</b>：clarify 工具（选项/多选/自由文本，mid-turn 一等交互）；redact 脱敏；URL guard</td><td>core/support/interaction.py + redact.py</td></tr>
+      <tr><td>模型面</td><td>主模型 + auxiliary 辅助客户端（vision/压缩/标题——独立 vision_model 配置）；per-session model 覆盖；usage/trace 落库</td><td>core/agent/auxiliary_client.py</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== 三端能力降级矩阵 ===== -->
+  <div class="panel" style="margin-bottom:16px">
+    <h3>三端能力降级矩阵（同一内核，接入层显式给出每模式行为）</h3>
+    <table>
+      <tr><th>能力</th><th>桌面（serve）</th><th>企微/飞书（桥）</th><th>CLI</th></tr>
+      <tr><td>流式回复</td><td>text/thought_delta 全量渲染</td><td>StreamConsumer 时间线（<b>4000 字截断，无代码块渲染</b>）</td><td>流式 + ANSI markdown</td></tr>
+      <tr><td>媒体投递（send_image/send_file）</td><td>✅ assistant_push 落库渲染</td><td>✅ deliver 帧 → 平台 API（大小/类型限额降级为文本+链接）</td><td>工具隐藏（check_fn）——回复文本携带路径</td></tr>
+      <tr><td>审批/澄清</td><td>气泡卡片（stream approve/clarify 帧）</td><td>企微按钮卡/投票卡（点击回传）；飞书文本兜底</td><td>REPL 文本 y/n/a（steer 折批复）</td></tr>
+      <tr><td>附件（图入模）</td><td>/upload + attachments 元数据</td><td>media_urls 骑文本（agent 侧视觉/OCR 处理）</td><td>嵌入式路径输入</td></tr>
+      <tr><td>终端/浏览器/桌面控制</td><td>面板遥控（terminal panel / browser panel）</td><td>纯 agent 侧执行，结果文本化</td><td>同进程执行</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== CLI 子命令 ===== -->
+  <div class="panel" style="margin-bottom:16px">
+    <h3>CLI 子命令全景（xihe &lt;cmd&gt;）</h3>
+    <table>
+      <tr><th>命令</th><th>功能</th></tr>
+      <tr><td>chat（默认）</td><td>交互 REPL（serve 可达→客户端模式 ReplClient）· one-shot（-q）· -s 指定会话 · /resume 全端续聊 · /plan 规划模式</td></tr>
+      <tr><td>serve</td><td>hub 常驻进程（唯一内核持有者）</td></tr>
+      <tr><td>gateway</td><td>平台桥（--platform wecom|feishu；独立进程持平台连接）</td></tr>
+      <tr><td>cron</td><td>list / create / remove / run（触发即跑）</td></tr>
+      <tr><td>doctor</td><td>环境体检（模型连通/能力矩阵/缺失项修复指引）</td></tr>
+      <tr><td>trace</td><td>轮次耗时归因（--summary 会话聚合）</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== 出站投递统一 ===== -->
+  <div class="panel" style="margin-bottom:16px">
+    <h3>出站投递（core/protocols/delivery —— 唯一注册表，三端 + cron 同一张表）</h3>
+    <table>
+      <tr><th>入口</th><th>解析</th><th>执行</th></tr>
+      <tr><td>agent 主动发送（send_image/send_file，工具零地址参数）</td><td>deliver_to_conversation(session_key)：绑定行反查 → 桥 channel+chat_id；无绑定 → serve 通道</td><td>桥收 deliver 帧 → 平台 API；桌面 <b>全 kind 支持</b>：文本落库+cron_result 广播，媒体落库（attachments 行）+ assistant_push 广播（supports_media=True → 三端工具全部可见）</td></tr>
+      <tr><td>cron 任务结果（文本投递）</td><td>origin 解析同语义：绑定行 → platform+chat_id；hub 原生 → serve/session_key</td><td>deliver_to_chat(platform, chat_id)：企微会话建的任务 <b>自动推回企微</b>；桌面任务落库+WS cron_result</td></tr>
+      <tr><td>cron 审批卡</td><td>同 origin 解析 → 桥通道</td><td><b>统一链</b>：BridgeChannel.send_card → deliver_card 帧 → 桥发企微审批卡；点击回传 approve 帧 → turn_control 注册表裁决（cron turn 已注册）；文本 y/n 走 steer 折批复。legacy _platform_adapter 仅嵌入式 gateway 兜底</td></tr>
+      <tr><td>kind 表单源</td><td colspan="2">delivery.kind_dispatch：kind → (方法, payload 字段) 一张表供三处消费——工具契约（_deliver_via）、桥协议编码（BridgeChannel._frame）、桥解码（Bridge._deliver）——帧字段=契约名，编解码不可能漂移（image_path 字段名 bug 的根治）</td></tr>
+      <tr><td>架构角色</td><td colspan="2">工具面只负责投递（零消费方知识）；消费方自注册（serve 启动 / 桥 attach 声明）；scheduler 的自建通道表已删</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== 下行事件（全量已列于协议边界 /stream band） ===== -->
+  <div class="panel" style="margin-bottom:16px">
+    <h3>事件时序语义</h3>
+    <p class="note" style="margin-top:0">全量事件清单见上方 WS /stream band。语义约束：<b>总量有序</b>（同一 turn 的 text_delta → tool_call → tool_result → complete 顺序对所有订阅端一致）；<b>非 delta 事件先冲刷缓冲</b>（客户端渲染序=到达序）；<b>终态入 backlog</b>（桥掉线时 complete/error 暂存，重连补投，不丢交付物）。</p>
+  </div>
+
+  <!-- ===== 关键原则 ===== -->
+  <div class="panel">
+    <h3>关键取舍与边界（实现现状）</h3>
+    <div class="principles">
+      <div class="p"><b>内核唯一</b>老 bot 装配已删（bot.py → turn_control.py）；桥零业务</div>
+      <div class="p"><b>接入方发起</b>注册 / 绑定 / serve 拉起全部由端发起，serve 只登记（方向五轮反转定调）</div>
+      <div class="p"><b>会话全局唯一</b>session_key 即身份；conv_id 全删；key-direct 全链（创建 POST /convs → 寻址 → 投递同一身份）</div>
+      <div class="p"><b>双通道协议</b>/stream 事件流（总量有序）+ /control 命令面（桥协议+deliver）——按业务拆，不按业务开多 WS 路由</div>
+      <div class="p"><b>投递统一</b>delivery 唯一注册表：agent 主动发送（deliver_to_conversation）+ cron 结果（deliver_to_chat）+ 审批卡（send_card/deliver_card）同语义解析；kind 表三处单源</div>
+      <div class="p"><b>审批/澄清全端闭环</b>桌面（stream approve/clarify 帧）· 企微（桥卡片点击回传）· cron（卡片经 delivery，裁决经 turn_control 表）——同一裁决入口</div>
+      <div class="p"><b>平台无关</b>PLATFORM_PROMPTS 已删；平台差异在接入层（桥截断 / check_fn gating）</div>
+      <div class="p"><b>子代理在内核</b>Wave 派发 + delegate 拓扑分离（0075）</div>
+      <div class="p"><b>端间不直接通信</b>全部经 serve 扇出 / delivery 注册表</div>
+      <div class="p"><b>A-only 事件驱动</b>跨端渲染纯事件（turn_start 带 text/origin；重放环补错过事件）——transcript 查询只管存量加载，不补实时渲染</div>
+      <div class="p"><b>连接卫生</b>重连关旧流（桌面）· 僵尸订阅者连败逐出（serve）· sync 请求合并——订阅集不膨胀，事件不重复扇出</div>
+      <div class="p"><b>包结构按域</b>src/serve（hub + channels.py 通道）· src/gateway（平台接入域）· core/protocols（serve_client + delivery 协议库）</div>
+      <div class="p gap"><b>已知边界</b>卡片点击的就地终态更新为尽力而为（5 秒窗口 update_card，失败仅卡面不翻——决议文本仍回投）· clarify 多选答案原文逗号拼接 · 跨端用户输入以 bot 身份 echo（企微无代发用户消息 API）· sessions.db 需重建（kind/workspaces 迁移后）</div>
+      <div class="p gap"><b>待办（有意推迟）</b>ChatMixin 拆 L2（TurnOrchestrator/EventBus 独立模块，等冒烟+协议稳定）· 鉴权令牌（不做）· AgentPool 实例缓存（无需求）</div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

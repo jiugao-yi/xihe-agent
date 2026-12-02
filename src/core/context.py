@@ -136,6 +136,4 @@ def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None,
     if start_scheduler:
         start_scheduler()
     if adapter is not None:
-        from tools import send_message_tool
-        send_message_tool.set_adapter(adapter)
         set_platform_adapter(adapter)

@@ -1,15 +1,12 @@
-"""xihe serve — run xihe as an HTTP + WebSocket service.
+"""serve — the hub: the only process holding the agent core (0060/0077).
 
-Third run mode alongside ``xihe chat`` (interactive CLI) and ``xihe gateway``
-(messaging platforms). ``serve`` exposes the *same* agent core over a local
-network API so other frontends — the desktop app, a script, a web UI — can drive
-xihe without embedding an engine. The desktop connects to ``/stream`` over
-WebSocket the way any client connects to a backend.
-
-Architecture mirrors the gateway: one ``SharedContext`` (SQLite / auxiliary LLM
-/ compressor, wired once) + a fresh ``XiheAgent`` per turn. Deltas are bridged
-from the agent's worker thread to the WebSocket via a stdlib ``queue.Queue`` —
-the same pattern as ``gateway.stream_consumer.StreamConsumer``.
+One of three top-level modes (chat / gateway bridges / serve hub). Endpoints
+(desktop, CLI, bridges) connect over the WS protocol — /stream carries the
+session-affine event flow, /control the command plane; the wire contract is
+in core.protocols.serve_client (client half) and these modules (server half).
+One ``SharedContext`` (SQLite / auxiliary LLM / compressor, wired once) + a
+fresh ``XiheAgent`` per turn; worker-thread deltas bridge to the event loop
+via a stdlib ``queue.Queue`` (emitter.py).
 
 Layout: one file per business module, each owning its routes. ``system.py``
 (system probes), ``conversations.py`` (the /stream turn engine + sessions/history),
@@ -72,7 +69,7 @@ persistent xihe session (history lives in ``sessions.db``; survives serve
 restarts and shares nothing with CLI/gateway sessions unless you reuse a key).
 """
 
-from gateway.serve.emitter import Emitter
-from gateway.serve.server import ServeApp, run_serve
+from serve.emitter import Emitter
+from serve.server import ServeApp, run_serve
 
 __all__ = ["Emitter", "ServeApp", "run_serve"]

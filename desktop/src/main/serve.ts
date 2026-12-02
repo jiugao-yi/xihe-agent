@@ -565,7 +565,7 @@ export class ServeSupervisor {
     const t = setTimeout(() => ctrl.abort(), timeoutMs)
     try {
       const r = await fetch(url, { signal: ctrl.signal })
-      if (!r.ok) return null
+      if (!r.ok) { void r.body?.cancel(); return null }
       const j = (await r.json()) as unknown
       if (
         j &&

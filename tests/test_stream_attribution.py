@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import core.services.external_agent as ea
 import tools.delegate_tool as dt
-from gateway.serve import Emitter
+from serve import Emitter
 from tools import external_agent_tool as ext
 
 

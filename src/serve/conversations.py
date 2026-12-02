@@ -15,14 +15,13 @@ from pathlib import Path
 
 from aiohttp import web
 
-from gateway.serve._common import (
+from serve._common import (
     _DEFAULT_USER,
-    _PLATFORM,
     _WS_ARGS_LIMIT,
     _WS_REASONING_LIMIT,
     _WS_RESULT_LIMIT,
 )
-from gateway.serve.emitter import Emitter, _DONE
+from serve.emitter import Emitter, _DONE
 
 logger = logging.getLogger(__name__)
 
@@ -220,20 +219,16 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
 class ChatMixin:
     """Mixin into ServeApp — state lives in ServeApp.__init__ (server.py)."""
 
-    def _source(self, conv_id):
-        from core.session import SessionSource
-        return SessionSource(
-            platform=_PLATFORM, chat_id=str(conv_id),
-            user_id=_DEFAULT_USER, chat_type="dm",
-        )
-
     # 上传根目录：按对话隔离，serve 不会清理（用户自己删，或整个 conv 删除
     # 时随之留在磁盘）。文件名带时间戳防覆盖。
     _UPLOAD_ROOT = None  # resolved lazily — AGENT_HOME import is cheap but explicit
 
-    def _upload_dir(self, conv_id: str) -> Path:
+    def _upload_dir(self, session_key: str) -> Path:
         from core.config import AGENT_HOME
-        d = Path(AGENT_HOME) / "uploads" / str(conv_id)
+        # Directory name = the key's tail segment: full keys embed colons,
+        # which are illegal in Windows paths.
+        tail = session_key.rsplit(":", 1)[-1] if ":" in session_key else session_key
+        d = Path(AGENT_HOME) / "uploads" / tail
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -245,7 +240,7 @@ class ChatMixin:
         大小上限 _MAX_UPLOAD_MB；扩展名不限（安全边界在工具层——读取走
         read_file 的既有规则）。
         """
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
         _MAX_UPLOAD_MB = 50
         reader = await request.multipart()
         field = await reader.next()
@@ -293,12 +288,24 @@ class ChatMixin:
         """conv_id → asyncio.Lock: serializes overlapping turns on one
         conversation (prevents history corruption / interleaved replies).
         Event-loop thread only — dict mutation needs no extra lock; the
-        asyncio.Lock guards the await span."""
+        asyncio.Lock guards the await span.
+
+        Cross-endpoint convergence: a bridge chat and a desktop conv bound
+        to the same conversation share ONE lock — the key is the lock, the
+        conv_id is an alias. `send` resolves the conversation's session_key
+        and locks by it, so turns from any endpoint queue behind each other.
+        Event-loop thread only."""
         lock = self._turn_locks.get(conv_id)
         if lock is None:
             lock = asyncio.Lock()
             self._turn_locks[conv_id] = lock
         return lock
+
+    def _conv_turn_lock(self, session_key: str) -> asyncio.Lock:
+        """Lock for a conversation, keyed by session_key — the ONE
+        conversation identity every endpoint converges on. Turns from any
+        endpoint (desktop conv, bound bridge chat) queue behind each other."""
+        return self._turn_lock("key:" + session_key)
 
     # A detached turn (its socket died) gets this long for the client to
     # reconnect + `attach` before it's interrupted; the desktop retries every
@@ -328,34 +335,9 @@ class ChatMixin:
                                                    "message": "invalid json"})
                         continue
                     ctype = cmd.get("type")
-                    if ctype == "send":
-                        conv_id = str(cmd.get("conv_id") or "")
-                        started_convs.add(conv_id)
-                        self._conv_sockets[conv_id] = ws
-                        # Dispatch as a background task so this read loop keeps
-                        # pulling frames. Awaiting _handle_send inline blocks the
-                        # loop for the whole turn — an `interrupt` arriving
-                        # mid-turn would sit unread in the WS buffer until the
-                        # turn finishes (== Stop did nothing). Per-conv ordering
-                        # is still enforced by _turn_lock inside _handle_send.
-                        t = asyncio.create_task(self._handle_send(ws, cmd))
-                    elif ctype == "attach":
+                    if ctype == "attach":
                         if await self._handle_attach(ws, cmd):
-                            started_convs.add(str(cmd.get("conv_id") or ""))
-                    elif ctype == "interrupt":
-                        self._interrupt(str(cmd.get("conv_id") or ""))
-                    elif ctype == "steer":
-                        self._steer(str(cmd.get("conv_id") or ""),
-                                    str(cmd.get("text") or ""))
-                    elif ctype == "approve":
-                        self._approve(str(cmd.get("conv_id") or ""),
-                                      cmd.get("id"),
-                                      bool(cmd.get("approved")),
-                                      bool(cmd.get("always")))
-                    elif ctype == "clarify":
-                        self._clarify(str(cmd.get("conv_id") or ""),
-                                      cmd.get("id"),
-                                      str(cmd.get("answer") or ""))
+                            started_convs.add(str(cmd.get("conv") or ""))
                 elif msg.type == web.WSMsgType.ERROR:
                     logger.warning("serve ws error: %s", ws.exception())
         finally:
@@ -365,12 +347,14 @@ class ChatMixin:
             # running (results persist to the session) and the drain loop
             # resumes streaming if the client re-attaches. Only interrupt
             # turns nobody re-attached to within the grace window.
-            for conv_id in started_convs:
-                cur = self._conv_sockets.get(conv_id)
-                if cur is ws or cur is None:
-                    self._conv_sockets[conv_id] = None
-                self._schedule_grace(conv_id)
+            self._drop_subscriber(ws)
             self._live_sockets.discard(ws)
+            # Turns nobody is watching any more get the grace interrupt:
+            # the judgment is "no subscriber for the conversation", not
+            # "the primary socket died" — another endpoint still viewing
+            # keeps the turn alive.
+            for conv_id in started_convs:
+                self._schedule_grace(conv_id)
         return ws
 
     async def _handle_attach(self, ws, cmd) -> bool:
@@ -378,23 +362,130 @@ class ChatMixin:
         _GRACE_SECONDS). Returns True when the socket was registered as the
         conv's stream target (caller tracks it for disconnect cleanup).
 
+        ``subscribe``: additional session_keys this connection wants event
+        fan-out for (multi-endpoint viewing — other windows, CLI client, the
+        platform bridge). Subscribers are pure viewers; control frames still
+        route by conv_id.
+
         Acks with ``attached{running}`` either way: ``running=false`` tells
         the client any local pending bubble is for a turn that already
         settled — no complete is coming, so it should refetch instead of
         waiting on a dead bubble."""
-        conv_id = str(cmd.get("conv_id") or "")
-        with self._active_lock:
-            running = conv_id in self._active
-        adopted = bool(conv_id and running)
-        if adopted:
-            self._conv_sockets[conv_id] = ws
-        if conv_id:
-            await self._safe_send(ws, {"type": "attached", "conv_id": conv_id,
-                                       "running": adopted})
+        conv_id = str(cmd.get("conv") or "")
+        # attach carries the key when the client knows it (bridge traffic),
+        # else derive from the conv (desktop)
+        key = str(cmd.get("session_key") or "")
+        running = self._tc.has_active(key)
+        adopted = bool((key or conv_id) and running)
+        # Reattach = subscribe: the conversation's events fan out to this
+        # socket again (same routing as every other endpoint watching it).
+        # The default target is the SESSION KEY (fanout routes by key); a
+        # conv-only attach (legacy desktop frames) also subscribes the conv
+        # alias — send-side turn_start may still address it pre-migration.
+        default_sub = key or conv_id
+        for sub in (cmd.get("subscribe") or ([default_sub] if default_sub else [])):
+            sub = str(sub)
+            if sub:
+                self._subscribers.setdefault(sub, set()).add(ws)
+        # Replay the events the caller hasn't seen (A-only delivery: attach
+        # mid-turn/reconnect resumes from last_seq instead of refetching the
+        # transcript — the user row, thinking and partial reply all arrive as
+        # replayed events, in order).
+        last_seq = int(cmd.get("last_seq") or 0)
+        replayed = 0
+        if key:
+            for ev in self._replay_since(key, last_seq):
+                await self._safe_send(ws, ev)
+                replayed += 1
+        if conv_id or key:
+            await self._safe_send(ws, {"type": "attached", "conv": conv_id,
+                                       "session_key": key,
+                                       "running": adopted,
+                                       "seq": self._event_seqs.get(key, 0)})
+        if replayed:
+            logger.info("serve: replayed %d events to reattach (key=%s, after seq=%d)",
+                        replayed, key, last_seq)
         return adopted
 
+    async def _fanout(self, session_key: str, item) -> None:
+        """Push a turn event to this session_key's subscribers (the sending
+        client, other windows / CLI client / the platform bridge, re-attached
+        clients). A dead subscriber is dropped from the set, not fussed over.
+
+        Every event carries a per-conversation seq and lands in the replay
+        ring — an endpoint that attaches mid-turn (or reconnects) asks for
+        everything past its last seen seq and gets the missed events
+        replayed instead of querying the transcript."""
+        seq = self._next_seq(session_key)
+        item["seq"] = seq
+        self._replay_add(session_key, seq, item)
+        subs = self._subscribers.get(session_key)
+        if not subs:
+            logger.info("TRACE fanout: %s to %s — NO subscribers",
+                        item.get("type"), session_key)
+            return
+        logger.info("TRACE fanout: %s to %s — %d subscriber(s)",
+                    item.get("type"), session_key, len(subs))
+        for sock in list(subs):
+            if sock.closed:
+                subs.discard(sock)
+                if not subs:
+                    self._subscribers.pop(session_key, None)
+                continue
+            await self._safe_send(sock, item)
+
+    # ---- event replay ring (A-only: missed events replay, no refetch) ----
+
+    def _next_seq(self, session_key: str) -> int:
+        with self._seq_lock:
+            n = self._event_seqs.get(session_key, 0) + 1
+            self._event_seqs[session_key] = n
+            return n
+
+    def _replay_add(self, session_key: str, seq: int, item: dict) -> None:
+        with self._seq_lock:
+            ring = self._event_rings.setdefault(session_key, [])
+            ring.append((seq, dict(item)))
+            if len(ring) > 400:  # bounded: the live window, not history
+                del ring[:len(ring) - 400]
+            # settled conversations' rings die on a timer (grace-aligned)
+            import time as _t
+            self._ring_touch[session_key] = _t.monotonic()
+            stale = [k for k, t in self._ring_touch.items()
+                     if _t.monotonic() - t > 600]
+            for k in stale:
+                self._event_rings.pop(k, None)
+                self._event_seqs.pop(k, None)
+                self._ring_touch.pop(k, None)
+
+    def _replay_since(self, session_key: str, last_seq: int) -> list:
+        """Replay missed events. Events AFTER the last complete (an ACTIVE
+        turn in flight) are NOT marked replay — the client renders them like
+        live events (its TurnFeed starts from the replayed turn_start).
+        Settled turns' events carry replay=true — consuming endpoints that
+        render live turns only (bridge) skip them; transcript-rendering
+        endpoints (desktop) still apply them."""
+        with self._seq_lock:
+            ring = self._event_rings.get(session_key) or []
+            out = [dict(ev) for seq, ev in ring if seq > last_seq]
+        last_complete = -1
+        for ev in out:
+            if ev.get("type") in ("complete", "error"):
+                last_complete = ev.get("seq", last_complete)
+        for ev in out:
+            if ev.get("seq", 0) <= last_complete:
+                ev["replay"] = True
+        return out
+
+    def _drop_subscriber(self, ws) -> None:
+        """Remove a closed connection from every key it subscribed to."""
+        for key in list(self._subscribers):
+            self._subscribers[key].discard(ws)
+            if not self._subscribers[key]:
+                self._subscribers.pop(key, None)
+
     async def _handle_send(self, ws, cmd):
-        conv_id = str(cmd.get("conv_id") or uuid.uuid4().hex)
+        conv_id = str(cmd.get("conv") or "")
         text = cmd.get("text") or ""
         # 附件（桌面 /upload 先落盘，这里整理 path/size 元数据）；@ 引用稍后
         # 并入同一通道。content 恒为用户原文——面向模型的路径提示块由 agent
@@ -403,42 +494,75 @@ class ChatMixin:
         attachments = [a for a in (cmd.get("attachments") or [])
                        if isinstance(a, dict) and a.get("path")]
         if not str(text).strip() and not attachments:
-            await self._safe_send(ws, {"type": "error", "code": "empty_text",
-                                       "conv_id": conv_id, "message": "empty text"})
+            await self._safe_send(ws, {"type": "error", "code": "empty_text", "message": "empty text"})
             return
         # 附件元数据（纯内存整理，无 LLM——视觉统一交 agent 按需判断）。
         att_meta = None
         if attachments:
             att_meta = self._normalize_attachments(attachments)
 
-        source = self._source(conv_id)
-        session_key = session_store.build_key(source)
+        # Protocol-strict: every send carries a session_key (all endpoints
+        # create conversations via POST /convs first — the server is the sole
+        # key issuer). A keyless send is a protocol violation → explicit
+        # error, never a silent derivation.
+        frame_key = str(cmd.get("session_key") or "")
+        if not frame_key:
+            await self._safe_send(ws, {
+                "type": "error", "code": "missing_session_key",
+                "message": "send requires session_key (create the "
+                           "conversation via POST /convs first)"})
+            return
+        source = None    # key-direct: the endpoint resolved the conversation
+        session_key = frame_key
         turn_id = uuid.uuid4().hex
 
-        async with self._turn_lock(conv_id):
+        async with self._conv_turn_lock(session_key):
             # Turn actually running now (not queued) — feeds list_sessions'
             # running flag. Cleared in the finally below.
-            self._running_convs.add(conv_id)
-            # The turn may start long after `send` registered the socket
-            # (queued behind a previous turn): re-resolve the target so a
-            # client that dropped + re-attached in between still gets it.
+            self._running_convs.add(session_key)
+            # Event routing is ATTACH-driven only (the CQRS contract): this
+            # control link receives turn ERRORS directly (below), never the
+            # event stream. The sending endpoint attaches its stream link
+            # right before the send — but attach and send travel DIFFERENT
+            # connections, so the attach can land here first. Wait briefly
+            # for the subscription before fanning turn_start, or the whole
+            # turn's events stream into the void (same wait the bridge's
+            # first-message path has).
+            if not self._subscribers.get(session_key):
+                for _ in range(30):  # ≤3s
+                    if self._subscribers.get(session_key):
+                        break
+                    await asyncio.sleep(0.1)
+                else:
+                    logger.warning(
+                        "serve: send for %s with no stream subscriber after "
+                        "3s — events persist, nothing streams", session_key)
+            start_item = {
+                "type": "turn_start", "turn_id": turn_id,
+                "session_key": session_key,
+                # The triggering user message + the initiating endpoint —
+                # endpoints OTHER than the sender render the message from
+                # this (the sender showed it locally); cross-endpoint
+                # viewing stays coherent.
+                "text": str(text or "")[:1000],
+                "attachments": att_meta or None,
+                "origin": str(cmd.get("origin") or ""),
+                "auto_reset": session_store.pending_auto_reset_key(session_key),
+            }
+            await self._fanout(session_key, start_item)
             # `auto_reset` predicts (same policy check get_or_create_session
             # runs moments later) that this send crosses a reset boundary —
             # the client flags its optimistically-appended user bubble with a
             # round divider right away instead of waiting for a refetch.
-            if not await self._safe_send(self._conv_sockets.get(conv_id) or ws, {
-                "type": "turn_start", "turn_id": turn_id, "conv_id": conv_id,
-                "session_key": session_key,
-                "auto_reset": session_store.pending_auto_reset(source),
-            }):
-                return  # client gone before we started
 
-            # cwd threaded from the desktop: a serve conversation bound to a
-            # workspace sends its workdir here so the agent's relative paths (and
-            # terminal subprocess cwd) resolve to the workspace, not the serve
-            # process's cwd. Unbound conversations omit it → agent.cwd=None →
-            # tools fall back to the process cwd (unchanged behaviour).
-            cwd = cmd.get("cwd")
+            # The turn's cwd resolves from the conversation's WORKSPACE
+            # BINDING (sessions.workspace_id → workspaces.workdir) — the
+            # binding is server truth, so every endpoint (desktop, CLI,
+            # bridge resuming the same conversation) lands in the same
+            # workspace. A cwd on the frame is a legacy/desktop fallback for
+            # conversations not yet bound. Unbound → agent.cwd=None → tools
+            # fall back to the process cwd (unchanged behaviour).
+            cwd = self._conv_workspace_dir(session_key) or cmd.get("cwd")
             if cwd and not Path(str(cwd)).is_dir():
                 logger.warning("serve: ignoring non-existent cwd %r", cwd)
                 cwd = None
@@ -470,7 +594,8 @@ class ChatMixin:
             emitter = Emitter(q, turn_id, conv_id, session_key)
             try:
                 params = AgentTurnParams(
-                    source=source, text=str(text), cwd=cwd,
+                    session_key=session_key,
+                    text=str(text), cwd=cwd,
                     attachments=att_meta,
                     plan=plan_requested,
                     regenerate=bool(cmd.get("regenerate")),
@@ -495,14 +620,16 @@ class ChatMixin:
                 msg = ("api_key 未配置：请在桌面「设置」页填写模型连接并保存，然后点击「重启 xihe」"
                        if not self.config.get("api_key")
                        else f"创建 agent 失败：{e}")
-                await self._safe_send(ws, {"type": "error", "turn_id": turn_id,
-                                           "conv_id": conv_id, "message": msg,
+                await self._safe_send(ws, {"type": "error", "turn_id": turn_id, "session_key": session_key, "message": msg,
                                            "code": ("api_key_missing"
                                                     if not self.config.get("api_key")
                                                     else "agent_create_failed")})
+                # The lock's finally (turn cleanup) is below this early return —
+                # drop the running flag HERE or this conv badges as running
+                # until the process restarts.
+                self._running_convs.discard(session_key)
                 return
-            with self._active_lock:
-                self._active[conv_id] = agent
+            self._tc.register_active_agent(session_key, agent)
 
             loop = asyncio.get_running_loop()
 
@@ -534,13 +661,7 @@ class ChatMixin:
                         continue
                     if item is _DONE:
                         break
-                    target = self._conv_sockets.get(conv_id)
-                    if target is None:
-                        continue
-                    if target.closed or not await self._safe_send(target, item):
-                        if self._conv_sockets.get(conv_id) is target:
-                            self._conv_sockets[conv_id] = None
-                            self._schedule_grace(conv_id)
+                    await self._fanout(session_key, item)
                 # Flush anything enqueued between the last get_nowait and _DONE
                 # (ordering: _DONE is the worker's final action, so once the
                 # worker is done all real events are already queued).
@@ -551,33 +672,31 @@ class ChatMixin:
                         break
                     if item is _DONE:
                         continue
-                    target = self._conv_sockets.get(conv_id)
-                    if target is not None and not target.closed:
-                        await self._safe_send(target, item)
+                    await self._fanout(session_key, item)
 
                 final, exit_reason, usage, err = await fut
-                # Route the terminal event via the registry too — a client
-                # that re-attached mid-turn is waiting for this on its new
-                # socket.
-                target = self._conv_sockets.get(conv_id) or ws
                 if err:
-                    await self._safe_send(target, {"type": "error", "turn_id": turn_id,
-                                                   "conv_id": conv_id, "message": err,
-                                                   "code": "turn_failed"})
+                    terminal = {"type": "error", "turn_id": turn_id, "session_key": session_key, "message": err,
+                                "code": "turn_failed"}
                 else:
                     # Tag interrupted turns so the desktop can render a stop
                     # indicator, and api failures (chat() returns "API error:
                     # …" instead of raising) so they render as errors, not
                     # normal replies.
-                    done = {"type": "complete", "turn_id": turn_id,
-                            "conv_id": conv_id, "text": final or ""}
+                    terminal = {"type": "complete", "turn_id": turn_id, "session_key": session_key, "text": final or ""}
                     if exit_reason in ("interrupted", "api_error", "api_timeout"):
-                        done["reason"] = exit_reason
+                        terminal["reason"] = exit_reason
                     if usage:
-                        done["usage"] = usage
-                    await self._safe_send(target, done)
+                        terminal["usage"] = usage
+                # Nobody subscribed (the bridge dropped mid-turn and no other
+                # endpoint watched): park the terminal for the bridge's
+                # reconnect — the platform user is owed the answer. Desktop
+                # viewers instead refetch the transcript on reattach.
+                if not self._subscribers.get(session_key):
+                    self._bridge_backlog_add(session_key, terminal)
+                await self._fanout(session_key, terminal)
             finally:
-                self._running_convs.discard(conv_id)
+                self._running_convs.discard(session_key)
                 # Steers that landed during final generation (after the last
                 # iteration boundary) were never read. The agent is fresh per
                 # turn so they can't leak into the next turn — drop + log so a
@@ -588,99 +707,87 @@ class ChatMixin:
                 _leftover = agent._drain_steer()
                 if _leftover:
                     logger.info("conv=%s: dropped %d late steer(s)", conv_id, len(_leftover))
-                with self._active_lock:
-                    if self._active.get(conv_id) is agent:
-                        self._active.pop(conv_id, None)
-                # Drop this turn's socket registration unless a NEWER client
-                # already replaced it (attach / overlapping send).
-                if self._conv_sockets.get(conv_id) in (ws, None):
-                    self._conv_sockets.pop(conv_id, None)
+                self._tc.unregister_active_agent(session_key, agent)
+                # The turn's sending client leaves the subscriber group (it
+                # registered in turn_start); other endpoints keep watching.
+                subs = self._subscribers.get(session_key)
+                if subs is not None:
+                    subs.discard(ws)
+                    if not subs:
+                        self._subscribers.pop(session_key, None)
+                self._schedule_grace(conv_id)
 
     def _schedule_grace(self, conv_id: str) -> None:
-        """Arm the grace timer for a detached conv. Call from coroutines only."""
+        """Arm the grace timer for a possibly-unwatched conv. The check at
+        fire time is "any subscriber for this conv's session still connected"
+        — another endpoint watching the conversation keeps the turn alive."""
         asyncio.get_running_loop().call_later(
             self._GRACE_SECONDS, self._grace_interrupt, conv_id)
 
     def _grace_interrupt(self, conv_id: str) -> None:
-        # Fires on the event loop. Skip convs a new client re-attached to —
-        # their turn is being watched again and must run to completion.
-        target = self._conv_sockets.get(conv_id)
-        if target is None or target.closed:
-            logger.info("serve: conv=%s not re-attached within %ss; interrupting",
+        # Fires on the event loop. Skip convs someone still watches — the
+        # turn must run to completion for its viewers.
+        session_key = str(conv_id)
+        subs = self._subscribers.get(session_key)
+        if not subs or all(ws.closed for ws in subs):
+            logger.info("serve: conv=%s not watched within %ss; interrupting",
                         conv_id, self._GRACE_SECONDS)
-            self._interrupt(conv_id)
+            self._interrupt_key(session_key)
 
-    def _interrupt(self, conv_id: str):
-        if not conv_id:
+    def _interrupt_key(self, session_key: str):
+        if not session_key:
             return
-        with self._active_lock:
-            agent = self._active.get(conv_id)
+        agent = self._tc.active_agent(session_key)
         if agent:
             try:
                 agent.interrupt()
             except Exception:
-                logger.warning("interrupt failed for conv=%s", conv_id)
+                logger.warning("interrupt failed for session=%s", session_key)
 
-    def _steer(self, conv_id: str, text: str) -> None:
-        """Inject a non-interrupting steer into the active turn (if any).
-
-        Mirrors gateway ``steer_session``: the model reads the message at the
-        next iteration boundary (``agent._drain_steer`` inside the chat loop)
-        without stopping the turn. If no turn is active, this is a no-op — the
-        desktop only sends steer mid-turn, and a late/stray one is dropped.
-        """
-        if not conv_id or not str(text).strip():
-            return
-        with self._active_lock:
-            agent = self._active.get(conv_id)
-        if agent:
-            # A bare y/n while an approval is pending is the user's verdict,
-            # not a steer for the model.
-            from core.support.approvals import try_resolve_steer
-            from core.support.interaction import try_resolve_clarify
-            if try_resolve_steer(agent, str(text)):
-                logger.info("conv=%s: steer consumed as approval reply", conv_id)
-                return
-            if try_resolve_clarify(agent, str(text)):
-                logger.info("conv=%s: steer consumed as clarify answer", conv_id)
-                return
-            try:
-                agent.steer(str(text))
-            except Exception:
-                logger.warning("steer failed for conv=%s", conv_id)
-
-    def _approve(self, conv_id: str, approval_id, approved: bool,
-                 always: bool = False) -> None:
-        """Resolve the active turn's pending approval (desktop card buttons).
+    def _approve(self, cmd: dict) -> None:
+        """Resolve the active turn's pending approval (card buttons).
         always=True pairs with approval ("本会话不再询问")."""
-        if not conv_id:
+        session_key = str(cmd.get("session_key") or "")
+        if not session_key:
             return
-        with self._active_lock:
-            agent = self._active.get(conv_id)
+        approval_id, approved = cmd.get("id"), bool(cmd.get("approved"))
+        always = bool(cmd.get("always"))
+        agent = self._tc.active_agent(session_key)
         if agent:
             try:
                 if not agent.resolve_approval(str(approval_id) if approval_id else None,
                                               approved, always=always):
-                    logger.info("approve for conv=%s matched no pending approval "
-                                "(id=%s)", conv_id, approval_id)
+                    logger.info("approve for %s matched no pending approval "
+                                "(id=%s)", session_key, approval_id)
             except Exception:
-                logger.warning("approve failed for conv=%s", conv_id, exc_info=True)
+                logger.warning("approve failed for %s", session_key, exc_info=True)
 
-    def _clarify(self, conv_id: str, question_id, answer: str) -> None:
-        """Resolve the active turn's pending clarify (desktop card option
-        click / free-text submit)."""
-        if not conv_id:
+    def _clarify(self, cmd: dict) -> None:
+        """Resolve the active turn's pending clarify (card option click /
+        free-text submit)."""
+        session_key = str(cmd.get("session_key") or "")
+        if not session_key:
             return
-        with self._active_lock:
-            agent = self._active.get(conv_id)
+        question_id, answer = cmd.get("id"), str(cmd.get("answer") or "")
+        agent = self._tc.active_agent(session_key)
         if agent:
             try:
                 if not agent.resolve_clarification(
                         str(question_id) if question_id else None, answer):
-                    logger.info("clarify for conv=%s matched no pending question "
-                                "(id=%s)", conv_id, question_id)
+                    logger.info("clarify for %s matched no pending question "
+                                "(id=%s)", session_key, question_id)
             except Exception:
-                logger.warning("clarify failed for conv=%s", conv_id, exc_info=True)
+                logger.warning("clarify failed for %s", session_key, exc_info=True)
+
+    def _conv_workspace_dir(self, session_key: str) -> "str | None":
+        """The workspace directory bound to a conversation (server truth:
+        sessions.workspace_id → workspaces.workdir). None = unbound."""
+        entry = session_store.get_entry(session_key)
+        if entry is None or not entry.workspace_id:
+            return None
+        from core.session import workspace_store
+        ws = workspace_store.get_workspace(entry.workspace_id)
+        return str(ws["workdir"]) if ws else None
 
     async def _safe_send(self, ws, obj) -> bool:
         """Send a JSON frame. Returns False if the client is gone, so the caller
@@ -694,28 +801,138 @@ class ChatMixin:
             logger.debug("serve ws send failed: %s", e)
             return False
 
+    async def create_conv(self, request):
+        """POST /convs — the ONE conversation-creation entry.
+
+        The server is the sole issuer of session_keys: every endpoint
+        (desktop / CLI / bridge) creates conversations through this call and
+        receives the key; no client constructs or derives keys anymore.
+        Optional body: {title} (else a placeholder until the first turn's
+        auto-title), {workspace_id} (initial workspace binding), {cwd}
+        (the bound workspace's dir, threaded into turns as agent cwd).
+        """
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        title = str((body or {}).get("title") or "").strip()[:120] or None
+        cwd = (body or {}).get("cwd")
+        workspace_id = (body or {}).get("workspace_id")
+
+        def work():
+            conv = uuid.uuid4().hex
+            # The key keeps the canonical agent:main:{ns}:dm:{conv} shape —
+            # every consumer parses it (list_sessions' namespace filter, CLI
+            # /resume's segment split, the desktop's endpointOfKey); a bare
+            # uuid would be invisible to all of them.
+            session_key = f"agent:main:serve:dm:{conv}"
+            session_id = session_store.get_or_create_session_by_key(session_key)
+            if title:
+                session_store.set_session_title(session_id, title)
+            if workspace_id:
+                session_store.set_session_workspace(session_key,
+                                                    str(workspace_id))
+            return {"session_key": session_key, "title": title,
+                    "session_id": session_id}
+
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, work)
+        result["cwd"] = cwd
+        return web.json_response(result, status=201)
+
     async def list_sessions(self, request):
+        # One hub, one history: the list carries EVERY endpoint's
+        # conversations (the key's namespace segment tells them apart).
+        # ?workspace=<id> scopes to that workspace's conversations.
+        workspace_id = (request.query.get("workspace") or "").strip() or None
         loop = asyncio.get_running_loop()
         rows = await loop.run_in_executor(
-            None, lambda: session_store.list_sessions(limit=100, platform=_PLATFORM))
+            None, lambda: session_store.list_sessions(
+                limit=100, workspace_id=workspace_id))
         return web.json_response({"sessions": [
             {
-                "conv_id": r.get("chat_id"),
+                # conv_id = the session_key itself: the desktop routes rows
+                # by this id and keeps its own local uuid separately; the
+                # conversation identity IS the key (no tail-segment parsing).
                 "session_key": r.get("session_key"),
                 "title": r.get("title"),
                 "updated_at": r.get("updated_at"),
                 "msg_count": r.get("msg_count", 0),
-                "running": r.get("chat_id") in self._running_convs,
+                "workspace_id": r.get("workspace_id"),
+                "running": r.get("session_key") in self._running_convs,
             }
             for r in rows
         ]})
 
-    async def get_messages(self, request):
-        conv_id = request.match_info["conv_id"]
+    # ---- workspaces (user-maintained conversation grouping) ---------------
+
+    async def list_workspaces(self, request):
+        from core.session import workspace_store
+        loop = asyncio.get_running_loop()
+        rows = await loop.run_in_executor(
+            None, workspace_store.list_workspaces)
+        return web.json_response({"workspaces": rows})
+
+    async def put_workspace(self, request):
+        """PUT /workspaces/{id} — upsert by id (the desktop issues ids and
+        re-announces its registry; serve mirrors — workspaces are user data,
+        serve is their durable home)."""
+        from core.session import workspace_store
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        wid = str(request.match_info["wid"])
+        name = str((body or {}).get("name") or "").strip()[:120]
+        workdir = str((body or {}).get("workdir") or "").strip()
+        if not name or not workdir:
+            return web.json_response(
+                {"ok": False, "error": "name and workdir are required"},
+                status=400)
+        loop = asyncio.get_running_loop()
+        row = await loop.run_in_executor(
+            None, lambda: workspace_store.upsert_workspace(wid, name, workdir))
+        return web.json_response({"ok": True, "workspace": row})
+
+    async def delete_workspace(self, request):
+        from core.session import workspace_store
+        wid = str(request.match_info["wid"])
+        loop = asyncio.get_running_loop()
+        removed = await loop.run_in_executor(
+            None, lambda: workspace_store.delete_workspace(wid))
+        return web.json_response({"ok": bool(removed)})
+
+    async def set_conv_workspace(self, request):
+        """POST /convs/{key}/workspace {workspace_id | null} — the user
+        re-binds a conversation (or clears the binding)."""
+        session_key = str(request.match_info["conv"])
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        workspace_id = (body or {}).get("workspace_id")
+        if workspace_id is not None:
+            workspace_id = str(workspace_id).strip() or None
 
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            entry = session_store.get_entry(session_key)
+            if entry is None:
+                return None
+            session_store.set_session_workspace(session_key, workspace_id)
+            return True
+
+        loop = asyncio.get_running_loop()
+        ok = await loop.run_in_executor(None, work)
+        if ok is None:
+            return web.json_response({"ok": False, "reason": "no session"},
+                                     status=404)
+        return web.json_response({"ok": True, "workspace_id": workspace_id})
+
+    async def get_messages(self, request):
+        conv_id = request.match_info["conv"]
+
+        def work():
+            session_key = str(conv_id)
             # Cross-round transcript: the conversation view keeps pre-reset
             # history; the agent's own context still loads the current round
             # only (load_messages on the live session_id).
@@ -743,9 +960,13 @@ class ChatMixin:
                     })
             # A reset whose new round has no messages yet: flag it so the
             # client draws a trailing divider right after the reset, instead
-            # of the divider only appearing with the next message.
+            # of the divider only appearing with the next message. Only when
+            # a reset MARK actually exists for the current round — an empty
+            # message list otherwise (a brand-new conversation) is NOT a
+            # pending reset.
             pending_reset = None
-            if entry and all(r.get("session_id") != entry.session_id for r in rows):
+            if entry and entry.session_id in marks \
+                    and all(r.get("session_id") != entry.session_id for r in rows):
                 pending_reset = marks.get(entry.session_id, "")
             # Compact per-turn timing summary (the kind='turn' rows): lets the
             # desktop show a timing card on every recorded turn — including
@@ -759,7 +980,7 @@ class ChatMixin:
                 t = timings.get(it.get("turn_id")) if it.get("turn_id") else None
                 if t:
                     it["timing"] = {"total_ms": t["total_ms"], "status": t["status"]}
-            return {"conv_id": conv_id,
+            return {"conv": conv_id,
                     "messages": messages,
                     "pending_reset": pending_reset,
                     "compactions": compactions}
@@ -777,17 +998,16 @@ class ChatMixin:
         attached to the bubble by ``_reshape_history``) to pull the tool calls
         without paying for them on every history load.
         """
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
         anchor_id = (request.match_info.get("msg_id") or "").strip()
         if not anchor_id:
             return web.json_response({"trace": []})
 
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            session_key = str(conv_id)
             entry = session_store.get_entry(session_key)
             if not entry:
-                return {"conv_id": conv_id, "trace": []}
+                return {"trace": []}
             rows = message_store.load_transcript(session_key)
             start = None
             for i, m in enumerate(rows):
@@ -923,7 +1143,7 @@ class ChatMixin:
                     trace.append(te)
                     if child_pending:
                         trace.extend(child_pending)
-            return {"conv_id": conv_id, "trace": trace}
+            return {"trace": trace}
 
         loop = asyncio.get_running_loop()
         return web.json_response(await loop.run_in_executor(None, work))
@@ -955,7 +1175,7 @@ class ChatMixin:
         """Full args of a LIVE tool call, by the id its tool_call event
         carried. Serves the in-memory ring (bounded) — history turns get
         full args via the trace endpoint straight from sessions.db."""
-        from gateway.serve.emitter import get_tool_args
+        from serve.emitter import get_tool_args
         raw = request.query.get("id", "")
         try:
             entry = get_tool_args(int(raw))
@@ -967,28 +1187,44 @@ class ChatMixin:
         return web.json_response({"ok": True, **entry})
 
     async def reset_session(self, request):
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
 
         # DB writes run off-loop: SQLite busy_timeout can stall a caller up
         # to 5s, which must not freeze /health and WS streaming.
+        notify_only = request.query.get("notify") == "1"
+        if notify_only:
+            # The reset ALREADY happened elsewhere (e.g. a bridge's slash
+            # command reset the store directly) — this call only asks the
+            # hub to broadcast it to the subscribed endpoints.
+            await self._fanout(str(conv_id), {
+                "type": "session_reset", "session_key": str(conv_id),
+                "origin": str(request.query.get("origin") or "")})
+            return web.json_response({"session_key": str(conv_id), "reset": True})
+
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            session_key = str(conv_id)
             new_id = session_store.reset_session(session_key)
-            return {"conv_id": conv_id, "session_key": session_key,
-                    "reset": bool(new_id)}
+            return {"session_key": session_key, "new_id": new_id}
 
         loop = asyncio.get_running_loop()
-        return web.json_response(await loop.run_in_executor(None, work))
+        result = await loop.run_in_executor(None, work)
+        if result["new_id"]:
+            # Broadcast so every subscribed endpoint draws the round divider
+            # live (cross-endpoint resets are otherwise invisible until a
+            # refetch).
+            await self._fanout(result["session_key"], {
+                "type": "session_reset", "session_key": result["session_key"],
+                "origin": str(request.query.get("origin") or "")})
+        return web.json_response({"session_key": result["session_key"],
+                                  "reset": bool(result["new_id"])})
 
     async def delete_session(self, request):
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
 
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            session_key = str(conv_id)
             deleted = session_store.delete_session(session_key)
-            return {"conv_id": conv_id, "session_key": session_key,
+            return {"session_key": session_key,
                     "deleted": bool(deleted)}
 
         loop = asyncio.get_running_loop()
@@ -1000,7 +1236,7 @@ class ChatMixin:
         round (after reset), switches to that round and cleans up newer rounds.
         Refused while a turn is running on that conversation — truncating under
         a live turn corrupts its history rewrite."""
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
         try:
             body = await request.json()
         except Exception:
@@ -1014,8 +1250,7 @@ class ChatMixin:
                                      status=409)
 
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            session_key = str(conv_id)
             # switch_session_for_rollback handles cross-round truncation
             return session_store.switch_session_for_rollback(session_key, from_id)
 
@@ -1038,7 +1273,7 @@ class ChatMixin:
         has no session yet (entry is None) returns ok:false so the client keeps
         its local placeholder instead of pretending success.
         """
-        conv_id = request.match_info["conv_id"]
+        conv_id = request.match_info["conv"]
         try:
             body = await request.json()
         except Exception:
@@ -1049,13 +1284,12 @@ class ChatMixin:
         title = title[:120]
 
         def work():
-            source = self._source(conv_id)
-            session_key = session_store.build_key(source)
+            session_key = str(conv_id)
             entry = session_store.get_entry(session_key)
             if not entry:
                 return None
             session_store.set_session_title(entry.session_id, title)
-            return {"conv_id": conv_id, "title": title, "ok": True}
+            return {"title": title, "ok": True}
 
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, work)
@@ -1064,59 +1298,22 @@ class ChatMixin:
         return web.json_response(result)
 
 
-class DesktopChannel:
-    """Outbound push channel (core.services.scheduler's registry): cron
-    results → the desktop conversation that created the job. Not an Adapter —
-    no inbound, no lifecycle of its own. Registered under both "desktop" and
-    "serve" (the conversation platform), so `deliver: origin` on
-    desktop-created jobs routes here.
-
-    Durable-first: the message is APPENDED to the conversation's session
-    first — persistence is the delivery contract. The live WS event is a
-    best-effort bonus broadcast to every connected desktop client (they are
-    app-level connections multiplexing all conversations, NOT per-conv —
-    _conv_sockets only tracks active-turn streaming targets); each client
-    routes by conv_id (loaded conv → instant append; otherwise list sync +
-    system notification).
-    """
-
-    def __init__(self, app):
-        self._app = app
-
-    async def send(self, conv_id: str, message: str) -> bool:
-        from core.session import SessionSource
-
-        def _persist():
-            source = SessionSource(platform=_PLATFORM, chat_id=conv_id,
-                                   chat_type="dm")
-            entry = session_store.get_entry(session_store.build_key(source))
-            if entry is None:
-                return False  # unknown conversation — nothing to land on
-            message_store.append_message(entry.session_id, "assistant", message)
-            return True
-
-        loop = asyncio.get_running_loop()
-        ok = await loop.run_in_executor(None, _persist)
-        if not ok:
-            return False
-        for ws in list(self._app._live_sockets):
-            await self._app._safe_send(ws, {
-                "type": "cron_result", "conv_id": conv_id, "text": message,
-            })
-        return True
-
-
 def add_routes(router, app):
     """The conversation business's routes. ``app`` is the ServeApp instance —
     every handler here is a ChatMixin method on it."""
     router.add_get("/stream", app.stream)
     router.add_get("/sessions", app.list_sessions)
-    router.add_get("/convs/{conv_id}/messages", app.get_messages)
-    router.add_get("/convs/{conv_id}/trace/{msg_id}", app.get_trace)
-    router.add_post("/convs/{conv_id}/reset", app.reset_session)
-    router.add_post("/convs/{conv_id}/truncate", app.truncate_conv)
-    router.add_post("/convs/{conv_id}/title", app.set_title)
-    router.add_post("/convs/{conv_id}/upload", app.upload_attachment)
-    router.add_delete("/convs/{conv_id}", app.delete_session)
+    router.add_post("/convs", app.create_conv)
+    router.add_get("/convs/{conv}/messages", app.get_messages)
+    router.add_get("/convs/{conv}/trace/{msg_id}", app.get_trace)
+    router.add_post("/convs/{conv}/reset", app.reset_session)
+    router.add_post("/convs/{conv}/truncate", app.truncate_conv)
+    router.add_post("/convs/{conv}/title", app.set_title)
+    router.add_post("/convs/{conv}/upload", app.upload_attachment)
+    router.add_post("/convs/{conv}/workspace", app.set_conv_workspace)
+    router.add_delete("/convs/{conv}", app.delete_session)
     router.add_get("/toolresult", app.toolresult_full)
     router.add_get("/toolargs", app.toolargs_full)
+    router.add_get("/workspaces", app.list_workspaces)
+    router.add_put("/workspaces/{wid}", app.put_workspace)
+    router.add_delete("/workspaces/{wid}", app.delete_workspace)

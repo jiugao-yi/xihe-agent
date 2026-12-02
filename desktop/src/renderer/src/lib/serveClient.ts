@@ -11,28 +11,33 @@ export interface TurnUsage {
   calls?: number
 }
 
+export type ServeEventBase = { seq?: number }
 export type ServeEvent =
   | { type: 'hello'; version: string; mode: string; model: string; capabilities: string[] }
-  | { type: 'attached'; conv_id: string; running: boolean }
+  | { type: 'attached'; session_key: string; running: boolean }
   /** 定时任务结果推送（DesktopChannel）：投递目标会话 + 文本（[定时任务: …] 前缀） */
-  | { type: 'cron_result'; conv_id: string; text: string }
-  | { type: 'turn_start'; turn_id: string; conv_id: string; session_key: string; auto_reset?: string | null }
-  | { type: 'text_delta'; turn_id: string; conv_id: string; text: string; by?: string }
-  | { type: 'thought_delta'; turn_id: string; conv_id: string; text: string; by?: string }
-  | { type: 'tool_call'; turn_id: string; conv_id: string; name: string; args: string; by?: string; id?: number; tool_goal?: string }
-  | { type: 'tool_result'; turn_id: string; conv_id: string; name: string; result: string; elapsed: number; truncated?: boolean; by?: string; id?: number }
+  | { type: 'cron_result'; session_key: string; text: string }
+  /** agent 主动媒体投递（send_image/send_file 落库后的推送） */
+  | { type: 'assistant_push'; session_key: string; kind: 'image' | 'file'; path: string; caption: string }
+  /** Cross-endpoint reset (bridge /reset, CLI, another window) — live round divider */
+  | { type: 'session_reset'; session_key: string; origin?: string }
+  | { type: 'turn_start'; turn_id: string; session_key: string; auto_reset?: string | null }
+  | { type: 'text_delta'; turn_id: string; session_key: string; text: string; by?: string }
+  | { type: 'thought_delta'; turn_id: string; session_key: string; text: string; by?: string }
+  | { type: 'tool_call'; turn_id: string; session_key: string; name: string; args: string; by?: string; id?: number; tool_goal?: string }
+  | { type: 'tool_result'; turn_id: string; session_key: string; name: string; result: string; elapsed: number; truncated?: boolean; by?: string; id?: number }
   /** 轮次耗时归因（agent turn_complete 触发，无 span 明细）——明细经
    *  getConvTiming 懒加载。 */
-  | { type: 'turn_trace'; turn_id: string; conv_id: string; total_ms: number; status?: string; attribution: Record<string, number> }
+  | { type: 'turn_trace'; turn_id: string; session_key: string; total_ms: number; status?: string; attribution: Record<string, number> }
   /** 实时 span 批量帧：按 serve 的 flush 节奏合帧（一次 set 应用整批）；
    *  运行中行 duration_ms 缺省，前端按 started_at 本地跳秒。 */
-  | { type: 'span_frames'; turn_id: string; conv_id: string; frames: Array<{ phase: 'start' | 'end'; seq: number; parent_seq?: number | null; kind?: string; name?: string | null; started_at?: number; duration_ms?: number; by?: string; tool_goal?: string; attrs?: Record<string, unknown> }> }
-  | { type: 'approval_request'; turn_id: string; conv_id: string; id: string; name: string; summary: string; args?: string }
-  | { type: 'approval_resolved'; turn_id: string; conv_id: string; id: string; approved: boolean; reason: string }
-  | { type: 'clarify_request'; turn_id: string; conv_id: string; id: string; question: string; options: string[] }
-  | { type: 'clarify_resolved'; turn_id: string; conv_id: string; id: string; status: string; answer?: string | null }
-  | { type: 'complete'; turn_id: string; conv_id: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage }
-  | { type: 'error'; turn_id?: string; conv_id?: string; message: string }
+  | { type: 'span_frames'; turn_id: string; session_key: string; frames: Array<{ phase: 'start' | 'end'; seq: number; parent_seq?: number | null; kind?: string; name?: string | null; started_at?: number; duration_ms?: number; by?: string; tool_goal?: string; attrs?: Record<string, unknown> }> }
+  | { type: 'approval_request'; turn_id: string; session_key: string; id: string; name: string; summary: string; args?: string }
+  | { type: 'approval_resolved'; turn_id: string; session_key: string; id: string; approved: boolean; reason: string }
+  | { type: 'clarify_request'; turn_id: string; session_key: string; id: string; question: string; options: string[] }
+  | { type: 'clarify_resolved'; turn_id: string; session_key: string; id: string; status: string; answer?: string | null }
+  | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage }
+  | { type: 'error'; turn_id?: string; session_key?: string; message: string }
 
 export interface ServeHealth {
   ok: boolean
@@ -46,13 +51,15 @@ export interface ServeHealth {
 // (e.g. from settings) if a different port/instance is used.
 let baseUrl = 'http://127.0.0.1:7788'
 let wsBase = 'ws://127.0.0.1:7788'
-let wsUrl = wsBase + '/stream'
+let streamUrl = wsBase + '/stream'
+let controlUrl = wsBase + '/control'
 
 export function setServeBase(url: string): void {
   const u = url.replace(/\/$/, '')
   baseUrl = u
   wsBase = u.replace(/^http/, 'ws')
-  wsUrl = wsBase + '/stream'
+  streamUrl = wsBase + '/stream'
+  controlUrl = wsBase + '/control'
 }
 
 async function getJson<T>(path: string): Promise<T | null> {
@@ -67,6 +74,23 @@ async function getJson<T>(path: string): Promise<T | null> {
 
 export function getHealth(): Promise<ServeHealth | null> {
   return getJson<ServeHealth>('/health')
+}
+
+/** Generic mutating request → boolean (ok flag). */
+async function requestJson(
+  path: string, method: string, body?: unknown
+): Promise<boolean> {
+  try {
+    const r = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+    if (!r.ok) return false
+    return ((await r.json()) as { ok?: boolean }).ok === true
+  } catch {
+    return false
+  }
 }
 
 /** POST /test-connection — server-side model-endpoint probe (serve POSTs a
@@ -268,7 +292,7 @@ function mapSpan(s: RawTimingSpan): TimingSpan {
  *  fetched when the timing card expands (live turns already hold the compact
  *  attribution from the turn_trace event; history turns fetch everything). */
 export function getConvTiming(convId: string, turnId: string): Promise<TurnTiming | null> {
-  return getJson<{ conv_id: string; timing: RawTiming | null }>(
+  return getJson<{ session_key: string; timing: RawTiming | null }>(
     `/convs/${encodeURIComponent(convId)}/timing/${encodeURIComponent(turnId)}`
   ).then((r) => {
     const t = r?.timing
@@ -306,7 +330,7 @@ export function getToolArgs(id: number): Promise<string | null> {
 }
 
 /** 聊天附件（`POST /convs/{id}/upload`，multipart）：落 serve 的
- *  AGENT_HOME/uploads/<conv_id>/，返回服务器端绝对路径 + 原始文件名，
+ *  AGENT_HOME/uploads/<conv>/，返回服务器端绝对路径 + 原始文件名，
  *  随 send 帧的 attachments 字段回传。null = 上传失败（网络/超限）。
  * 内容经 preload 的 fs:readAttachment（读小文件的受限桥）拿 ArrayBuffer。 */
 export interface UploadedAttachment {
@@ -351,14 +375,64 @@ export async function uploadFile(
   }
 }
 
-/** One conversation row from `GET /sessions` (serve platform, recent-first). */
+/** One conversation row from `GET /sessions` (recent-first, every endpoint).
+ *  `workspace_id` is the server-side workspace binding (null = unbound). */
 export interface SessionRow {
-  conv_id: string
   session_key: string
   title: string | null
   updated_at: string | null
   msg_count: number
+  workspace_id?: string | null
   running?: boolean
+}
+
+/** One workspace row from `GET /workspaces` (the server is the durable home;
+ *  ids are client-issued, upserted on announce). */
+export interface WorkspaceRow {
+  id: string
+  name: string
+  workdir: string
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export function listWorkspaces(): Promise<WorkspaceRow[]> {
+  return getJson<{ workspaces: WorkspaceRow[] }>('/workspaces').then((r) => r?.workspaces ?? [])
+}
+
+export function upsertWorkspace(
+  body: { id: string; name: string; workdir: string }
+): Promise<boolean> {
+  return requestJson(`/workspaces/${encodeURIComponent(body.id)}`, 'PUT', body)
+}
+
+export function deleteWorkspace(id: string): Promise<boolean> {
+  return requestJson(`/workspaces/${encodeURIComponent(id)}`, 'DELETE')
+}
+
+/** Re-bind (or unbind: null) a conversation's workspace — server truth. */
+export function setConvWorkspace(
+  convKey: string,
+  workspaceId: string | null
+): Promise<boolean> {
+  return requestJson(
+    `/convs/${encodeURIComponent(convKey)}/workspace`, 'POST',
+    { workspace_id: workspaceId })
+}
+
+/** POST /convs — the ONE conversation-creation entry. The server is the
+ *  sole issuer of session_keys; clients never construct keys. Optional
+ *  title/cwd ride the body (cwd = the workspace to bind the conversation
+ *  to; serve only echoes it back for the caller's bookkeeping). */
+export interface CreatedConversation {
+  session_key: string
+  title: string | null
+  session_id: string
+  cwd?: string | null
+}
+
+export function createConversation(body?: { title?: string; cwd?: string; workspace_id?: string }): Promise<CreatedConversation | null> {
+  return postJson<CreatedConversation>('/convs', body)
 }
 
 export function listSessions(): Promise<SessionRow[]> {
@@ -664,10 +738,10 @@ async function postStoreJson<T>(path: string, body: unknown): Promise<T | null> 
   }
 }
 
-/** `POST /convs/{id}/reset` starts a fresh session round (same conv_id). */
+/** `POST /convs/{id}/reset` starts a fresh session round (same conversation). */
 export function resetSession(convId: string): Promise<boolean> {
   return postJson<{ reset: boolean }>(
-    `/convs/${encodeURIComponent(convId)}/reset`
+    `/convs/${encodeURIComponent(convId)}/reset?origin=desktop`
   ).then((r) => !!r?.reset)
 }
 
@@ -1170,6 +1244,7 @@ export interface ServeStream {
   sendTurn: (
     convId: string,
     text: string,
+    sessionKey?: string,
     cwd?: string,
     plan?: boolean,
     regenerate?: boolean,
@@ -1182,15 +1257,15 @@ export interface ServeStream {
    *  server-side after a reconnect — its deltas/complete resume flowing here.
    *  serve acks with an `attached` event carrying `running`; false means no
    *  live turn (nothing will stream). */
-  attach: (convId: string) => void
-  interrupt: (convId: string) => void
+  attach: (convId: string, sessionKey?: string, lastSeq?: number) => void
+  interrupt: (convId: string, sessionKey?: string) => void
   /** Non-interrupting redirect of the running turn; no-op if idle. */
-  steer: (convId: string, text: string) => void
+  steer: (convId: string, text: string, sessionKey?: string) => void
   /** Answer the active turn's pending approval (card buttons). always pairs
    *  with approval: remember this exact call for the rest of the session. */
-  approve: (convId: string, id: string, approved: boolean, always?: boolean) => void
+  approve: (convId: string, id: string, approved: boolean, always?: boolean, sessionKey?: string) => void
   /** Answer the active turn's pending clarify (card option click / free text). */
-  answerClarify: (convId: string, id: string, answer: string) => void
+  answerClarify: (convId: string, id: string, answer: string, sessionKey?: string) => void
   close: () => void
 }
 
@@ -1203,82 +1278,112 @@ export function connectStream(
   onEvent: (e: ServeEvent) => void,
   onStatus: (connected: boolean) => void
 ): Promise<ServeStream> {
+  // Dual channel (hub protocol split): /stream is the session-affine event
+  // flow (attach + approval/clarify answers + all turn events), /control
+  // carries commands (send/interrupt/steer). Both must open before the
+  // stream is usable; either closing reports disconnected so the caller's
+  // reconnect logic reopens both.
   return new Promise((resolve, reject) => {
-    let ws: WebSocket
+    let streamWs: WebSocket
+    let controlWs: WebSocket
     try {
-      ws = new WebSocket(wsUrl)
+      streamWs = new WebSocket(streamUrl)
+      controlWs = new WebSocket(controlUrl)
     } catch (e) {
       reject(e)
       return
     }
     let settled = false
-    ws.onopen = () => {
+    const closeBoth = () => {
+      for (const w of [streamWs, controlWs]) {
+        try { w.close() } catch { /* noop */ }
+      }
+    }
+    const fail = (why: string) => {
       if (settled) return
       settled = true
-      onStatus(true)
-      resolve({
-        sendTurn: (convId, text, cwd, plan, regenerate, attachments) => {
-          if (ws.readyState !== WebSocket.OPEN) return false
-          const frame: Record<string, unknown> = { type: 'send', conv_id: convId, text }
-          if (cwd) frame.cwd = cwd
-          if (plan) frame.plan = true
-          if (regenerate) frame.regenerate = true
-          if (attachments?.length) frame.attachments = attachments
-          ws.send(JSON.stringify(frame))
-          return true
-        },
-        isOpen: () => ws.readyState === WebSocket.OPEN,
-        interrupt: (convId) => {
-          if (ws.readyState === WebSocket.OPEN)
-            ws.send(JSON.stringify({ type: 'interrupt', conv_id: convId }))
-        },
-        attach: (convId) => {
-          if (ws.readyState === WebSocket.OPEN)
-            ws.send(JSON.stringify({ type: 'attach', conv_id: convId }))
-        },
-        steer: (convId, text) => {
-          if (ws.readyState === WebSocket.OPEN)
-            ws.send(JSON.stringify({ type: 'steer', conv_id: convId, text }))
-        },
-        approve: (convId, id, approved, always) => {
-          if (ws.readyState === WebSocket.OPEN)
-            ws.send(JSON.stringify({
-              type: 'approve', conv_id: convId, id, approved,
-              always: always || undefined,
-            }))
-        },
-        answerClarify: (convId, id, answer) => {
-          if (ws.readyState === WebSocket.OPEN)
-            ws.send(JSON.stringify({ type: 'clarify', conv_id: convId, id, answer }))
-        },
-        close: () => {
-          try {
-            ws.close()
-          } catch {
-            /* noop */
-          }
-        },
-      })
+      closeBoth()
+      reject(new Error(why))
     }
-    ws.onmessage = (ev) => {
+    streamWs.onmessage = (ev) => {
       try {
         onEvent(JSON.parse(ev.data) as ServeEvent)
       } catch {
         /* ignore malformed frame */
       }
     }
-    ws.onclose = () => {
+    const onDrop = () => {
       onStatus(false)
-      if (!settled) {
-        settled = true
-        reject(new Error('ws closed before open'))
-      }
+      if (!settled) fail('ws closed before open')
     }
-    ws.onerror = () => {
-      if (!settled) {
-        settled = true
-        reject(new Error('ws connect failed'))
-      }
+    streamWs.onclose = onDrop
+    controlWs.onclose = onDrop
+    streamWs.onerror = () => fail('stream ws connect failed')
+    controlWs.onerror = () => fail('control ws connect failed')
+    const ready = () => streamWs.readyState === WebSocket.OPEN &&
+      controlWs.readyState === WebSocket.OPEN
+    const tryResolve = () => {
+      if (settled || !ready()) return
+      settled = true
+      onStatus(true)
+      resolve({
+        sendTurn: (convId, text, sessionKey, cwd, plan, regenerate, attachments) => {
+          if (!ready()) return false
+          const frame: Record<string, unknown> = { type: 'send', conv: convId, text, origin: 'desktop' }
+          if (sessionKey) frame.session_key = sessionKey
+          if (cwd) frame.cwd = cwd
+          if (plan) frame.plan = true
+          if (regenerate) frame.regenerate = true
+          if (attachments?.length) frame.attachments = attachments
+          controlWs.send(JSON.stringify(frame))
+          return true
+        },
+        isOpen: () => ready(),
+        interrupt: (convId, sessionKey) => {
+          if (controlWs.readyState === WebSocket.OPEN)
+            controlWs.send(JSON.stringify(
+              sessionKey
+                ? { type: 'interrupt', session_key: sessionKey }
+                : { type: 'interrupt', conv: convId }))
+        },
+        attach: (convId, sessionKey, lastSeq) => {
+          if (streamWs.readyState === WebSocket.OPEN) {
+            const frame: Record<string, unknown> =
+              sessionKey
+                ? { type: 'attach', session_key: sessionKey }
+                : { type: 'attach', conv: convId }
+            if (lastSeq != null && sessionKey) frame.last_seq = lastSeq
+            streamWs.send(JSON.stringify(frame))
+          }
+        },
+        steer: (convId, text, sessionKey) => {
+          if (controlWs.readyState === WebSocket.OPEN)
+            controlWs.send(JSON.stringify(
+              sessionKey
+                ? { type: 'steer', session_key: sessionKey, text }
+                : { type: 'steer', conv: convId, text }))
+        },
+        approve: (convId, id, approved, always, sessionKey) => {
+          // Commands ride /control (CQRS: stream = events, control = commands)
+          // — the same entry bridges and the CLI use.
+          if (controlWs.readyState === WebSocket.OPEN)
+            controlWs.send(JSON.stringify({
+              type: 'approve', id, approved,
+              session_key: sessionKey || undefined, conv: convId,
+              always: always || undefined,
+            }))
+        },
+        answerClarify: (convId, id, answer, sessionKey) => {
+          if (controlWs.readyState === WebSocket.OPEN)
+            controlWs.send(JSON.stringify({
+              type: 'clarify', id, answer,
+              session_key: sessionKey || undefined, conv: convId,
+            }))
+        },
+        close: closeBoth,
+      })
     }
+    streamWs.onopen = tryResolve
+    controlWs.onopen = tryResolve
   })
 }

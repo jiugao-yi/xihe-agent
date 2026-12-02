@@ -52,7 +52,7 @@ def start_mcp_discovery() -> None:
     start and the first agent turn on it. Tools register as servers come up:
     registry.register is serialized against get_schemas by the registry lock,
     and register clears the schemas cache, so running turns pick them up on
-    the next iteration. Long-running modes (gateway/serve/CLI REPL) just let
+    the next iteration. Long-running modes (serve/CLI REPL) just let
     it land; short-lived callers use wait_for_mcp(). Idempotent; owned by the
     composition root (SharedContext), not load_all_tools.
     """

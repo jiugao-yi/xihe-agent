@@ -32,9 +32,13 @@ logger = logging.getLogger(__name__)
 @dataclass
 class AgentTurnParams:
     """Everything an entrypoint resolves BEFORE asking for a turn. Pure data —
-    the entrypoint parses its own protocol into this."""
-    source: SessionSource
+    the entrypoint parses its own protocol into this.
+
+    Conversation addressing is key-direct: ``session_key`` is required (the
+    endpoint resolves it — natural derivation or a binding);
+    """
     text: str
+    session_key: str | None = None
     attachments: list | None = None   # attachment metadata persisted alongside the
                                       # user row; the hint block is API-boundary-
                                       # injected, so `text` stays the literal input
@@ -98,7 +102,7 @@ class AgentTurnRunner:
         p = self.params
         try:
             final = self.agent.chat(
-                source=p.source,
+                session_key=p.session_key,
                 user_message=p.text,
                 attachments=p.attachments,
                 callbacks=self.callbacks,
@@ -114,6 +118,6 @@ class AgentTurnRunner:
                 usage=usage)
             return self.result
         except Exception as e:
-            logger.exception("turn failed (session=%s)", p.source.chat_id)
+            logger.exception("turn failed (session=%s)", p.session_key)
             self.result = TurnResult(error=str(e))
             return self.result

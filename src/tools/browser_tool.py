@@ -1676,7 +1676,7 @@ def _browser_login(args: dict, **kw) -> str:
         }
         if screenshot_path:
             result["screenshot"] = screenshot_path
-            result["message"] += f" Send the screenshot to the user with send_image(image_url='{screenshot_path}')."
+            result["message"] += f" Send the screenshot to the user with send_image(image_path='{screenshot_path}')."
 
         return tool_result(**result)
 

@@ -79,8 +79,10 @@ def test_no_delivery_channel_returns_no_callbacks(monkeypatch):
 
 
 def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
-    """端到端：卡投到 deliver 聊天 → 登记路由表 → 入站 a 折批复 → 决议回投。"""
+    """端到端：卡投到 deliver 聊天 → 文本 a 折批复（steer 路径，serve 对
+    注册的 cron agent 调 try_resolve_steer）→ 决议回投。"""
     from tests.fakes import FakeChatClient
+    from core.agent import turn_control
     adapter = _StubAdapter()
     monkeypatch.setattr(cron, "_platform_adapter", adapter)
     agent = make_agent(FakeChatClient())
@@ -101,15 +103,18 @@ def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
     deadline = time.time() + 5
     while not adapter.sent and time.time() < deadline:
         time.sleep(0.02)
-    # 卡片带上任务名，回复指引 y/n/a
+    # 文本卡带上任务名，回复指引 y/n/a
     assert adapter.sent and "deploy" in adapter.sent[0][1] and "总是允许" in adapter.sent[0][1]
-    # 该聊天上的整词回复折给挂起的审批
-    assert _approvals.resolve_pending_reply("wecom", "chat-9", "a") is True
+    # 入站整词回复折批复：serve 的 _steer_cmd 对注册的 cron agent 走
+    # try_resolve_steer（turn_control 注册是 _execute_job 的职责——这里
+    # 手工注册模拟该状态）
+    turn_control.register_active_agent("agent:main:cron:dm:chat-9", agent)
+    assert _approvals.try_resolve_steer(agent, "a") is True
+    turn_control.unregister_active_agent("agent:main:cron:dm:chat-9", agent)
     t.join(5)
     assert box["approved"] is True and box["always"] is True
-    # 决议回投 + 路由表已清（result 回调负责注销）
+    # 决议回投
     assert any("已批准" in m[1] for m in adapter.sent[1:])
-    assert ("wecom", "chat-9") not in _approvals._pending_external
 
 
 def test_card_delivery_failure_denies_immediately(monkeypatch, make_agent):

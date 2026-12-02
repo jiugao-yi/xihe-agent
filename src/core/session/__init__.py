@@ -16,10 +16,11 @@ from ._types import (SessionSource, SessionEntry, ResetPolicy,
                      INTERNAL_USER_PREFIX, _strip_approval, _now, _now_dt)
 from ._base import SessionDB, get_db, SESSIONS_DIR, _DB_PATH
 from . import (session_store, message_store, trace_store, memory_store,
-               todo_store, usage_store, fts)
+               todo_store, usage_store, fts, conv_bindings, workspace_store)
 
 __all__ = ["SessionDB", "get_db", "SessionSource", "SessionEntry",
            "ResetPolicy", "build_session_key", "load_reset_policy",
            "INTERNAL_USER_PREFIX",
            "session_store", "message_store", "trace_store", "memory_store",
-           "todo_store", "usage_store", "fts"]
+           "todo_store", "usage_store", "fts", "conv_bindings",
+           "workspace_store"]

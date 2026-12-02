@@ -161,7 +161,7 @@ def test_delete_session_sweeps_compactions_all_rounds():
     message_store.rewrite_messages(sid1, [{"role": "user", "content": "q1"}])
     loaded = message_store.load_messages(sid1)
     message_store.add_compaction(sid1, loaded[0]["_id"], loaded[0]["_id"], "(summary)")
-    sid2 = session_store.reset_session(key)
+    sid2 = session_store.reset_session(session_store.build_key(_src()))
     message_store.rewrite_messages(sid2, [{"role": "user", "content": "q2"}])
 
     assert session_store.delete_session(key) is True

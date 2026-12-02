@@ -19,12 +19,15 @@ try:
 except ImportError:  # aiohttp < 3.10 kept it in helpers
     from aiohttp.helpers import AccessLogger
 
-from gateway.serve import admin, browser, conversations, knowledge, system, terminal, timing
-from gateway.serve._common import _PLATFORM
-from gateway.serve.admin import AdminMixin
-from gateway.serve.browser import BrowserMixin
-from gateway.serve.conversations import ChatMixin
-from gateway.serve.system import SystemMixin
+from serve import (admin, browser, conversations, knowledge, system,
+                              terminal, timing, platforms_admin, control)
+from serve._common import _PLATFORM
+from serve.admin import AdminMixin
+from serve.browser import BrowserMixin
+from serve.conversations import ChatMixin
+from serve.system import SystemMixin
+from serve.platforms_admin import PlatformsMixin
+from serve.control import ControlMixin
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +65,7 @@ def _capabilities(toolsets) -> list[str]:
     return caps
 
 
-class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin):
+class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin, PlatformsMixin):
     """Mixin-composition shell: shared state only. Business behavior comes
     from the business mixins; _source/_turn_lock live on ChatMixin."""
 
@@ -70,9 +73,12 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin):
         self.ctx = shared_ctx
         self.config = shared_ctx.config
         self.version = version
-        # conv_id → active XiheAgent, for /interrupt (guarded by _active_lock)
-        self._active: dict[str, object] = {}
-        self._active_lock = threading.Lock()
+        # session_key → active XiheAgent — turn_control's registry (shared
+        # with cron turns: approve/clarify/interrupt route to whichever turn
+        # owns the session, whatever entrypoint started it). Kept as an
+        # attribute alias for the mixin call sites.
+        from core.agent import turn_control
+        self._tc = turn_control
         # conv_id → asyncio.Lock (the dict itself is event-loop-thread only;
         # the lock guards the await span) — see ChatMixin._turn_lock.
         self._turn_locks: dict[str, asyncio.Lock] = {}
@@ -81,14 +87,27 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin):
         # list_sessions' `running` field so the desktop sidebar can badge
         # in-flight conversations. Event-loop thread only, no lock.
         self._running_convs: set[str] = set()
-        # conv_id → WebSocketResponse an in-flight turn streams to (None after
-        # the socket died — turn keeps running detached). A reconnected client
-        # re-attaches via the `attach` frame. Event-loop thread only, no lock.
-        self._conv_sockets: dict[str, object] = {}
+        # session_key → set of WebSocketResponse — THE event delivery table.
+        # Every event an active turn emits fans out to the conversation's
+        # subscribers: the sending client (registered at turn_start), other
+        # windows, the CLI client, the platform bridge, re-attached clients.
+        # Control frames (interrupt/steer/approve) route by conv_id via
+        # _active, not through this table. Event-loop thread only.
+        self._subscribers: dict[str, set] = {}
+        # Fanout send-failure counts per subscriber socket — a half-open
+        # zombie (client gone, TCP still ESTABLISHED) never reports closed;
+        # repeated fanout failures evict it (else the set grows forever).
+        self._sub_fails: dict = {}
+        # Event replay ring state (A-only delivery): per-conv seq counters,
+        # bounded rings, touch times for idle sweep.
+        self._event_seqs: dict = {}
+        self._event_rings: dict = {}
+        self._ring_touch: dict = {}
+        self._seq_lock = __import__('threading').Lock()
         # Every live desktop WS (app-level, one per client — all conversations
         # multiplex over it). Push events (cron_result …) broadcast here and
-        # the client routes by conv_id; _conv_sockets above is ONLY the
-        # "socket currently streaming this conv's active turn" routing table.
+        # the client routes by conv_id; subscriber groups above hold the
+        # per-conversation turn-event routing.
         self._live_sockets: set = set()
         # Capabilities cached per registry version — /health is polled every
         # few seconds, and background MCP discovery registers tools after the
@@ -163,47 +182,21 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     bootstrap_process(shared_ctx)
     app_obj = ServeApp(shared_ctx, version=version)
 
-    # Desktop push channel: cron results reach the creating conversation over
-    # its WS. "serve" alias routes `deliver: origin` jobs; explicit
-    # `desktop:<conv_id>` targets work too.
-    from core.services.scheduler import register_channel
-    from gateway.serve.conversations import DesktopChannel
+    # The hub's conversation channel, registered ONCE into the delivery
+    # registry — one registry serves both cron delivery (scheduler routes
+    # by platform name) and agent-initiated sends (deliver_to_conversation's
+    # hub-native fallback). "serve" is the conversation platform name;
+    # "desktop" is the legacy cron-target alias. All sends are durable-first:
+    # the row lands in the conversation, then the WS broadcast follows
+    # (cron_result / assistant_push events).
+    from core.protocols import delivery
+    from serve.channels import DesktopChannel
     _desktop_channel = DesktopChannel(app_obj)
-    register_channel("desktop", _desktop_channel)
-    register_channel("serve", _desktop_channel)
-
-    # Agent-facing send tools: text relays through the same conversation push
-    # (DesktopChannel appends to the session first; the WS broadcast is the
-    # bonus). Media/file sends stay hidden — no attachment push path exists
-    # yet (send_image/send_file gate on supports_media). Without an adapter,
-    # _check_send_message silently drops ALL send tools from every serve
-    # agent while the toolset catalog still advertises them.
-    from tools import send_message_tool
-
-    class _ServeSendAdapter:
-        """gateway adapter.send semantics over the desktop conversation channel."""
-        supports_media = False
-
-        def __init__(self, channel):
-            self._channel = channel
-
-        async def send(self, chat_id, message):
-            ok = await self._channel.send(chat_id, message)
-            if not ok:
-                # DesktopChannel's False = conversation not found / nothing
-                # persisted — raise so the tool surfaces an error instead of
-                # reporting success for a dropped message.
-                raise RuntimeError(f"conversation not found: {chat_id}")
-            return ok
-
-    send_message_tool.set_adapter(_ServeSendAdapter(_desktop_channel))
+    delivery.register_channel("serve", _desktop_channel)
+    delivery.register_channel("desktop", _desktop_channel)
 
     async def _capture_send_loop(_app):
-        send_message_tool.set_loop(asyncio.get_running_loop())
-        # Same loop for cron-delivery threads (scheduler._send_to_chat) —
-        # asyncio.run's throwaway loop stalls every adapter send 15s.
-        from core.services import scheduler
-        scheduler.set_main_loop(asyncio.get_running_loop())
+        delivery.set_loop(asyncio.get_running_loop())
 
     aio = web.Application()
     aio.on_startup.append(_capture_send_loop)
@@ -214,6 +207,8 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     conversations.add_routes(aio.router, app_obj)
     admin.add_routes(aio.router, app_obj)
     browser.add_routes(aio.router, app_obj)
+    platforms_admin.add_routes(aio.router, app_obj)
+    control.add_routes(aio.router, app_obj)
     timing.add_routes(aio.router, app_obj)
     knowledge.add_routes(aio.router)
     terminal.add_routes(aio.router)

@@ -25,30 +25,30 @@ def build_key(source: SessionSource) -> str:
 def get_entry(session_key: str) -> Optional[SessionEntry]:
     """The SessionEntry for a key, or None."""
     row = get_db().execute(
-        "SELECT session_key, session_id, platform, chat_id, user_id, chat_type, "
-        "origin, was_auto_reset, auto_reset_reason, created_at, updated_at "
+        "SELECT session_key, session_id, was_auto_reset, auto_reset_reason, "
+        "kind, created_at, updated_at, workspace_id "
         "FROM sessions WHERE session_key = ?",
         (session_key,)).fetchone()
     if row is None:
         return None
-    origin = None
-    if row["origin"]:
-        try:
-            origin = SessionSource.from_dict(json.loads(row["origin"]))
-        except (json.JSONDecodeError, KeyError):
-            origin = SessionSource(platform=row["platform"] or "",
-                                   chat_id=row["chat_id"] or "",
-                                   user_id=row["user_id"],
-                                   chat_type=row["chat_type"] or "dm")
     return SessionEntry(
         session_key=row["session_key"],
         session_id=row["session_id"],
         created_at=row["created_at"] or "",
         updated_at=row["updated_at"] or "",
-        origin=origin,
-        chat_type=row["chat_type"] or "dm",
         was_auto_reset=bool(row["was_auto_reset"]),
-        auto_reset_reason=row["auto_reset_reason"])
+        auto_reset_reason=row["auto_reset_reason"],
+        kind=row["kind"] or "user",
+        workspace_id=row["workspace_id"])
+
+
+def set_session_workspace(session_key: str, workspace_id: "str | None") -> None:
+    """Bind/unbind a conversation to a workspace (user-maintained binding;
+    None clears). Dangling ids are the reader's business (delete keeps rows)."""
+    get_db().execute(
+        "UPDATE sessions SET workspace_id = ? WHERE session_key = ?",
+        (workspace_id, session_key))
+    get_db().commit()
 
 
 def _key_for_sid(session_id: str) -> Optional[str]:
@@ -68,25 +68,20 @@ def _save_entry(entry: SessionEntry) -> None:
     not the round, and INSERT OR REPLACE here used to wipe them on every
     reset.
     """
-    origin_json = json.dumps(entry.origin.to_dict(), ensure_ascii=False) if entry.origin else None
     get_db().execute(
         "INSERT INTO sessions "
-        "(session_key, session_id, platform, chat_id, user_id, chat_type, "
-        "origin, was_auto_reset, auto_reset_reason, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "(session_key, session_id, "
+        "was_auto_reset, auto_reset_reason, kind, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(session_key) DO UPDATE SET "
         "session_id=excluded.session_id, updated_at=excluded.updated_at, "
         "was_auto_reset=excluded.was_auto_reset, "
         "auto_reset_reason=excluded.auto_reset_reason",
         (
             entry.session_key, entry.session_id,
-            entry.origin.platform if entry.origin else None,
-            entry.origin.chat_id if entry.origin else None,
-            entry.origin.user_id if entry.origin else None,
-            entry.chat_type,
-            origin_json,
             int(entry.was_auto_reset),
             entry.auto_reset_reason,
+            entry.kind or 'user',
             entry.created_at, entry.updated_at,
         ),
     )
@@ -98,25 +93,32 @@ def get_or_create_session(source: SessionSource) -> str:
 
     The session_key is generated deterministically from source via build_session_key().
     """
-    session_key = build_key(source)
+    return get_or_create_session_by_key(build_key(source))
+
+
+def get_or_create_session_by_key(session_key: str, kind: "str | None" = None) -> str:
+    """Key-direct entry: ensure the conversation's row exists (creating it if
+    missing — no Source needed, rows carry no origin) and return the current
+    round's session_id, applying the (unified) reset policy on existing rows.
+
+    This is the path for endpoints that already resolved the conversation
+    (conv_bindings routing, cross-endpoint resume): the key IS the
+    conversation; no source is ever reverse-derived from it."""
     now = _now()
     now_dt = _now_dt()
 
     entry = get_entry(session_key)
     if entry:
-        policy = load_reset_policy(
-            get_db().config,
-            platform=source.platform,
-            chat_type=source.chat_type,
-        )
+        policy = load_reset_policy(get_db().config)
         reset_reason = policy.should_reset(
             datetime.fromisoformat(entry.updated_at) if entry.updated_at else now_dt,
             now_dt,
         )
         if reset_reason:
             return _create_session(
-                session_key, source,
+                session_key,
                 was_auto_reset=True, auto_reset_reason=reset_reason,
+                kind=kind,
             )
 
         entry.updated_at = now
@@ -127,14 +129,32 @@ def get_or_create_session(source: SessionSource) -> str:
         get_db().commit()
         return entry.session_id
 
-    return _create_session(session_key, source)
+    return _create_session(session_key, kind=kind)
+
+
+def session_kind(session_key: str) -> str:
+    """The session's kind FALLBACK, derived from the key's namespace segment
+    — used when the caller didn't declare it (legacy entrypoints) and for
+    backfilling rows predating the kind column. New rows get their kind from
+    the conversation's initiator (chat(session_kind=...) → creation stamp)."""
+    seg = str(session_key).split(":")[2] if session_key.count(":") >= 3 else ""
+    if seg == "cron":
+        return "cron"
+    if seg == "delegate":
+        return "delegate"
+    if seg in ("agent",):  # specialist/subagent clean-room sessions
+        return "subagent"
+    if str(session_key).startswith("agent:main:"):
+        return "user"
+    # Non-canonical legacy shapes — machine leftovers by construction.
+    return "cron"
 
 
 def _create_session(
     session_key: str,
-    source: SessionSource,
     was_auto_reset: bool = False,
     auto_reset_reason: Optional[str] = None,
+    kind: "str | None" = None,
 ) -> str:
     session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
     now = _now()
@@ -145,10 +165,9 @@ def _create_session(
         session_id=session_id,
         created_at=now,
         updated_at=now,
-        origin=source,
-        chat_type=source.chat_type,
         was_auto_reset=was_auto_reset,
         auto_reset_reason=auto_reset_reason,
+        kind=kind or session_kind(session_key),
     )
     _save_entry(entry)
     if prior_round is not None:
@@ -173,6 +192,17 @@ def reset_marks(session_key: str) -> dict[str, str]:
     return {r["session_id"]: r["reason"] for r in rows}
 
 
+def pending_auto_reset_key(session_key: str) -> Optional[str]:
+    """Key-direct variant of pending_auto_reset."""
+    entry = get_entry(session_key)
+    if not entry:
+        return None
+    policy = load_reset_policy(get_db().config)
+    updated = (datetime.fromisoformat(entry.updated_at)
+               if entry.updated_at else _now_dt())
+    return policy.should_reset(updated, _now_dt())
+
+
 def pending_auto_reset(source: SessionSource) -> Optional[str]:
     """The reset reason the NEXT get_or_create_session would apply, or
     None. Lets a caller flag an incoming round switch just before it
@@ -181,19 +211,18 @@ def pending_auto_reset(source: SessionSource) -> Optional[str]:
     entry = get_entry(build_key(source))
     if not entry:
         return None
-    policy = load_reset_policy(
-        get_db().config, platform=source.platform, chat_type=source.chat_type)
+    policy = load_reset_policy(get_db().config)
     updated = (datetime.fromisoformat(entry.updated_at)
                if entry.updated_at else _now_dt())
     return policy.should_reset(updated, _now_dt())
 
 
 def reset_session(session_key: str) -> Optional[str]:
-    """Force-create a new session for this key."""
-    entry = get_entry(session_key)
-    if not entry or not entry.origin:
+    """Force-create a new round for this conversation (key-direct — no
+    source needed; rows carry no origin)."""
+    if get_entry(session_key) is None:
         return None
-    return _create_session(session_key, entry.origin)
+    return _create_session(session_key)
 
 
 def switch_session_for_rollback(session_key: str, from_id: str) -> int:
@@ -360,34 +389,33 @@ def set_last_prompt_tokens(session_key: str, tokens: int) -> None:
     get_db().commit()
 
 
-def list_sessions(limit: int = 50, platform: Optional[str] = None,
-                  user_id: Optional[str] = None,
+def list_sessions(limit: int = 50, workspace_id: "str | None" = None,
                   include_internal: bool = False) -> list[dict]:
-    """List sessions, most-recently-updated first.
+    """List sessions, most-recently-updated first — every endpoint's
+    conversations (one hub, one history). ``workspace_id`` filters to one
+    workspace's conversations (None = all, including unbound).
 
-    Returns dicts: session_key, session_id, platform, chat_id, title,
-    updated_at, msg_count. Optional *platform* and *user_id* filters
-    (None = no filter; user_id=None avoids the SQL NULL-trap on purpose).
+    Returns dicts: session_key, session_id, title, updated_at, msg_count,
+    workspace_id.
 
-    By default hides internal agent-run sessions (cron jobs, delegate
-    subagents) — they're transcripts, not user conversations to browse or
-    resume. Pass ``include_internal=True`` to include them.
+    By default lists only USER conversations (kind = 'user'): machine
+    transcripts (cron rounds, delegates, subagent clean-rooms) are data, not
+    UI objects. The canonical-shape LIKE stays as a legacy guard — rows
+    predating the kind column that a backfill missed still don't surface.
+    Pass ``include_internal=True`` to include everything.
     """
     clauses: list[str] = []
     params: list[object] = []
-    if platform:
-        clauses.append("s.platform = ?")
-        params.append(platform)
-    if user_id:
-        clauses.append("s.user_id = ?")
-        params.append(user_id)
+    if workspace_id is not None:
+        clauses.append("s.workspace_id = ?")
+        params.append(str(workspace_id))
     if not include_internal:
-        clauses.append("s.platform NOT IN ('cron', 'delegate')")
+        clauses.append("s.kind = 'user'")
+        clauses.append("s.session_key LIKE 'agent:main:%'")
     where = ("WHERE " + " AND ".join(clauses) + " ") if clauses else ""
     params.append(limit)
     sql = (
-        "SELECT s.session_key, s.session_id, s.platform, s.chat_id, s.title, "
-        "s.updated_at, "
+        "SELECT s.session_key, s.session_id, s.title, s.updated_at, s.workspace_id, s.kind, "
         "(SELECT COUNT(*) FROM messages m "
         " WHERE m.session_key = s.session_key OR m.session_id = s.session_id) AS msg_count "
         "FROM sessions s " + where + "ORDER BY s.updated_at DESC LIMIT ?"

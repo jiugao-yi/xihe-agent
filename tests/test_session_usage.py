@@ -85,7 +85,7 @@ def test_append_without_usage_column_data_is_fine():
 
 
 def test_reshape_history_folds_usage():
-    from gateway.serve.conversations import _reshape_history
+    from serve.conversations import _reshape_history
 
     rows = [
         {"id": 1, "role": "user", "content": "hi"},

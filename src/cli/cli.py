@@ -6,6 +6,7 @@ Support real-time steer during LLM generation, Windows VT console optimized.
 """
 import atexit
 from core.session import session_store, SessionSource
+import asyncio
 import ctypes
 import logging
 import os
@@ -324,19 +325,20 @@ def render_markdown_str(text: str) -> str:
 
 def pick_session(agent, default_name: str) -> str:
     try:
-        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
+        rows = session_store.list_sessions(limit=30)
     except Exception:
         rows = []
     if not rows:
         return default_name
 
-    cprint("Recent CLI sessions - pick number to resume (Enter=cancel):", Ansi.CYAN + Ansi.BOLD)
+    cprint("Recent sessions (all endpoints) - pick number to resume (Enter=cancel):", Ansi.CYAN + Ansi.BOLD)
     for idx, rec in enumerate(rows, 1):
         title = rec.get("title") or "(未命名)"
         ts = (rec.get("updated_at", ""))[:16].replace("T", " ")
-        chat_id = rec.get("chat_id", "")
+        key = rec.get("session_key", "")
+        name = key.split(":")[-1] if key.count(":") >= 4 else key
         msg_cnt = rec.get("msg_count", 0)
-        cprint(f"  {idx:2d}. {chat_id} — {title}  {Ansi.DIM}({ts}, {msg_cnt} msgs){Ansi.RST}")
+        cprint(f"  {idx:2d}. {name} — {title}  {Ansi.DIM}({ts}, {msg_cnt} msgs){Ansi.RST}")
 
     try:
         choice = input(f"{Ansi.BOLD}{Ansi.CYAN}resume> {Ansi.RST}").strip()
@@ -345,49 +347,53 @@ def pick_session(agent, default_name: str) -> str:
     if not choice:
         return default_name
     if choice.isdigit() and 1 <= int(choice) <= len(rows):
-        return rows[int(choice) - 1]["chat_id"]
+        return rows[int(choice) - 1]["session_key"]
     for rec in rows:
-        if rec.get("chat_id") == choice:
-            return choice
+        if rec.get("session_key") == choice or \
+                rec.get("session_key", "").rsplit(":", 1)[-1] == choice:
+            return rec["session_key"]
     return default_name
 
 
 def cli_resume(agent, cmd_ctx: Dict[str, Any], arg: str):
     try:
-        rows = [r for r in session_store.list_sessions(limit=30, platform="cli") if r.get("chat_id")]
+        rows = session_store.list_sessions(limit=30)
     except Exception:
         rows = []
 
     def resolve_choice(sel: str):
         if sel.isdigit() and 1 <= int(sel) <= len(rows):
-            return rows[int(sel) - 1].get("chat_id")
-        return next((r["chat_id"] for r in rows if r.get("chat_id") == sel), None)
+            return rows[int(sel) - 1].get("session_key")
+        return next((r["session_key"] for r in rows
+                     if r.get("session_key") == sel
+                     or r.get("session_key", "").rsplit(":", 1)[-1] == sel), None)
 
     arg = arg.strip()
     if not arg:
         if not rows:
-            cprint("No CLI sessions to resume.", Ansi.DIM)
+            cprint("No sessions to resume.", Ansi.DIM)
             return
-        lines = ["最近的 CLI 会话 — 用 /resume <序号或名字> 切换:"]
+        lines = ["最近的会话(全部入口) — 用 /resume <序号或 key 尾段> 切换:"]
         for i, r in enumerate(rows, 1):
-            cid = r.get("chat_id")
+            key = r.get("session_key", "")
+            name = key.split(":")[-1] if key.count(":") >= 4 else key
             title = r.get("title") or "(未命名)"
-            lines.append(f"  {i:2d}. {cid} — {title}")
+            lines.append(f"  {i:2d}. {name} — {title}")
         cprint("\n".join(lines))
         return
 
-    target_chat_id = resolve_choice(arg)
-    if not target_chat_id:
-        cprint(f"Not found: '{arg}'. Use /resume <number/name>", Ansi.DIM)
+    target_key = resolve_choice(arg)
+    if not target_key:
+        cprint(f"Not found: '{arg}'. Use /resume <number/key>", Ansi.DIM)
         return
 
-    new_source = SessionSource(platform="cli", chat_id=target_chat_id, chat_type="dm")
-    new_key = session_store.build_key(new_source)
-    cmd_ctx["cli_source"] = new_source
-    cmd_ctx["session_key"] = new_key
-    entry = session_store.get_entry(new_key)
+    # Key-direct: the chosen session_key IS the conversation — turns run on
+    # it regardless of which endpoint started it; CLI becomes another view of
+    # the same history.
+    cmd_ctx["session_key"] = target_key
+    entry = session_store.get_entry(target_key)
     title = session_store.get_session_title(entry.session_id) if entry else None
-    cprint(f"[OK] switched to [{target_chat_id}] {title or '(unnamed)'}", Ansi.GREEN)
+    cprint(f"[OK] switched to {target_key} {title or '(unnamed)'}", Ansi.GREEN)
 
 
 
@@ -547,7 +553,10 @@ def run_turns_threaded(
         emit_func: Optional[Callable[[str], None]] = None,
         plan_mode: bool = False
 ):
-    src = cmd_ctx["cli_source"]
+    # Key-direct when a resume switched to an explicit conversation (possibly
+    # a foreign endpoint's); natural source otherwise (fresh CLI session).
+    src = cmd_ctx.get("cli_source")
+    resumed_key = cmd_ctx.get("session_key")
 
     def worker():
         set_running(True)
@@ -561,8 +570,9 @@ def run_turns_threaded(
             plan_turn = plan_mode
             plan_mode = False
             from core.agent.turn_runner import AgentTurnParams, AgentTurnRunner
-            runner = AgentTurnRunner(cmd_ctx["shared_ctx"], AgentTurnParams(
-                source=src, text=current_msg, plan=plan_turn), cbs,
+            params = AgentTurnParams(text=current_msg, plan=plan_turn)
+            params.session_key = resumed_key or session_store.build_key(src)
+            runner = AgentTurnRunner(cmd_ctx["shared_ctx"], params, cbs,
                 agent=agent)  # CLI's long-lived instance, built once at startup
             try:
                 result = runner.run()
@@ -877,6 +887,63 @@ X   X IIIII H   H EEEEE
         except Exception:
             pass
 
+def _run_client_turn(repl_client, text: str, plan_mode: bool,
+                     set_running: Callable[[bool], None],
+                     emit_func) -> None:
+    """One REPL turn over the serve client link. Rendered from the live
+    event stream (approval/clarify prompts print; the y/n/a reply rides the
+    steer frame — serve folds it onto the pending approval). A failed link
+    returns None and the REPL stays in client mode (the user retries; serve
+    restarts auto-reconnect at the next turn attempt)."""
+    streamed = [False]  # any text_delta rendered → final needn't re-print
+
+    def on_event(ev: dict):
+        etype = ev.get("type")
+        if etype == "text_delta":
+            t = ev.get("text") or ""
+            if t:
+                streamed[0] = True
+                cprint(t, Ansi.GREEN, end="", emit_func=emit_func)
+        elif etype == "thought_delta":
+            t = ev.get("text") or ""
+            if t:
+                cprint(t, Ansi.DIM, end="", emit_func=emit_func)
+        elif etype == "tool_call":
+            cprint(f"\n  * {ev.get('name') or ''}", Ansi.DIM, emit_func=emit_func)
+        elif etype == "approval_request":
+            cprint("⚠️ 危险操作待确认", Ansi.YELLOW + Ansi.BOLD, emit_func=emit_func)
+            cprint(f"  {ev.get('summary') or ''}", Ansi.YELLOW, emit_func=emit_func)
+            cprint("  输入 y 批准 / n 拒绝 / a 本会话不再询问", Ansi.DIM, emit_func=emit_func)
+        elif etype == "clarify_request":
+            cprint(f"❓ {ev.get('question') or ''}", Ansi.CYAN, emit_func=emit_func)
+            opts = ev.get("options") or []
+            for i, o in enumerate(opts):
+                cprint(f"  {i + 1}. {o}", Ansi.DIM, emit_func=emit_func)
+            if opts:
+                cprint("  （输入编号或原文回复）", Ansi.DIM, emit_func=emit_func)
+        elif etype == "error":
+            cprint(f"\n⚠ {ev.get('message') or 'error'}", Ansi.RED, emit_func=emit_func)
+
+    def worker():
+        set_running(True)
+        try:
+            final = repl_client.turn(text, on_event=on_event)
+            if final is None:
+                cprint("(serve link failed — retry, or restart xihe serve)",
+                       Ansi.YELLOW, emit_func=emit_func)
+            elif final and not streamed[0]:
+                # Deltas streamed live when the model produced them; a final
+                # the stream never delivered (unstreamed api-error text) still
+                # prints here — never silently drop the turn's answer.
+                cprint(render_markdown_str(final), emit_func=emit_func)
+            elif streamed[0]:
+                cprint(emit_func=emit_func)
+        finally:
+            set_running(False)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def run_hybrid(agent, cmd_ctx: Dict[str, Any], version: str, session_key: str):
     import msvcrt
     from prompt_toolkit import PromptSession
@@ -895,6 +962,22 @@ def run_hybrid(agent, cmd_ctx: Dict[str, Any], version: str, session_key: str):
     model_name = agent._effective_model(session_key)
     running = [False]
     prompt_html = HTML(f'<ansicyan><b>xihe ({model_name}) > </b></ansicyan>')
+
+    # Client mode: a reachable local serve serves the REPL turns (the same
+    # conversations every endpoint sees); failure falls back to the
+    # embedded agent below. Steer/interrupt ride control frames.
+    repl_client = None
+    try:
+        from cli.client import ReplClient, serve_reachable
+        if serve_reachable():
+            rc = ReplClient(session_key)
+            if rc.connect():
+                repl_client = rc
+                logging.getLogger(__name__).info("REPL client mode active "
+                                                 "(serve session %s)", session_key)
+    except Exception:
+        logging.getLogger(__name__).info("REPL client mode unavailable — "
+                                         "embedded", exc_info=True)
 
     # Detect if ANSI works; if not, strip color codes to avoid "0m 2m" garbage.
     # Full diagnostic logging lives inside _detect_vt(). If you still see stray
@@ -967,14 +1050,19 @@ X   X IIIII H   H EEEEE
                     cprint(render_markdown_str(content_buf[0]), emit_func=_emit)
                 content_buf[0] = ""
 
-            run_turns_threaded(
-                agent, cmd_ctx, text,
-                lambda b: running.__setitem__(0, b),
-                on_content=buffer_content,
-                on_turn_done=render_result,
-                emit_func=_emit,
-                plan_mode=plan_next
-            )
+            if repl_client is not None:
+                _run_client_turn(repl_client, text, plan_next,
+                                 lambda b: running.__setitem__(0, b),
+                                 _emit)
+            else:
+                run_turns_threaded(
+                    agent, cmd_ctx, text,
+                    lambda b: running.__setitem__(0, b),
+                    on_content=buffer_content,
+                    on_turn_done=render_result,
+                    emit_func=_emit,
+                    plan_mode=plan_next
+                )
 
             steer_buf = []
             while running[0]:
@@ -985,14 +1073,23 @@ X   X IIIII H   H EEEEE
                         steer_text = "".join(steer_buf).strip()
                         steer_buf.clear()
                         if steer_text:
-                            handle_during_turn(steer_text, agent, cmd_ctx)
+                            if repl_client is not None:
+                                # Client mode: the verdict/steer rides a
+                                # control frame; serve folds y/n/a onto the
+                                # pending approval via steer resolution.
+                                repl_client.steer(steer_text)
+                            else:
+                                handle_during_turn(steer_text, agent, cmd_ctx)
                     elif ch == "\x08":
                         if steer_buf:
                             steer_buf.pop()
                             sys.stdout.write("\b \b")
                             sys.stdout.flush()
                     elif ch in ("\x03", "\x1b"):
-                        agent.interrupt()
+                        if repl_client is not None:
+                            repl_client.interrupt()
+                        else:
+                            agent.interrupt()
                         cprint("\n[STOP] interrupting...", Ansi.YELLOW, emit_func=_emit)
                     elif ch in ("\x00", "\xe0"):
                         if msvcrt.kbhit():
@@ -1105,7 +1202,42 @@ def run_chat(args):
     session_key = session_store.build_key(cli_source)
 
     query = getattr(args, "query", None)
+
+    # Fresh interactive session + reachable serve → the server issues the
+    # key (POST /convs), same contract one-shot and every endpoint follow.
+    if not query and not getattr(args, "session", None) \
+            and not getattr(args, "resume", False):
+        try:
+            from cli.client import create_conversation, serve_reachable
+            if serve_reachable():
+                created = create_conversation()
+                if created:
+                    session_key = created
+        except Exception:
+            logging.getLogger(__name__).info(
+                "server-issued key create failed; local derivation",
+                exc_info=True)
+
     if query:
+        # Client mode first: a reachable local serve serves the turn (same
+        # conversation the desktop sees); link failure falls back to the
+        # embedded agent below. Probe cost ~1s only when serve answers.
+        from cli.client import chat_via_serve, create_conversation, serve_reachable
+
+        try:
+            if serve_reachable():
+                # A fresh (non --session / non-resumed) conversation is
+                # created via POST /convs — the server is the sole key issuer.
+                if not getattr(args, "session", None) and not getattr(args, "resume", False):
+                    created = create_conversation()
+                    if created:
+                        session_key = created
+                final = chat_via_serve(session_key, query)
+                if final is not None:
+                    return 0
+        except Exception:
+            pass  # probe/turn failure → embedded fallback
+
         # One-shot turns exist for this single reply — MCP tools discovering
         # in the background would otherwise always miss it. The interactive
         # REPL doesn't wait: human typing latency covers discovery.

@@ -1,5 +1,5 @@
 """CDP Chrome window control (ServeApp's BrowserMixin) — the desktop browser
-panel's lifecycle endpoints, delegating to gateway.serve.browser_window."""
+panel's lifecycle endpoints, delegating to serve.browser_window."""
 
 import asyncio
 import logging
@@ -21,7 +21,7 @@ class BrowserMixin:
     async def _win(self, fn, *args):
         """Run one browser_window entry point on its dedicated Win32 thread
         (see browser_window._win_pool) with a bounded await."""
-        from gateway.serve import browser_window
+        from serve import browser_window
         loop = asyncio.get_running_loop()
         try:
             return await asyncio.wait_for(
@@ -36,7 +36,7 @@ class BrowserMixin:
             return {"ok": False, "reason": "internal-error"}
 
     async def browser_status(self, request):
-        from gateway.serve import browser_window
+        from serve import browser_window
         from tools.browser_tool import _cdp_port_open
         loop = asyncio.get_running_loop()
         running = await loop.run_in_executor(None, lambda: _cdp_port_open(0.3))
@@ -47,7 +47,7 @@ class BrowserMixin:
 
         launch() itself never touches browser_window._state; the trailing
         status() runs on the Win32 thread like every other entry point."""
-        from gateway.serve import browser_window
+        from serve import browser_window
         loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(None, browser_window.launch)
         out = dict(res)
@@ -68,7 +68,7 @@ class BrowserMixin:
 
     async def browser_restart(self, request):
         """Blocking taskkill + relaunch — executor, same shape as launch()."""
-        from gateway.serve import browser_window
+        from serve import browser_window
         loop = asyncio.get_running_loop()
         res = await loop.run_in_executor(None, browser_window.restart)
         out = dict(res)
@@ -93,7 +93,7 @@ class BrowserMixin:
         return body if isinstance(body, dict) else {}
 
     async def browser_snap(self, request):
-        from gateway.serve import browser_window
+        from serve import browser_window
         body = await self._browser_body(request)
         vals = (body.get("x"), body.get("y"), body.get("w"), body.get("h"),
                 body.get("desktop_hwnd"))
@@ -104,16 +104,16 @@ class BrowserMixin:
         return web.json_response(await self._win(browser_window.snap, *vals))
 
     async def browser_hide(self, request):
-        from gateway.serve import browser_window
+        from serve import browser_window
         return web.json_response(await self._win(browser_window.hide))
 
     async def browser_show(self, request):
-        from gateway.serve import browser_window
+        from serve import browser_window
         body = await self._browser_body(request)
         return web.json_response(await self._win(browser_window.show, body.get("desktop_hwnd")))
 
     async def browser_release(self, request):
-        from gateway.serve import browser_window
+        from serve import browser_window
         return web.json_response(await self._win(browser_window.release))
 
 

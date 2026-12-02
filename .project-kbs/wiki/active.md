@@ -3,6 +3,10 @@
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
 
+## 已完成：三端会话打通——0060 hub-and-spoke 全量实施（2026-11-26，全量 pytest 绿）
+
+[[0077_unified-session-hub-implementation]] 承载实现（设计见 [[0060]]，三轮定稿：sessions 删五列 / conv_bindings 映射 / 指认后归一）。**核心**：企微消息经 conv_bindings 路由到任意会话跑轮（跨端收敛同历史）；serve 事件订阅组广播（多端同看）；桥进程独立存活（serve 重启不掉平台线，POST/DELETE /platforms 热插拔）；CLI 客户端模式（探测 serve 优先，回退嵌入式）；企微 /bind 命令（仅私聊）。**已知边界**：审批卡桥翻译/桌面 UI 适配/交互式 REPL 客户端化为余项；sessions.db 结构变更需重建旧库。需重启 serve。
+
 ## 已完成：工具派发全并行 Wave + 跨会话资源修复（2026-11-25，pytest 全量绿）
 
 [[0075_tool-dispatch-wave-and-cross-session-resources]] 承载实现与 [[0076_dispatch-trust-model-lessons]] 沉淀定调。**两层职责**:调用内容危险性归审批门、同批独立性归提示词契约(TOOL_DISPATCH_GUIDANCE 全局层,信任模式);派发器零门槛——`_dispatch_tools` 单池 Wave,registry 删 parallel_ok 与 kind 系统(58 处标注清扫),children-sink 逐调用浅拷贝(delegate 进池)。机械约束下沉工具自身:browser 跨会话租约(30s TTL + worker in-flight 保护,异会话 busy 拒绝)、录制 gate、web_record 限时锁、媒体桶按 chat_id 分桶(修子会话静默丢失)。code review 10 项闭环(clarify busy→not_delivered / 审批等待 span fork 化 / transaction 回滚 / rename 单事务 / write_file 权限保持 / /resume 死代码)。**明示放弃批内一切执行顺序**(写后读观察序、browser 提交序——契约管,自愈)。多会话盘点:除本轮 4 项外无错投/崩溃级风险;未修边界=computer _last_shot 串档、skill TOCTOU。需重启 serve/gateway。

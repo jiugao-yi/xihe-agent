@@ -442,6 +442,9 @@ class WeComAdapter(BasePlatformAdapter):
                 "content": content[:MAX_MESSAGE_LENGTH],
             },
         }
+        logger.info("[WeCom] TRACE send_stream: chat=%s stream=%s "
+                    "finish=%s reply=%r", chat_id, stream_id[-8:], finish,
+                    reply_req_id)
         try:
             if reply_req_id:
                 response = await self._send_reply_request(reply_req_id, body)
@@ -452,6 +455,17 @@ class WeComAdapter(BasePlatformAdapter):
                 })
             errcode = response.get("errcode", 0)
             if errcode not in (0, None):
+                # 40008: stream messages REQUIRE the reply context (wiki
+                # 0016). A stream send without a valid req_id is rejected —
+                # degrade to a plain text send so the content still lands
+                # (streaming UX lost, delivery kept).
+                if errcode == 40008 and not reply_req_id:
+                    logger.warning(
+                        "[WeCom] stream rejected (40008) without reply "
+                        "context; falling back to plain text")
+                    result = await self.send(chat_id, content)
+                    result.degraded = True
+                    return result
                 return SendResult(success=False, error=f"errcode={errcode}")
             # Track finished streams to prevent duplicate sends
             if finish and reply_req_id:
@@ -471,16 +485,16 @@ class WeComAdapter(BasePlatformAdapter):
                 return SendResult(success=True)
             return SendResult(success=False, error=str(e))
 
-    async def send_image(self, chat_id: str, image_url: str,
+    async def send_image(self, chat_id: str, image_path: str,
                          caption: str = None,
                          reply_to_msg_id: str = None) -> SendResult:
-        result = await self._send_media_source(chat_id, image_url, caption=caption,
+        result = await self._send_media_source(chat_id, image_path, caption=caption,
                                                 reply_to=reply_to_msg_id)
-        if result.success or not _looks_like_url(image_url):
+        if result.success or not _looks_like_url(image_path):
             return result
         # Fallback: send URL as text
-        logger.warning("[WeCom] Falling back to text for image %s: %s", image_url, result.error)
-        text = f"{caption}\n{image_url}" if caption else image_url
+        logger.warning("[WeCom] Falling back to text for image %s: %s", image_path, result.error)
+        text = f"{caption}\n{image_path}" if caption else image_path
         return await self.send(chat_id, text, reply_to_msg_id=reply_to_msg_id)
 
     async def send_voice(self, chat_id: str, audio_path: str,

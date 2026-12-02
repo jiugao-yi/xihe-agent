@@ -6,7 +6,7 @@ lives on SessionDB (core/session/memory_store.py mixin) - reached via
 core.session.get_db().
 
 Consumers: the memory tool face (tools/memory_tool.py), serve's knowledge
-API (gateway/serve/knowledge.py), and the auto-extraction flow
+API (serve/knowledge.py), and the auto-extraction flow
 (memory_extract.py). Memories are loaded into the system prompt at
 conversation start.
 """

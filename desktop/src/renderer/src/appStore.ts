@@ -8,8 +8,13 @@ import {
   truncateConversation,
   getTrace,
   listCron,
+  createConversation,
   listMcp,
   listSessions,
+  listWorkspaces,
+  upsertWorkspace,
+  deleteWorkspace,
+  setConvWorkspace,
   listSkills,
   resetSession,
   setConversationTitle,
@@ -21,7 +26,7 @@ import {
   type SkillInfo,
   type TurnTiming,
 } from './lib/serveClient'
-import { loadWorkspaceStore, saveWorkspaceStore } from './lib/persist'
+import { loadWindowStore, saveWindowStore } from './lib/persist'
 import type { TurnUsage } from './lib/serveClient'
 import {
   desktop,
@@ -33,7 +38,7 @@ import {
   type WindowState,
 } from './lib/desktop'
 
-/** One conversation. `id` is the serve conv_id. */
+/** One conversation. `id` is the conversation identifier (serve session_key tail; minted locally pre-first-send). */
 export interface ConvMeta {
   id: string
   title: string
@@ -170,14 +175,14 @@ export interface Message {
 interface DesktopState {
   // [[0026]]: xihe is the single BUILT-IN agent; claude/codex are reached via
   // its external_agent tool, never as peer desktop agents.
-  /** all conversations of the built-in agent; a new one = a new conv_id */
+  /** all conversations of the built-in agent; a new one = a new conversation id */
   conversations: ConvMeta[]
   /** conversation currently shown in the chat panel; null = no conversation
    *  selected (empty list / boot) → chat shows a "start new chat" CTA. */
   activeConvId: string | null
   /** model name of the connected serve (from /health); null until connected */
   serveModel: string | null
-  /** keyed by conv_id — one message list per conversation */
+  /** keyed by conversation id — one message list per conversation */
   sessions: Record<string, Message[]>
   serveConnected: boolean
   serveVersion: string | null
@@ -236,13 +241,16 @@ interface DesktopState {
   shellCmdDraft: string | null
   openShellPanel: (cmd?: string) => void
   clearShellCmdDraft: () => void
-  /** conv_id → serve session_key (recorded from turn_start). The terminal
+  /** conversation id → serve session_key (recorded from turn_start). The terminal
    *  panel uses the ACTIVE conversation's key when quick-connecting so the
    *  session is grouped with it; agent-triggered sessions carry it already. */
   convSessionKeys: Record<string, string>
+  /** conversation → last event seq seen (attach resumes from it — replay
+   *  replaces the transcript-refetch fallback for missed events). */
+  convSeqs: Record<string, number>
   /** reusable working-directory entities (desktop-only, persisted) */
   workspaces: Workspace[]
-  /** conv_id → workspace_id binding; the single source of truth for which
+  /** conversation id → workspace_id binding; the single source of truth for which
    *  workspace a conversation is bound to (kept off ConvMeta so it survives
    *  syncConversations rebuilds). Absent key = 通用/unbound. */
   convWorkspace: Record<string, string>
@@ -278,6 +286,8 @@ interface DesktopState {
   /** Answer the active turn's pending clarify card (option click / free text). */
   answerClarify: (id: string, answer: string) => void
   newConversation: () => void
+  /** Async create via POST /convs — the server issues the session_key. */
+  newConversationAsync: (opts?: { workspaceId?: string; cwd?: string }) => Promise<string | null>
   selectConversation: (convId: string) => void
   resetConversation: (convId: string) => Promise<void>
   deleteConversation: (convId: string) => Promise<void>
@@ -295,7 +305,7 @@ interface DesktopState {
   setTab: (tab: 'chat' | 'manage' | 'store' | 'knowledge') => void
   addWorkspace: (workdir: string, name?: string) => void
   removeWorkspace: (id: string) => void
-  openConversationInWorkspace: (workspaceId: string) => void
+  openConversationInWorkspace: (workspaceId: string) => Promise<void>
   /** Bind (or unbind with null) a conversation's workspace AFTER creation —
    *  the header buttons' "先绑定工作空间" entry point. Binding is metadata
    *  only: the file tree / workbench / sidebar scoping follow immediately,
@@ -373,13 +383,13 @@ interface DesktopState {
 let wsHydrated = false
 let restoredConvId: string | null = null
 // Stable identity of THIS window's persisted record. Future extra windows
-// each carry their own entry in workspaces.json's `windows` array.
+// each carry their own entry in windows.json's `windows` array.
 const WINDOW_ID = 'main'
 
 // Editor-tab sets per workspace (key = workspace id, '' = unbound view). The
 // live editorTabs/activeTabId ARE the currently-mounted bucket; a workspace
 // switch parks the outgoing set here and mounts the incoming one (swap
-// subscription below). Seeded from workspaces.json at hydrate; buckets of
+// subscription below). Seeded from windows.json at hydrate; buckets of
 // workspaces that no longer exist are dropped at persist time.
 let tabBuckets: Record<string, { tabs: EditorTab[]; active: string | null }> = {}
 
@@ -511,6 +521,11 @@ export const useStore = create<DesktopState>()((set, get) => {
 
   async function openStream() {
     if (deliberateClose) return
+    // A previous stream may still be OPEN (its drop never fired — reconnect
+    // raced a half-open socket): close it FIRST or both stay subscribed and
+    // every event fans out to N desktops, duplicating every tool row.
+    stream?.close()
+    stream = null
     try {
       stream = await connectStream(handleEvent, (connected) => {
         set({ serveConnected: connected })
@@ -531,23 +546,34 @@ export const useStore = create<DesktopState>()((set, get) => {
   async function resyncAfterReconnect() {
     const convId = get().activeConvId
     if (!convId || !get().serveConnected) return
-    stream?.attach(convId)
+    stream?.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
     await refetchConv(convId)
   }
 
   function handleEvent(e: ServeEvent) {
+    // Events address conversations by their full session_key; the local
+    // sessions map is keyed by the key's tail segment (the id desktop
+    // mints pre-first-send and serve derives into the key) — derive it once.
+    const conv = (e as { session_key?: string }).session_key || ''
+    // Track the per-conversation event seq — the next attach resumes
+    // replay from here (A-only: missed events replay, no refetch).
+    const evSeq = (e as { seq?: number }).seq
+    if (evSeq && conv) {
+      const cur = get().convSeqs[conv] ?? 0
+      if (evSeq > cur) set((st) => ({ convSeqs: { ...st.convSeqs, [conv]: evSeq } }))
+    }
     // Non-delta events flush any buffered deltas first — a tool_call/complete
     // must observe the text that streamed before it.
     if (e.type !== 'text_delta' && e.type !== 'thought_delta') flushDeltas()
     if (e.type === 'text_delta')
-      bufferDelta(e.conv_id, (m) => {
+      bufferDelta(conv, (m) => {
         return { ...m, content: m.content + e.text, pending: true }
       })
     else if (e.type === 'thought_delta')
       // Accumulate consecutive reasoning deltas into one thought entry — but
       // only within the same source (`by`): claude's thinking must not glue
       // onto the main agent's mid-stream.
-      bufferDelta(e.conv_id, (m) => {
+      bufferDelta(conv, (m) => {
         const trace = m.trace ? m.trace.slice() : []
         const last = trace[trace.length - 1]
         if (last && last.kind === 'thought' && last.by === e.by)
@@ -561,7 +587,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (e.name.startsWith('browser_') && !get().browserAutoMuted) {
         set({ showBrowser: true })
       }
-      patchPending(e.conv_id, (m) => {
+      patchPending(conv, (m) => {
         const trace = m.trace ? m.trace.slice() : []
         trace.push({ kind: 'tool', name: e.name, args: e.args, status: 'running', ts: Date.now(), by: e.by, id: e.id, tool_goal: e.tool_goal })
         return { ...m, trace }
@@ -576,7 +602,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // Pair the result with its running tool_call by echoed ring id —
       // exact even for parallel same-name tools. A result whose id matches
       // nothing (duplicate resolve / stale) is dropped.
-      patchPending(e.conv_id, (m) => {
+      patchPending(conv, (m) => {
         if (!m.trace) return m
         const trace = m.trace.slice()
         const idx = trace.findIndex(
@@ -591,36 +617,54 @@ export const useStore = create<DesktopState>()((set, get) => {
     else if (e.type === 'turn_start') {
       // Sidebar spinner: this conv has a live turn now (cleared on
       // complete/error — syncConversations re-syncs serve truth later).
-      setConvRunning(e.conv_id, true)
+      setConvRunning(conv, true)
       // Record the conv's serve session_key — the terminal panel joins
       // desktop quick-connects to the conversation they were opened from.
-      if (e.session_key && !get().convSessionKeys[e.conv_id])
-        set((s) => ({ convSessionKeys: { ...s.convSessionKeys, [e.conv_id]: e.session_key } }))
+      if (e.session_key && !get().convSessionKeys[conv])
+        set((s) => ({ convSessionKeys: { ...s.convSessionKeys, [e.session_key]: e.session_key } }))
+      // Cross-endpoint turn (bridge/CLI initiated): render the triggering
+      // user message from the frame. The SENDING endpoint already appended
+      // it optimistically — dedupe on last-user-row text match.
+      const t = e as { text?: string; attachments?: { name: string; path: string; size?: number; desc?: string }[]; origin?: string }
+      if (t.text && t.origin !== 'desktop' && get().serveConnected) {
+        const list = get().sessions[conv] ?? []
+        const lastUser = [...list].reverse().find((m) => m.role === 'user')
+        if (t.text && (list.length === 0 || !lastUser || lastUser.content !== t.text)) {
+          const msg: Message = {
+            id: uid(), role: 'user', content: t.text,
+            ts: new Date().toISOString(),
+            ...(t.attachments?.length ? { attachments: t.attachments } : {}),
+          }
+          set((s) => ({
+            sessions: { ...s.sessions, [conv]: [...(s.sessions[conv] ?? []), msg] },
+          }))
+        }
+      }
       // This send crossed a reset boundary server-side (auto reset fires
       // inside get_or_create_session, after our optimistic append): flag the
       // just-appended user bubble so the round divider shows live, not only
       // after the next transcript refetch.
       if (e.auto_reset) {
         set((s) => {
-          const list = s.sessions[e.conv_id]
+          const list = s.sessions[conv]
           if (!list) return {}
           for (let i = list.length - 1; i >= 0; i--) {
             if (list[i].role === 'user') {
               const next = list.slice()
               next[i] = { ...next[i], roundStart: true, resetReason: e.auto_reset ?? undefined }
-              return { sessions: { ...s.sessions, [e.conv_id]: next } }
+              return { sessions: { ...s.sessions, [conv]: next } }
             }
           }
           return {}
         })
       }
       // The pending assistant bubble is created optimistically in
-      // sendMessage. Interrupt targets conv_id, not turn_id.
+      // sendMessage. Interrupt targets the conversation, not turn_id.
     } else if (e.type === 'span_frames') {
       // 实时 span 批量帧：时间线随轮次生长，一次 set 应用整批（运行中行
       // durationMs 缺省，前端按 started_at 本地跳秒）。
       set((s) => {
-        const list = s.sessions[e.conv_id]
+        const list = s.sessions[conv]
         if (!list) return {}
         for (let i = list.length - 1; i >= 0; i--) {
           const m = list[i]
@@ -640,7 +684,7 @@ export const useStore = create<DesktopState>()((set, get) => {
             }
             const next = list.slice()
             next[i] = { ...m, turnId: e.turn_id, timing: { ...t, spans } }
-            return { sessions: { ...s.sessions, [e.conv_id]: next } }
+            return { sessions: { ...s.sessions, [conv]: next } }
           }
         }
         return {}
@@ -648,7 +692,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'turn_trace') {
       // 轮末耗时归因：结算本轮 timing（保留已累积的 spans，卡片切归因形态）。
       set((s) => {
-        const list = s.sessions[e.conv_id]
+        const list = s.sessions[conv]
         if (!list) return {}
         for (let i = list.length - 1; i >= 0; i--) {
           const m = list[i]
@@ -661,15 +705,37 @@ export const useStore = create<DesktopState>()((set, get) => {
               timing: { ...t, totalMs: e.total_ms ?? 0, status: e.status,
                         attribution: e.attribution ?? {} },
             }
-            return { sessions: { ...s.sessions, [e.conv_id]: next } }
+            return { sessions: { ...s.sessions, [conv]: next } }
           }
         }
         return {}
       })
+    } else if (e.type === 'assistant_push') {
+      // agent 主动媒体投递落库后的推送（send_image/send_file，桌面通道）：
+      // 消息行已在 serve 落库（带 attachments），已加载会话就地追加渲染。
+      const convId = e.session_key
+      if (convId && get().sessions[convId]) {
+        set((s) => ({
+          sessions: {
+            ...s.sessions,
+            [convId]: [
+              ...(s.sessions[convId] ?? []),
+              {
+                id: uid(),
+                role: 'assistant',
+                content: e.caption ?? '',
+                attachments: [{ name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path }],
+              },
+            ],
+          },
+        }))
+      } else {
+        void syncConversations()
+      }
     } else if (e.type === 'cron_result') {
       // 定时任务结果推送（DesktopChannel，serve 模式）：已加载的会话就地
       // 追加一条；未加载只刷新列表。非当前会话时弹系统通知。
-      const convId = e.conv_id
+      const convId = e.session_key
       if (convId && get().sessions[convId]) {
         set((s) => ({
           sessions: {
@@ -689,20 +755,35 @@ export const useStore = create<DesktopState>()((set, get) => {
         // 主进程通知（web Notification 在 Windows 开发构建下静默失败）
         void desktop.notify('xihe 定时任务', (e.text ?? '').slice(0, 120))
       }
+    } else if (e.type === 'session_reset') {
+      // Cross-endpoint reset (bridge /reset, CLI): draw the round divider
+      // live. The resetting endpoint already refetched its own view.
+      const conv = e.session_key || ''
+      if (!conv) return
+      set((s) => ({
+        sessions: {
+          ...s.sessions,
+          [conv]: [
+            ...(s.sessions[conv] ?? []),
+            { id: uid(), role: 'assistant', content: '', dividerOnly: true,
+              resetReason: 'manual' },
+          ],
+        },
+      }))
     } else if (e.type === 'attached') {
       // serve's attach ack. running=false with a local pending bubble → the
       // turn settled server-side while we were disconnected; no complete is
       // coming, so force-refetch to replace the stale bubble with the
       // persisted reply (refetchConv's normal guard would skip it). Without a
       // pending bubble the resync refetch already covers staleness.
-      if (!e.running) {
-        const live = (get().sessions[e.conv_id] ?? []).some(
+      if (!e.running && !localInflight.has(e.session_key)) {
+        const live = (get().sessions[e.session_key] ?? []).some(
           (m) => m.role === 'assistant' && m.pending
         )
-        if (live) void settleDroppedTurn(e.conv_id)
+        if (live) void settleDroppedTurn(e.session_key)
       }
     } else if (e.type === 'approval_request') {
-      patchPending(e.conv_id, (m) => ({
+      patchPending(conv, (m) => ({
         ...m,
         pendingApproval: {
           id: e.id,
@@ -713,7 +794,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         },
       }))
     } else if (e.type === 'clarify_request') {
-      patchPending(e.conv_id, (m) => ({
+      patchPending(conv, (m) => ({
         ...m,
         pendingClarify: {
           id: e.id,
@@ -725,7 +806,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'clarify_resolved') {
       // Authoritative for every path but our own click (which settles
       // optimistically below): the other client's answer, timeout, interrupt.
-      patchPending(e.conv_id, (m) => {
+      patchPending(conv, (m) => {
         const cl = m.pendingClarify
         if (!cl || cl.id !== e.id || cl.status !== 'pending') return m
         return {
@@ -741,7 +822,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // Every resolution path lands here — the other client's reply, timeout,
       // interrupt. Our own button click already settled the card optimistically;
       // this is authoritative for everything else.
-      patchPending(e.conv_id, (m) => {
+      patchPending(conv, (m) => {
         const ap = m.pendingApproval
         if (!ap || ap.id !== e.id || ap.status !== 'pending') return m
         return {
@@ -753,19 +834,20 @@ export const useStore = create<DesktopState>()((set, get) => {
         }
       })
     } else if (e.type === 'complete') {
-      setConvRunning(e.conv_id, false)
+      localInflight.delete(conv)
+      setConvRunning(conv, false)
       // Turn settled: drop a proc target the turn may still hold (a start
       // whose channel never appeared).
       {
         const t = get().agentTermTarget
-        if (t?.kind === 'proc' && get().convSessionKeys[e.conv_id] === t.sessionKey)
+        if (t?.kind === 'proc' && get().convSessionKeys[conv] === t.sessionKey)
           set({ agentTermTarget: null })
       }
       const interrupted = e.reason === 'interrupted'
       // chat() returns "API error: …" as text instead of raising — flag it so
       // the bubble renders as an error, not a normal reply.
       const failed = e.reason === 'api_error' || e.reason === 'api_timeout'
-      patchPending(e.conv_id, (m) => ({
+      patchPending(conv, (m) => ({
         ...m,
         // On interrupt keep the partial text already streamed; don't overwrite
         // it with the agent's "[interrupted]" marker.
@@ -795,7 +877,12 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
       trimSessions()
     } else if (e.type === 'error') {
-      patchPending(e.conv_id, (m) => ({
+      // error events key by session_key (key-direct protocol); the local
+      // conv id is its tail segment.
+      const conv = e.session_key || undefined
+      if (!conv) return
+      localInflight.delete(conv)
+      patchPending(conv, (m) => ({
         ...m,
         content: `⚠️ ${e.message}`,
         pending: false,
@@ -805,7 +892,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         pendingClarify: expireClarify(m.pendingClarify),
         trace: sweepRunningTools(m.trace),
       }))
-      if (e.conv_id) setConvRunning(e.conv_id, false)
+      setConvRunning(conv, false)
     }
     // hello: connection metadata, already applied via connectServe
   }
@@ -820,7 +907,18 @@ export const useStore = create<DesktopState>()((set, get) => {
     const mapped = await refetchConv(convId, true)
     if (!mapped) return
     const last = mapped[mapped.length - 1]
+    // Normal finish: the transcript ends with a settled assistant reply.
+    // A trailing USER row is not "dropped" either — the turn's reply may
+    // still be mid-persist (refetch raced the settle); re-check shortly,
+    // and only flag an interruption when a genuinely incomplete tail is
+    // there to show.
     if (last && last.role === 'assistant' && !last.incomplete) return
+    if (!last || last.role === 'user') {
+      await new Promise((r) => setTimeout(r, 500))
+      const again = await refetchConv(convId, true)
+      if (again && again[again.length - 1]?.role === 'assistant'
+          && !again[again.length - 1].incomplete) return
+    }
     set((s) => ({
       sessions: {
         ...s.sessions,
@@ -837,9 +935,15 @@ export const useStore = create<DesktopState>()((set, get) => {
     }))
   }
 
-  /** Routes a streaming event to the pending assistant bubble of its conv_id.
-   * Events already carry conv_id, so we index sessions directly (no agent
+  /** Routes a streaming event to the pending assistant bubble of its conversation.
+   * Events already carry the conv id, so we index sessions directly (no agent
    * reverse-lookup needed). */
+  // Conversations whose CURRENT pending bubble was initiated by THIS client
+  // (sendMessage just fired). serve's attach ack running=false must not
+  // "settle" those — the turn is queued/starting server-side, not dropped by
+  // a disconnect we never had.
+  const localInflight = new Set<string>()
+
   function patchPending(convId: string | undefined, fn: (m: Message) => Message) {
     if (!convId) return
     const list = get().sessions[convId] ?? []
@@ -881,20 +985,37 @@ export const useStore = create<DesktopState>()((set, get) => {
   /** Rebuild the conversation list from serve `/sessions`: server rows
    *  update title/order; local unsent new conversations (not yet on the server)
    *  are preserved at the top. Never touches messages. */
+  let syncInFlight = false
+  let syncQueued = false
   async function syncConversations() {
     if (!get().serveConnected) return
+    // Coalesce: event bursts (complete + cron_result + reconnect) each fire a
+    // sync; overlap runs the same requests N times. One in-flight + one
+    // queued follow-up max.
+    if (syncInFlight) { syncQueued = true; return }
+    syncInFlight = true
     const { activeConvId: prevActive, conversations: prevConvs } = get()
     const rows = await listSessions()
-    const serverIds = new Set(rows.map((r) => r.conv_id))
+    const serverIds = new Set(rows.map((r) => r.session_key))
     const localOnly = prevConvs.filter((c) => !serverIds.has(c.id))
     // localOnly was snapshotted before the await; a sync/new-conv during it can
     // resurface a stale local copy beside its server copy, so dedupe.
+    // Local rows first (keyed by id) so a server row with no title yet (the
+    // auto-title placeholder — a brand-new conversation) keeps the local
+    // title ("新对话" or the pre-send placeholder) instead of being replaced
+    // by a uuid-tail fallback.
+    const local = new Map(prevConvs.map((c) => [c.id, c]))
     const merged: ConvMeta[] = []
     const seen = new Set<string>()
     for (const r of rows) {
-      if (seen.has(r.conv_id)) continue
-      seen.add(r.conv_id)
-      merged.push({ id: r.conv_id, title: r.title || '新对话', synced: true,
+      if (seen.has(r.session_key)) continue
+      seen.add(r.session_key)
+      const localTitle = local.get(r.session_key)?.title
+      const title = r.title
+        ?? (localTitle && localTitle !== '新对话' ? localTitle : undefined)
+        ?? r.session_key.split(':').pop()
+        ?? r.session_key
+      merged.push({ id: r.session_key, title, synced: true,
                     running: r.running || undefined })
     }
     for (const c of localOnly) {
@@ -922,7 +1043,32 @@ export const useStore = create<DesktopState>()((set, get) => {
     // conflict).
     const keyAdds: Record<string, string> = {}
     for (const r of rows) {
-      if (r.session_key) keyAdds[r.conv_id] = r.session_key
+      if (r.session_key) keyAdds[r.session_key] = r.session_key
+    }
+    // Workspace bindings are server truth now (sessions.workspace_id). Merge:
+    // adopt the server's binding; when the server has none but a legacy
+    // local binding exists under the conv's tail id, migrate it ONCE onto the
+    // server key and push it up (pre-key-migration rows had local ids).
+    const oldWs = get().convWorkspace
+    const wsAdds: Record<string, string> = {}
+    const wsUpserts: Array<[string, string]> = []
+    for (const r of rows) {
+      if (r.workspace_id) {
+        if (oldWs[r.session_key] !== r.workspace_id)
+          wsAdds[r.session_key] = r.workspace_id
+        continue
+      }
+      const tail = r.session_key.split(':').pop() ?? ''
+      const legacy = oldWs[tail] ?? oldWs[`desktop-${tail}`]
+      if (legacy) {
+        wsAdds[r.session_key] = legacy
+        wsUpserts.push([r.session_key, legacy])
+      }
+    }
+    if (Object.keys(wsAdds).length) {
+      set((s) => ({ convWorkspace: { ...s.convWorkspace, ...wsAdds } }))
+      persistWs()
+      for (const [key, wid] of wsUpserts) void setConvWorkspace(key, wid)
     }
     set((s) => ({
       conversations: merged,
@@ -931,6 +1077,11 @@ export const useStore = create<DesktopState>()((set, get) => {
         ? { ...s.convSessionKeys, ...keyAdds }
         : s.convSessionKeys,
     }))
+    syncInFlight = false
+    if (syncQueued) {
+      syncQueued = false
+      setTimeout(() => void syncConversations(), 300)
+    }
   }
 
   /** Fetch + map a conversation's transcript from serve into Message[]. Shared
@@ -984,13 +1135,19 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  ack): the stale bubble must be replaced by the persisted final text.
    *  Returns the applied transcript, or null when skipped. */
   async function refetchConv(convId: string, force = false): Promise<Message[] | null> {
-    const streaming = () =>
-      (get().sessions[convId] ?? []).some((m) => m.role === 'assistant' && m.pending)
-    if (!force && streaming()) return null
+    // Only a locally-initiated turn guards the refetch (its user row + bubble
+    // exist client-side; a stale snapshot would wipe them). A cross-endpoint
+    // turn's fallback bubble has NO user row before it — the refetch is what
+    // brings that row in, so it must not be guarded.
+    const localTurn = () => {
+      const list = get().sessions[convId] ?? []
+      const pending = list.some((m) => m.role === 'assistant' && m.pending)
+      const hasOwnUser = list.some((m) => m.role === 'user')
+      return pending && hasOwnUser
+    }
+    if (!force && localTurn()) return null
     const mapped = await fetchHistory(convId)
-    // Re-check after the await: a send that started mid-fetch must not have
-    // its optimistic bubble wiped by this now-stale snapshot.
-    if (!force && streaming()) return null
+    if (!force && localTurn()) return null
     set((s) => ({ sessions: { ...s.sessions, [convId]: mapped } }))
     return mapped
   }
@@ -1022,12 +1179,7 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  after every mutation; fire-and-forget — state is the UI's source of truth,
    *  the file is the persisted copy. */
   function persistWs(): void {
-    const s = get()
-    void saveWorkspaceStore({
-      workspaces: s.workspaces,
-      convWorkspace: s.convWorkspace,
-      windows: [windowRecordOf(s)],
-    })
+    void saveWindowStore({ windows: [windowRecordOf(get())] })
   }
 
   /** Shared rollback for 重新发送/编辑重发/重新生成: pull a fresh transcript,
@@ -1090,6 +1242,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     shellCmdDraft: null,
     lightbox: null,
     convSessionKeys: {},
+    convSeqs: {},
     // Empty until hydrateWorkspaceStore() loads ~/.xihe-desktop/workspaces.json
     // on app mount (file IO is async, so the store can't seed synchronously).
     workspaces: [],
@@ -1220,7 +1373,14 @@ export const useStore = create<DesktopState>()((set, get) => {
         const workdir = wsId
           ? get().workspaces.find((w) => w.id === wsId)?.workdir
           : undefined
-        const sent = stream.sendTurn(convId, text, workdir, plan || undefined, regenerate || undefined, attachments?.length ? attachments : undefined)
+        // Event routing is attach-driven (CQRS): subscribe this conv's event
+        // stream BEFORE the send — turn events arrive on the stream socket,
+        // the control socket only carries the command.
+        stream.attach(convId, get().convSessionKeys[convId])
+        localInflight.add(convId)
+        const sent = stream.sendTurn(convId, text, get().convSessionKeys[convId],
+          workdir, plan || undefined, regenerate || undefined,
+          attachments?.length ? attachments : undefined)
         if (sent) {
           // First send creates the session server-side → mark synced so a later
           // delete knows to delete it there (not just locally).
@@ -1235,6 +1395,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         // replaced, never nulled, so it stays truthy) → fall through to the
         // error branch instead of spinning forever.
       }
+      localInflight.delete(convId)
       // Not connected to serve — no mock fallback. Mark the pending bubble as
       // an error so the user sees the message didn't go through.
       set((s) => ({
@@ -1278,7 +1439,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       const convId = get().activeConvId
       if (!convId) return
       if (!stream) return
-      stream.interrupt(convId)
+      stream.interrupt(convId, get().convSessionKeys[convId])
       // Optimistic: show "正在停止…" right away so the click feels responsive.
       // Authoritative state arrives with `complete` (interrupted badge if the
       // turn really stopped, normal finalize if it finished first).
@@ -1289,7 +1450,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       const convId = get().activeConvId
       if (!convId) return
       if (!stream) return
-      stream.steer(convId, text)
+      stream.steer(convId, text, get().convSessionKeys[convId])
       // serve injects the steer into the running turn silently (no WS event
       // back), so echo it into the turn's trace so the user sees their redirect
       // landed — in arrival order relative to tools/thoughts.
@@ -1304,7 +1465,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       const convId = get().activeConvId
       if (!convId) return
       if (!stream) return
-      stream.approve(convId, id, approved, always)
+      stream.approve(convId, id, approved, always, get().convSessionKeys[convId])
       // Optimistic settle so the buttons react instantly; the server's
       // approval_resolved for our own click is a no-op (status already set).
       patchPending(convId, (m) => {
@@ -1319,7 +1480,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       const text = answer.trim()
       if (!convId || !text) return
       if (!stream) return
-      stream.answerClarify(convId, id, text)
+      stream.answerClarify(convId, id, text, get().convSessionKeys[convId])
       patchPending(convId, (m) => {
         const cl = m.pendingClarify
         if (!cl || cl.id !== id || cl.status !== 'pending') return m
@@ -1328,30 +1489,56 @@ export const useStore = create<DesktopState>()((set, get) => {
     },
 
     newConversation: () => {
-      // Reuse the active conversation if it's still a blank, unsent "新对话" —
-      // avoids a stack of identical empty entries from repeated clicks.
+      // Blank reuse guard: an active blank conversation just created (its
+      // creation call already landed) prevents stacking empty entries.
       const cur = get().conversations.find((c) => c.id === get().activeConvId)
-      if (cur && !cur.synced && (get().sessions[cur.id] ?? []).length === 0) return
-      const convId = 'desktop-' + uid()
+      if (cur && (get().sessions[cur.id] ?? []).length === 0) return
+      void get().newConversationAsync()
+    },
+
+    newConversationAsync: async (opts?: { workspaceId?: string; cwd?: string }) => {
+      // The server is the sole issuer of session_keys — create the
+      // conversation there, then insert it locally keyed by the key's tail.
+      // The workspace binding rides the create body (server-side binding).
+      const created = await createConversation(opts?.workspaceId || opts?.cwd
+        ? {
+            workspace_id: opts?.workspaceId || undefined,
+            cwd: opts?.cwd || undefined,
+          }
+        : undefined)
+      if (!created) return null
+      const convId = created.session_key
       set((s) => ({
-        conversations: [{ id: convId, title: '新对话' }, ...s.conversations],
+        conversations: [{ id: convId, title: created.title || '新对话', synced: true },
+          ...s.conversations],
         activeConvId: convId,
         sessions: { ...s.sessions, [convId]: [] },
+        convSessionKeys: { ...s.convSessionKeys, [convId]: created.session_key },
       }))
       trimSessions()
+      return convId
     },
 
     selectConversation: (convId) => {
       set({ activeConvId: convId })
-      // First open → full load. Already cached → render the cache immediately,
-      // then silently refetch in the background (cron pushes / cross-window
-      // changes land in DB while the user is elsewhere). refetchConv's streaming
-      // guard skips the replace for conversations mid-turn.
-      if (convId in get().sessions) {
-        void refetchConv(convId)
-      } else {
-        void loadActiveHistory()
-      }
+      // View = subscribe: opening a conversation attaches its event stream so
+      // turns started from ANY endpoint (bridge chat, cron) stream here live —
+      // attach-driven routing only delivers to subscribers. The attach ALSO
+      // mid-turn-subscribes: events already flowing arrive BEFORE the
+      // transcript refetch lands — patchPending's fallback bubble would then
+      // render thinking ABOVE the still-unfetched user row. Defer the attach
+      // until the history load settles so the user row exists first.
+      void (async () => {
+        if (convId in get().sessions) {
+          await refetchConv(convId)
+        } else {
+          await loadActiveHistory()
+        }
+        stream?.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
+        // Mid-turn subscribe: events before this attach REPLAY from our last
+        // seq — the
+        // running turn's tail replays via the next refetch on complete.
+      })()
     },
 
     resetConversation: async (convId) => {
@@ -1376,7 +1563,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (wasActive) {
         const list = get().sessions[convId] ?? []
         if (list.some((m) => m.role === 'assistant' && m.pending) && stream) {
-          stream.interrupt(convId)
+          stream.interrupt(convId, get().convSessionKeys[convId])
         }
       }
       const conv = get().conversations.find((c) => c.id === convId)
@@ -1495,6 +1682,9 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
       set((s) => ({ workspaces: [...s.workspaces, ws] }))
       persistWs()
+      // Announce to serve — the server is the durable home (upsert by id;
+      // cross-endpoint identity is the id, not the local file).
+      if (get().serveConnected) void upsertWorkspace(ws)
     },
 
     removeWorkspace: (id) => {
@@ -1508,8 +1698,22 @@ export const useStore = create<DesktopState>()((set, get) => {
           if (wid !== id) convWorkspace[cid] = wid
         }
         return { workspaces, convWorkspace }
+        // (serve-side delete follows; conversations keep dangling bindings
+        // client-side but the server rows' workspace_id were cleared above)
       })
       persistWs()
+      // Mirror the removal on serve: delete the registry row and clear the
+      // server-side bindings of its conversations (they fall back to 通用).
+      if (get().serveConnected) {
+        const bound = Object.entries(get().convWorkspace)
+          .filter(([, wid]) => wid === id)
+          .map(([cid]) => cid)
+        void deleteWorkspace(id)
+        for (const cid of bound) {
+          const key = get().convSessionKeys[cid] ?? cid
+          void setConvWorkspace(key, null)
+        }
+      }
     },
 
     bindConversationWorkspace: (convId, workspaceId) => {
@@ -1522,12 +1726,17 @@ export const useStore = create<DesktopState>()((set, get) => {
         return { convWorkspace }
       })
       persistWs()
+      // Server is the durable home of the binding — mirror the rebind.
+      if (get().serveConnected) {
+        const key = get().convSessionKeys[convId] ?? convId
+        void setConvWorkspace(key, workspaceId)
+      }
     },
 
     // Advanced path: always open a FRESH conversation bound to this workspace,
     // and land on the chat tab. Unlike newConversation it always binds — this
     // is the workspace fast path (also the "新对话" button inside workspace view).
-    openConversationInWorkspace: (workspaceId) => {
+    openConversationInWorkspace: async (workspaceId) => {
       if (!get().workspaces.some((w) => w.id === workspaceId)) return
       // Reuse the active conv if it's still a blank, unsent "新对话" already
       // bound to this workspace — avoids a stack of empty entries from repeated
@@ -1542,13 +1751,19 @@ export const useStore = create<DesktopState>()((set, get) => {
       ) {
         return
       }
-      const convId = 'desktop-' + uid()
+      // The server is the sole key issuer — POST /convs first with the
+      // workspace binding in the create body (server-side binding), then
+      // mirror locally. (A locally-minted tail id would make send frames
+      // keyless — serve rejects them, and events keyed by the full server
+      // key can never match the local pending bubble: the "stuck 正在思考"
+      // bug.)
+      const ws = get().workspaces.find((w) => w.id === workspaceId)
+      const convId = await get().newConversationAsync({
+        workspaceId, cwd: ws?.workdir })
+      if (!convId) return
       set((s) => ({
         activeTab: 'chat',
         convWorkspace: { ...s.convWorkspace, [convId]: workspaceId },
-        sessions: { ...s.sessions, [convId]: [] },
-        conversations: [{ id: convId, title: '新对话' }, ...s.conversations],
-        activeConvId: convId,
       }))
       persistWs()
     },
@@ -1585,7 +1800,9 @@ export const useStore = create<DesktopState>()((set, get) => {
     // scoped to, the conversation that was open, and each workspace's file
     // tabs (seeded as buckets; the swap subscription mounts the right one).
     hydrateWorkspaceStore: async () => {
-      const data = await loadWorkspaceStore()
+      // Window layout from the desktop-local file; the workspace registry and
+      // conversation bindings come from serve (syncConversations merges them).
+      const data = await loadWindowStore()
       const win = data.windows.find((w) => w.id === WINDOW_ID) ?? data.windows[0]
       restoredConvId = win?.convId ?? null
       const seeded: typeof tabBuckets = {}
@@ -1606,10 +1823,15 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
       tabBuckets = seeded
       const wsId = win?.workspaceId ?? null
-      const wsOk = wsId != null && data.workspaces.some((w) => w.id === wsId)
+      // The workspace registry comes from serve (its durable home); the local
+      // file no longer carries it. Offline → empty until serve connects.
+      const rows = await listWorkspaces()
+      const workspaces: Workspace[] = rows.map((r) => ({
+        id: r.id, name: r.name, workdir: r.workdir,
+      }))
+      const wsOk = wsId != null && workspaces.some((w) => w.id === wsId)
       set({
-        workspaces: data.workspaces,
-        convWorkspace: data.convWorkspace,
+        workspaces,
         activeWorkspaceId: wsOk ? wsId : null,
       })
       // Remount the current key's bucket: the swap subscription may have
@@ -1726,6 +1948,17 @@ export const useStore = create<DesktopState>()((set, get) => {
           serveModel: health.model,
         })
         void openStream()
+        // The workspace registry was empty while serve was down (hydrate ran
+        // pre-connect) — refill it now; workspaces live on serve.
+        void listWorkspaces().then((rows) => {
+          if (rows.length) {
+            set({
+              workspaces: rows.map((r) => ({
+                id: r.id, name: r.name, workdir: r.workdir,
+              })),
+            })
+          }
+        })
         // Sync the conversation list first (it may auto-select a conv when
         // none is active), THEN load that conv's history — firing both
         // concurrently makes load bail on the pre-sync null activeConvId and
@@ -1784,9 +2017,7 @@ useStore.subscribe((s, prev) => {
   if (viewPersistTimer) clearTimeout(viewPersistTimer)
   viewPersistTimer = setTimeout(() => {
     const st = useStore.getState()
-    void saveWorkspaceStore({
-      workspaces: st.workspaces,
-      convWorkspace: st.convWorkspace,
+    void saveWindowStore({
       windows: [windowRecordOf(st)],
     })
   }, 400)

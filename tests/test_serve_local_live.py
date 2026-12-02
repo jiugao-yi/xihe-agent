@@ -1,4 +1,4 @@
-"""serve local-live endpoints (gateway/serve/terminal.py): the agent channel
+"""serve local-live endpoints (serve/terminal.py): the agent channel
 registry's list + read-only per-channel WS stream, through aiohttp's
 TestClient.
 
@@ -9,7 +9,7 @@ a module singleton — tests use fresh session keys instead of assuming empty.
 import asyncio
 import json
 
-from gateway.serve import terminal as sr
+from serve import terminal as sr
 from core.services import local_tap as _local_tap
 
 

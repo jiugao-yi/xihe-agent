@@ -98,7 +98,7 @@ def test_put_specialist_rejects_bundled_content_edit(tmp_path, monkeypatch):
     import json as _json
     from types import SimpleNamespace
 
-    from gateway.serve import ServeApp
+    from serve import ServeApp
     from tests.test_serve_first_run import FakeCtx
 
     import tools.specialist_agent_tool as sat_mod

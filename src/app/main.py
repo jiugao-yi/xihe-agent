@@ -20,7 +20,9 @@ Usage:
 import argparse
 from core.session import trace_store
 import logging
+import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -31,12 +33,16 @@ from core.version import VERSION
 
 
 def cmd_chat(args):
+    if getattr(args, "restart_serve", False):
+        _restart_serve_if_running()
     from cli.cli import run_chat
     return run_chat(args)
 
 
 def cmd_gateway(args):
-    from gateway import run_gateway
+    if getattr(args, "restart_serve", False):
+        _restart_serve_if_running()
+    from gateway.run import run_gateway
     return run_gateway(args)
 
 
@@ -156,9 +162,9 @@ def cmd_serve(args):
     """Run xihe as an HTTP+WebSocket service.
 
     Same agent core as chat/gateway, fronted by aiohttp so the desktop (or any
-    external client) can drive it over a neutral protocol. See gateway/serve/.
+    external client) can drive it over a neutral protocol. See serve/.
     """
-    from gateway.serve import run_serve
+    from serve import run_serve
     # Seed BEFORE load: on first start the template (with its toolsets roster)
     # must exist when load_config reads, else serve comes up with zero tools
     # and built-in defaults until the next restart.
@@ -184,6 +190,50 @@ def _add_config_arg(parser, suppress=False):
     )
 
 
+def _restart_serve_if_running():
+    """Kill a reachable xihe serve so this process re-spawns it with fresh
+    code. Only kills something the /health probe confirms IS xihe (never an
+    unknown squatter on the port); waits for the port to free afterwards."""
+    import asyncio
+    import subprocess
+    import urllib.request
+    from core.protocols.serve_client import probe
+
+    url = "http://127.0.0.1:7788"
+    try:
+        if not asyncio.run(probe(url)):
+            return
+        # confirm it's xihe, not an unrelated process on the port
+        with urllib.request.urlopen(url + "/health", timeout=2) as r:
+            body = json.loads(r.read())
+        if body.get("mode") != "serve":
+            return
+    except Exception:
+        return
+    # find the PID owning the port and tree-kill it
+    try:
+        # netstat on zh-CN Windows emits GBK bytes — text=True would decode
+        # as utf-8 and blow up; decode explicitly.
+        raw = subprocess.check_output(["netstat", "-ano"])
+        out = raw.decode("gbk", errors="replace").splitlines()
+        pids = {ln.split()[-1] for ln in out
+                if ":7788" in ln and "LISTENING" in ln}
+        for pid in pids:
+            subprocess.run(["taskkill", "/PID", pid, "/T", "/F"],
+                           capture_output=True)
+            print(f"xihe: stopped serve (pid {pid}); respawning with fresh code")
+    except Exception as e:
+        print(f"xihe: serve restart kill failed: {e}", file=sys.stderr)
+    # wait for the port to free (a racing bind would double-spawn)
+    for _ in range(50):
+        try:
+            if not asyncio.run(probe(url, timeout=0.5)):
+                return
+        except Exception:
+            return
+        time.sleep(0.2)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="xihe",
@@ -196,6 +246,10 @@ def main():
 
     p_chat = sub.add_parser("chat", help="Interactive chat (default)")
     _add_config_arg(p_chat, suppress=True)
+    p_chat.add_argument("--no-restart-serve", dest="restart_serve",
+                        action="store_false", default=True,
+                        help="Do NOT restart a running serve (default: restart "
+                             "it so new code takes effect)")
     p_chat.add_argument("-q", "--query", help="Single query (non-interactive)")
     p_chat.add_argument("-s", "--session", default=None, help="Session key")
     p_chat.add_argument("-r", "--resume", action="store_true",
@@ -203,6 +257,10 @@ def main():
     p_chat.set_defaults(func=cmd_chat)
 
     p_gw = sub.add_parser("gateway", help="Run messaging gateway")
+    p_gw.add_argument("--no-restart-serve", dest="restart_serve",
+                      action="store_false", default=True,
+                      help="Do NOT restart a running serve (default: restart "
+                           "it so new code takes effect)")
     _add_config_arg(p_gw, suppress=True)
     p_gw.add_argument("--platform", default=None, help="Platform (default: from config)")
     p_gw.set_defaults(func=cmd_gateway)

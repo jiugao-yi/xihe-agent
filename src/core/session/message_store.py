@@ -374,6 +374,38 @@ def set_last_assistant_usage(session_id: str, usage: dict) -> None:
     get_db().commit()
 
 
+def append_message_with_attachments(session_key: str, role: str,
+                                    content: "str | None",
+                                    attachments: list) -> "str | None":
+    """Append a row AND write its attachments meta in one call — for
+    pushed rows (delivery-channel landings) that never pass through the
+    agent loop's _persist_messages. Key-direct; returns the row id, or
+    None when the session doesn't exist."""
+    from core.session import session_store
+    entry = session_store.get_entry(str(session_key))
+    if entry is None:
+        return None
+    session_id = entry.session_id
+    now = _now()
+    mid = uuid.uuid4().hex
+    db = get_db()
+    with db.transaction():
+        db.execute(
+            "INSERT INTO messages (id, session_id, role, content, ord, created_at, session_key) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (mid, session_id, role, content, _next_ord(session_id), now,
+             str(session_key)))
+        db.execute(
+            "INSERT INTO message_meta (message_id, attachments, created_at) "
+            "VALUES (?, ?, ?)",
+            (mid, json.dumps(attachments, ensure_ascii=False), now))
+    db.execute(
+        "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
+        (now, session_id))
+    db.commit()
+    return mid
+
+
 # ---- context compactions (the L1 compression records) ----
 
 def add_compaction(session_id: str, head_end_id: str,

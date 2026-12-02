@@ -1,33 +1,96 @@
-"""L1 — pending media buckets: concurrent turns never take each other's media.
+"""L1 — delivery infrastructure: channel registration + chat routing.
 
-Regression for the cross-chat misdelivery bug: the pending queue used to be
-one process-wide list, so whichever conversation's turn ended first drained
-the other's queued images/files into its own chat. Buckets are keyed by
-chat_id (the delivery target) so delegate/specialist children — whose session
-key differs from the parent conversation — still deliver into the parent's
-chat bucket that the end-of-turn drain reads.
+The send tools are a thin face over core.protocols.delivery (this is the
+backbone); these tests pin its routing contract: bound chats route to
+their owning channel, unbound chats fall back to the sole channel, no
+channel → explicit failure. The gateway-era pending-media bucket was
+deleted with the old bot — "current chat" delivers immediately through
+the same routing.
 """
-from tools.send_message_tool import _queue_pending_media, get_pending_media
+import pytest
+
+from core.protocols import delivery
 
 
-def test_buckets_are_per_conversation():
-    _queue_pending_media("chat-a", {"type": "image", "path": "/a.png"})
-    _queue_pending_media("chat-b", {"type": "file", "path": "/b.pdf"})
+class _FakeChannel:
+    def __init__(self, name, supports_media=True):
+        self.name = name
+        self.supports_media = supports_media
+        self.sent = []
 
-    # chat-b's turn ends first: it drains ONLY its own bucket
-    assert get_pending_media("chat-b") == [{"type": "file", "path": "/b.pdf"}]
-    assert get_pending_media("chat-a") == [{"type": "image", "path": "/a.png"}]
-    # drain is destructive
-    assert get_pending_media("chat-a") == []
-
-
-def test_child_session_shares_parent_conversation_bucket():
-    # a delegate child queues via the parent conversation's chat_id (its own
-    # session_key differs, but the delivery target chat is the parent's)
-    _queue_pending_media("chat-parent", {"type": "image", "path": "/kid.png"})
-    assert get_pending_media("chat-parent") == [{"type": "image", "path": "/kid.png"}]
+    async def send(self, chat_id, message, **kw):
+        self.sent.append(("text", chat_id, message))
+        return True
 
 
-def test_no_chat_id_falls_into_default_bucket():
-    _queue_pending_media("", {"type": "file", "path": "/x.pdf"})
-    assert get_pending_media("") == [{"type": "file", "path": "/x.pdf"}]
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    with delivery._channels_lock:
+        delivery._channels.clear()
+    yield
+    with delivery._channels_lock:
+        delivery._channels.clear()
+
+
+def test_registration_and_single_channel_fallback():
+    ch = _FakeChannel("serve")
+    delivery.register_channel("serve", ch)
+    assert delivery.has_channel()
+    # unbound chat + sole channel → routes there
+    assert delivery.channel_for_chat("any-chat") is ch
+
+
+def test_bound_chat_routes_to_owning_channel():
+    wecom = _FakeChannel("wecom")
+    serve = _FakeChannel("serve")
+    delivery.register_channel("wecom", wecom)
+    delivery.register_channel("serve", serve)
+    from core.session import conv_bindings
+    conv_bindings.set_binding("wecom", "chatA", "agent:main:cli:dm:work")
+    assert delivery.channel_for_chat("chatA") is wecom
+    assert delivery.channel_for_chat("other") is None  # two channels, no owner
+    conv_bindings.set_binding("wecom", "chatA", None)
+
+
+def test_deliver_routes_and_reports():
+    ch = _FakeChannel("serve")
+    delivery.register_channel("serve", ch)
+    ok, error = delivery.deliver("chat1", "text", message="hello")
+    assert ok and error is None
+    assert ch.sent == [("text", "chat1", "hello")]
+
+
+def test_deliver_without_channel_fails_explicitly():
+    ok, error = delivery.deliver("chat1", "text", message="x")
+    assert not ok and "No delivery channel" in error
+
+
+def test_deliver_missing_capability():
+    class _TextOnly:
+        supports_media = False
+
+        async def send(self, chat_id, message, **kw):
+            return True
+
+    delivery.register_channel("serve", _TextOnly())
+    ok, error = delivery.deliver("chat1", "image", image_path="/x.png")
+    assert not ok and "does not support" in error
+
+
+def test_deliver_to_chat_routes_by_platform_name():
+    """cron 语义：显式 (platform, chat_id) 按注册名路由；未注册 → 失败。"""
+    wecom, serve = _FakeChannel("wecom"), _FakeChannel("serve")
+    delivery.register_channel("wecom", wecom)
+    delivery.register_channel("serve", serve)
+    ok, error = delivery.deliver_to_chat("wecom", "g1", "text", message="m")
+    assert ok and error is None
+    assert wecom.sent == [("text", "g1", "m")]
+    assert serve.sent == []
+    ok, error = delivery.deliver_to_chat("feishu", "f1", "text", message="m")
+    assert not ok and "No channel registered" in error
+
+
+def test_media_capability_flag():
+    delivery.register_channel("serve", _FakeChannel("serve", supports_media=False))
+    assert delivery.has_channel()
+    assert not delivery.channel_supports_media()

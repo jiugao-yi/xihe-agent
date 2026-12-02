@@ -247,8 +247,7 @@ class XiheAgent:
         # never gains foldable material from tool-row growth.
         self._compress_noop_count = 0
 
-    def _build_system_prompt(self, platform: str = "",
-                             session_key: str | None = None) -> str:
+    def _build_system_prompt(self, session_key: str | None = None) -> str:
         """Build system prompt from modular layers."""
         from core.agent.prompts import build_system_prompt
 
@@ -285,7 +284,6 @@ class XiheAgent:
         # assembly are specialist agents, which need the guidance layers that
         # match their own tools.
         prompt = build_system_prompt(
-            platform=platform,
             identity_override=self.identity_override,
             available_tools=available_tools,
             skills_allowed=self.skills_allowed,
@@ -772,15 +770,23 @@ class XiheAgent:
         messages.insert(len(messages) - 1, hint)
         return messages
 
-    def chat(self, source: SessionSource, user_message: str,
+    def chat(self, user_message: str,
+             source: SessionSource | None = None,
+             session_key: str | None = None,
              callbacks: TurnCallbacks | None = None,
              max_iterations: int | None = None,
              approval_key: str | None = None,
              plan_mode: bool = False,
              turn_layer: str | None = None,
              attachments: list | None = None,
-             turn_id: str | None = None) -> str:
+             turn_id: str | None = None,
+             session_kind: str | None = None) -> str:
         """Run a full conversation turn and return the final response.
+
+        Conversation addressing: ``session_key`` (key-direct — the endpoint
+        already resolved the conversation; nothing is derived or stored from
+        a source) or ``source`` (natural derivation, builds the key). Exactly
+        one of the two is required.
 
         Thin entry: arms the plan-mode roster swap, then runs _chat_turn (the
         turn body — context preparation, the tool-call loop, finalize). The
@@ -792,6 +798,16 @@ class XiheAgent:
         caller's WS-level turn identity (serve); absent → generated here so
         CLI/gateway/cron turns are traceable too.
         """
+        if not session_key and source is not None:
+            session_key = session_store.build_key(source)
+        if not session_key:
+            raise ValueError("chat() needs session_key or source")
+        # Who this conversation belongs to: the CALLER declares it (the
+        # entrypoint knows why the turn runs); a subagent's chat defaults to
+        # subagent kind; the key shape is only the last-resort fallback.
+        self._session_kind = (session_kind
+                              or ("subagent" if self.is_subagent else None)
+                              or session_store.session_kind(session_key))
         self._turn_layer = PLAN_MODE_LAYER if plan_mode else turn_layer
         if plan_mode:
             saved_toolsets = self.enabled_toolsets
@@ -803,7 +819,7 @@ class XiheAgent:
         self._trace = trace
         try:
             final = self._chat_turn(
-                source, user_message,
+                session_key, user_message,
                 callbacks=cb,
                 max_iterations=max_iterations,
                 approval_key=approval_key,
@@ -811,7 +827,7 @@ class XiheAgent:
             # Trigger automatic memory extraction (background, non-blocking).
             # Sub-agents don't extract (they share the parent's session).
             if not self.is_subagent and self._last_exit_reason == "completed":
-                self._maybe_extract_memory(source)
+                self._maybe_extract_memory(session_key)
             return final
         finally:
             self._turn_layer = None
@@ -882,8 +898,8 @@ class XiheAgent:
             except Exception:
                 logger.warning("turn_complete callback failed", exc_info=True)
 
-    def _chat_turn(self, source: SessionSource, user_message: str,
-                   callbacks: TurnCallbacks,
+    def _chat_turn(self, session_key: str, user_message: str,
+                   callbacks: TurnCallbacks | None = None,
                    max_iterations: int | None = None,
                    approval_key: str | None = None,
                    attachments: list | None = None) -> str:
@@ -913,8 +929,8 @@ class XiheAgent:
         if cb.clarify_result is not None:
             self._clarify_shared["result_cb"] = cb.clarify_result
 
-        session_id = session_store.get_or_create_session(source)
-        session_key = session_store.build_key(source)
+        session_id = session_store.get_or_create_session_by_key(
+            session_key, kind=self._session_kind)
         if self._trace is not None:
             self._trace.session_key = session_key
             self._trace.session_id = session_id
@@ -938,10 +954,7 @@ class XiheAgent:
         effective_model = self._effective_model(session_key)
 
         _tool_context = {
-            "chat_id": source.chat_id,
-            "platform": source.platform,
             "session_key": session_key,
-            "user_id": source.user_id or "",
             # Per-dispatch sink for delegation child pointers: _dispatch_tools
             # refreshes it before each tool call and attaches the collected
             # list to that call's tool row (→ message_meta.children).
@@ -988,7 +1001,7 @@ class XiheAgent:
             # timestamps) is what keeps provider-side prefix caching hitting —
             # freezing the text in the session row was a stronger guarantee
             # than needed and pinned stale prompts.
-            system_prompt = self._build_system_prompt(source.platform, session_key)
+            system_prompt = self._build_system_prompt(session_key)
         # system prompt is never persisted (rebuilt per turn) — always insert
         # at the head of the in-memory list here.
         messages.insert(0, {"role": "system", "content": system_prompt})
@@ -1021,7 +1034,7 @@ class XiheAgent:
             # Turn-scoped layers (plan/regenerate) are NOT baked in here —
             # they re-inject at the API boundary.
             if not self.system_prompt_override:
-                new_prompt = self._build_system_prompt(source.platform, session_key)
+                new_prompt = self._build_system_prompt(session_key)
                 if messages and messages[0].get("role") == "system":
                     messages[0]["content"] = new_prompt
 
@@ -1057,7 +1070,7 @@ class XiheAgent:
                 subagent=self.is_subagent,
             )
             
-            if source.platform == "cron":
+            if session_key.startswith("agent:main:cron:"):
                 from core.services.scheduler import is_session_cancelled, clear_cancel_flag
                 if is_session_cancelled(session_key):
                     clear_cancel_flag(session_key)
@@ -1108,6 +1121,14 @@ class XiheAgent:
             except Exception as e:
                 if _mspan is not None:
                     self._trace.close_span(_mspan, error=str(e)[:300])
+                # A user interrupt mid-stream can surface here as a transport
+                # error (the aborted connection) — check the flag BEFORE
+                # settling on api_error, or a manually stopped turn gets
+                # labeled as an API failure in the trace/history.
+                if self._check_interrupt():
+                    self._persist_messages(session_id, messages)
+                    self._last_exit_reason = "interrupted"
+                    return ""
                 logger.error("API call failed: %s", e)
                 self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_error"
@@ -1238,7 +1259,7 @@ class XiheAgent:
                         # Strip stale budget warnings from compressed history
                         _strip_budget_warnings(messages)
                         if not self.system_prompt_override:
-                            new_prompt = self._build_system_prompt(source.platform, session_key)
+                            new_prompt = self._build_system_prompt(session_key)
                             if messages and messages[0].get("role") == "system":
                                 messages[0]["content"] = new_prompt
             else:
@@ -1828,7 +1849,7 @@ class XiheAgent:
         except Exception:
             pass
 
-    def _maybe_extract_memory(self, source: SessionSource) -> None:
+    def _maybe_extract_memory(self, session_key: str) -> None:
         """Trigger automatic memory extraction if this turn hits the interval
         (or the user explicitly asked to remember something).
 
@@ -1846,7 +1867,7 @@ class XiheAgent:
 
         try:
             from core.services.memory_extract import EXPLICIT_KEYWORDS
-            session_id = session_store.get_or_create_session(source)
+            session_id = session_store.get_or_create_session_by_key(session_key)
             count = message_store.count_user_turns(session_id)
             if count == 0:
                 return
@@ -1859,7 +1880,7 @@ class XiheAgent:
             return
 
         logger.info("memory extraction triggered (session=%s, turn=%d, explicit=%s)",
-                    source.chat_id, count, is_explicit)
+                    session_key, count, is_explicit)
 
         def _bg():
             try:

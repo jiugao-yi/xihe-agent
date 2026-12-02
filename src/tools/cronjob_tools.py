@@ -59,14 +59,21 @@ def _create_job(args: dict, **kw) -> str:
     if parsed_schedule["kind"] == "once" and repeat is None:
         repeat = 1
 
-    # Resolve origin (where the job was created)
+    # Resolve origin (the conversation's CURRENT chat — same semantics as
+    # delivery.deliver_to_conversation): a conv_bindings entry names the
+    # owning platform + chat; hub-native conversations land on the serve
+    # channel addressed by session_key.
     context = kw.get("context", {}) or {}
     origin = None
-    if context.get("chat_id") and context.get("platform"):
-        origin = {
-            "platform": context["platform"],
-            "chat_id": context["chat_id"],
-        }
+    session_key = str(context.get("session_key") or "")
+    if session_key:
+        from core.session import conv_bindings
+        row = conv_bindings.find_binding_by_session(session_key)
+        if row is not None:
+            origin = {"platform": row["platform"],
+                      "chat_id": str(row["chat_id"])}
+        else:
+            origin = {"platform": "serve", "chat_id": session_key}
 
     # Default delivery: origin if available, else local
     if deliver == "origin" and not origin:
