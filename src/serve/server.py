@@ -175,6 +175,11 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
         logger.warning("serve: api_key not set — chat turns will fail until "
                        "config.yaml is filled in and serve is restarted")
 
+    from core.agent.mock_client import mock_enabled
+    if mock_enabled(config):
+        logger.warning("LLM mock mode ENABLED — all model responses are fake "
+                       "(scripts + reactive fallback)")
+
     shared_ctx = SharedContext(config)
     # One explicit process bootstrap (tools + MCP + specialists + cron; the
     # scheduler lock yields to a gateway on the same agent_home).
@@ -215,7 +220,7 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
 
     logger.info("xihe serve listening on http://%s:%d (platform=%s, toolsets=%s)",
                 host, port, _PLATFORM, shared_ctx.main_toolsets)
-    print(f"xihe serve → http://{host}:{port}\n"
+    banner = (f"xihe serve → http://{host}:{port}\n"
           f"  ws   /stream                              (send/interrupt → streaming events)\n"
           f"  get  /health /sessions /convs/{{conv_id}}/messages\n"
           f"  get  /mcp /skills /cron /specialists /store   (管理面板/商店)\n"
@@ -228,5 +233,9 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
           f"  post /browser/launch /browser/snap /browser/hide /browser/show /browser/release /browser/appearance /browser/restart\n"
           f"  put  /specialists/{{slug}}               (专家 agents 编辑)\n"
           f"  del  /specialists/{{slug}} /convs/{{conv_id}}")
+    if mock_enabled(config):
+        banner += (f"  ⚠ LLM mock 已启用 — 所有模型应答均为假数据（脚本+兜底），"
+                   f"勿用于真实任务\n")
+    print(banner)
     web.run_app(aio, host=host, port=port, print=None,
                 access_log_class=_ServeAccessLogger)

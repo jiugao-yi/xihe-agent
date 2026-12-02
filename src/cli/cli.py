@@ -1185,6 +1185,11 @@ def run_chat(args):
               file=sys.stderr)
         return 1
 
+    from core.agent.mock_client import mock_enabled
+    if mock_enabled(config):
+        cprint("⚠ LLM mock 已启用 — 模型应答均为假数据（脚本+兜底），勿用于真实任务",
+               Ansi.YELLOW)
+
     setup_logging(level=logging.WARNING, also_file=True, file_level=logging.INFO,
                   log_file=AGENT_HOME / "cli.log")
     shared_ctx, agent = _build_cli_agent(config)

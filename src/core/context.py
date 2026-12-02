@@ -38,9 +38,13 @@ class SharedContext:
         from core.agent.compressor import ContextCompressor
 
         self.config = config
+        from core.agent.mock_client import mock_enabled
+        # Mock mode cuts aux off the network on purpose: with the dummy
+        # credentials a mock instance config carries, a real aux client would
+        # burn a network timeout on every compression/title/vision call.
         self.aux = AuxiliaryClient(
             base_url=config.get("base_url"),
-            api_key=config.get("api_key"),
+            api_key=None if mock_enabled(config) else config.get("api_key"),
             model=config.get("model"),
             config=config,
         )
@@ -57,7 +61,10 @@ class SharedContext:
         # SharedContext startup. httpx.Client is thread-safe, so one instance
         # serves all concurrent turns.
         self.llm_client = None
-        if config.get("api_key"):
+        from core.agent.mock_client import MockChatClient, mock_enabled
+        if mock_enabled(config):
+            self.llm_client = MockChatClient(config)
+        elif config.get("api_key"):
             import httpx
             from openai import OpenAI
             from core.support.llm_payload_log import llm_http_client

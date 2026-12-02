@@ -223,7 +223,7 @@ def _parse_config_file(config_path: str) -> dict:
                             "delegation", "external_agents",
                             "approvals", "clarify", "kbs", "specialists", "store",
                             "memory", "logging", "web", "browser", "cli",
-                            "redact", "trace"):
+                            "redact", "trace", "mock"):
                 if section in cfg and isinstance(cfg[section], dict):
                     config[section] = cfg[section]
             if "mcp_servers" in cfg and isinstance(cfg["mcp_servers"], dict):
@@ -235,7 +235,7 @@ def _parse_config_file(config_path: str) -> dict:
                     "delegation", "external_agents",
                     "mcp_servers", "approvals", "clarify", "kbs", "specialists", "store",
                     "memory", "logging", "web", "browser", "cli",
-                    "redact", "trace"):
+                    "redact", "trace", "mock"):
         config.setdefault(section, {})
     return config
 

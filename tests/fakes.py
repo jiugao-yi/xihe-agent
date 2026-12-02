@@ -11,25 +11,15 @@ Mimics the *exact* attributes ``core/agent.py`` reads from the SDK
 Built with ``types.SimpleNamespace`` — zero SDK dependency, no network. A
 scripted list of turns drives the agent loop so invariants (max_iterations,
 tool dispatch) are reproducible without a real model.
+
+Response-shape builders live in ``core.agent.mock_client`` (the runtime mock
+uses the same shapes, so the two can never drift).
 """
 from types import SimpleNamespace
 
-
-def _tool_call_ns(tc: dict) -> SimpleNamespace:
-    """Non-streaming tool_call object: loop reads .id / .function.name / .function.arguments."""
-    return SimpleNamespace(
-        id=tc["id"],
-        function=SimpleNamespace(name=tc["name"], arguments=tc.get("arguments", "{}")),
-    )
-
-
-def _tool_call_delta_ns(tc: dict, index: int) -> SimpleNamespace:
-    """Streaming tool_call delta: loop accumulates by .index, reads .id / .function.*."""
-    return SimpleNamespace(
-        index=index,
-        id=tc["id"],
-        function=SimpleNamespace(name=tc["name"], arguments=tc.get("arguments", "{}")),
-    )
+from core.agent.mock_client import tool_call_ns as _tool_call_ns
+from core.agent.mock_client import tool_call_delta_ns as _tool_call_delta_ns
+from core.agent.mock_client import usage_ns
 
 
 class FakeChatClient:
@@ -80,7 +70,7 @@ class FakeChatClient:
         turn = self._next_turn()
         content = turn.get("content")
         tcs = turn.get("tool_calls")
-        usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5)
+        usage = usage_ns()
 
         if kwargs.get("stream"):
             return self._build_stream(content, tcs, usage)

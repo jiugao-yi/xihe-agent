@@ -89,6 +89,11 @@ def run_gateway(args):
     setup_logging(level=logging.INFO, also_file=True,
                   log_file=AGENT_HOME / "agent-gateway.log")
 
+    from core.agent.mock_client import mock_enabled
+    if mock_enabled(config):
+        logger.warning("LLM mock mode ENABLED — all model responses are fake "
+                       "(scripts + reactive fallback)")
+
     platform_name = getattr(args, "platform", None) or \
         config.get("platform", "wecom")
     platform_config = (config.get("platforms") or {}).get(platform_name, {})

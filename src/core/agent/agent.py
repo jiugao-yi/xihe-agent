@@ -30,6 +30,22 @@ from core.support.pools import DISPATCH_POOL_SIZE, get_dispatch_pool, new_marked
 
 logger = logging.getLogger(__name__)
 
+
+def _default_llm_client(config: dict) -> Any:
+    """Client used when none is injected — mock mode wins over real credentials.
+
+    Mock must be honored here (not only in SharedContext) because delegate and
+    specialist children construct XiheAgent without ``llm_client``."""
+    from core.agent.mock_client import MockChatClient, mock_enabled
+    if mock_enabled(config):
+        return MockChatClient(config)
+    return OpenAI(
+        api_key=config.get("api_key"),
+        base_url=config.get("base_url"),
+        timeout=httpx.Timeout(120.0, connect=10.0),
+        http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
+    )
+
 @dataclass
 class TurnCallbacks:
     """The UI-facing callbacks a mode hands to ``XiheAgent.chat``. All
@@ -113,13 +129,8 @@ class XiheAgent:
         from tools import load_all_tools
         load_all_tools()
         self.config = config or load_config()
-        # Injectable for tests (FakeChatClient); defaults to a real OpenAI client.
-        self.llm_client = llm_client or OpenAI(
-            api_key=self.config.get("api_key"),
-            base_url=self.config.get("base_url"),
-            timeout=httpx.Timeout(120.0, connect=10.0),
-            http_client=llm_http_client(httpx.Timeout(120.0, connect=10.0)),
-        )
+        # Injectable for tests (FakeChatClient); defaults per _default_llm_client.
+        self.llm_client = llm_client or _default_llm_client(self.config)
         self.model = self.config.get("model")
         self.max_iterations = int(self.config.get("max_iterations", 30))
         self.max_completion_tokens = self.config.get("max_completion_tokens")
@@ -162,9 +173,10 @@ class XiheAgent:
         self.cwd = Path(cwd).resolve() if cwd else None
 
         # Auxiliary client for tool-internal LLM calls (vision, compression, etc.)
+        from core.agent.mock_client import mock_enabled
         self.aux = shared_aux or AuxiliaryClient(
             base_url=self.config.get("base_url"),
-            api_key=self.config.get("api_key"),
+            api_key=None if mock_enabled(self.config) else self.config.get("api_key"),
             model=self.model,
             config=self.config,
         )

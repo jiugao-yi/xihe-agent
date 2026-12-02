@@ -268,4 +268,48 @@ logging:
 trace:
   timing_threshold_ms: 10000  # 默认 10s；设 0 关闭门控
 
+# LLM mock 模式 -----------------------------------------------------------------
+# 验证核心功能用：xihe chat / serve / gateway 正常跑（工具真执行、会话真落库、
+# WS 帧真推送），只有模型应答是假的——按脚本回放 + 自动应答兜底。_aux 侧通道
+# （自动标题/压缩/vision/TTS/记忆提炼）在此模式下自动降级。
+# 建议配 --config 实例隔离数据根（agent_home），凭据用假值即可过 api_key 门：
+#   api_key: mock-dummy-key
+#   base_url: http://127.0.0.1:9/v1
+#   agent_home: .xihe-agent-mock
+# ⚠ gateway 实例务必给 platforms.serve.url 换独立端口（如 7799）并显式先起
+#   `xihe --config <实例> serve --port 7799`——否则桥会探测并接管默认端口上
+#   已在跑的真 serve，mock 静默失效。
+# 已知限制：desktop 从默认配置 spawn serve（mock 要在默认 config.yaml 开）；
+# /models 发现与连通性检查仍打真接口（假凭据下报错，无碍）；剧本调 ask 规则
+# 工具时 CLI/桌面会等审批卡（headless 场景自动拒绝）——正是审批流验证路径。
+mock:
+  enabled: false
+  # scenarios 与 script_file 二选一，都设时 script_file 胜出。
+  # script_file 相对路径基于 agent_home，按文件 mtime 热加载（改剧本免重启）。
+  # script_file: mock-script.yaml
+  scenarios:
+    # match 对每轮最后一条用户消息做子串匹配（大小写不敏感；regex: true 时按
+    # 正则）。省略/空 match = 兜底场景，仅当其他场景都没命中时使用。
+    # turns 逐消费步进：每消耗一步追加一条 assistant 行；耗尽后走自动兜底
+    # （工具结果摘要 / 未匹配 echo）并收尾。tool_calls 缺 name 的条目载入即跳过。
+    - match: "创建文件"
+      turns:
+        - tool_calls:
+            - name: write_file
+              arguments: {path: "mock-demo.txt", content: "hello mock"}
+        - content: "已创建文件，工具返回：{tool_result}"
+    - match: "审批"
+      turns:
+        - tool_calls:
+            - name: write_file
+              arguments: {path: "needs-approval.txt", content: "x"}
+        - content: "写入完成"
+    # 占位符：{tool_result} / {user_message}（截 200 字）。arguments 可写 dict
+    # （自动转 JSON）或预序列化字符串（可故意截断以验证参数自愈路径）。
+    # reasoning 字段可选，验证思考增量通道。空 content 一律转自动兜底（空响应
+    # 会触发循环的 nudge 重试机器）。
+  stream_chunks: 3     # 流式 content 拆成的 delta 块数（桌面渐进渲染验证）
+  delay_ms: 0          # 每次调用前模拟的延迟（TTFT）
+  fallback_prefix: "[mock]"  # 兜底应答前缀，保证假输出一眼可辨
+
 
