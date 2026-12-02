@@ -35,7 +35,7 @@ from core.version import VERSION
 def cmd_chat(args):
     if getattr(args, "restart_serve", False):
         _restart_serve_if_running()
-    from cli.cli import run_chat
+    from gateway.cli.cli import run_chat
     return run_chat(args)
 
 
@@ -154,7 +154,7 @@ def cmd_trace(args):
 
 
 def cmd_doctor(args):
-    from cli.doctor import run_doctor
+    from gateway.cli.doctor import run_doctor
     return run_doctor(args)
 
 

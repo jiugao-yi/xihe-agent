@@ -19,11 +19,12 @@ try:
 except ImportError:  # aiohttp < 3.10 kept it in helpers
     from aiohttp.helpers import AccessLogger
 
-from serve import (admin, browser, conversations, knowledge, system,
+from serve import (admin, browser, commands, conversations, knowledge, system,
                               terminal, timing, platforms_admin, control)
 from serve._common import _PLATFORM
 from serve.admin import AdminMixin
 from serve.browser import BrowserMixin
+from serve.commands import CommandsMixin
 from serve.conversations import ChatMixin
 from serve.system import SystemMixin
 from serve.platforms_admin import PlatformsMixin
@@ -65,7 +66,8 @@ def _capabilities(toolsets) -> list[str]:
     return caps
 
 
-class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin, PlatformsMixin):
+class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin,
+               PlatformsMixin, CommandsMixin):
     """Mixin-composition shell: shared state only. Business behavior comes
     from the business mixins; _source/_turn_lock live on ChatMixin."""
 
@@ -210,6 +212,7 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     aio.router.add_route("OPTIONS", "/{tail:.*}", _options)
     system.add_routes(aio.router, app_obj)
     conversations.add_routes(aio.router, app_obj)
+    commands.add_routes(aio.router, app_obj)
     admin.add_routes(aio.router, app_obj)
     browser.add_routes(aio.router, app_obj)
     platforms_admin.add_routes(aio.router, app_obj)

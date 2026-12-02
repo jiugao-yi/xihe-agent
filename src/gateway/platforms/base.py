@@ -160,6 +160,15 @@ class BasePlatformAdapter(ABC):
         """Send a file. Default: not supported."""
         return SendResult(success=False, error="File sending not supported")
 
+    def build_card(self, spec: dict) -> "dict | None":
+        """Render a GENERIC interaction spec into this platform's card JSON.
+        Core/serve only ever produce specs — {kind: "approval", summary,
+        task_id} / {kind: "clarify", question, options, task_id} — platform
+        card construction lives HERE (the rendering layer). None = this
+        platform has no card face for the spec (caller falls back to text).
+        Default: no card support."""
+        return None
+
     @property
     def running(self) -> bool:
         return self._running

@@ -27,6 +27,15 @@ RECONNECT_BACKOFF = (1, 2, 5, 10, 30)
 HEARTBEAT_INTERVAL = 15
 
 
+def _card_spec_fallback_text(spec: dict) -> str:
+    """Text face of an interaction the platform can't render as a card."""
+    if spec.get("kind") == "clarify":
+        return f"{spec.get('question') or ''}\n（请直接回复文本）"
+    return ("⚠️ 需要人工确认\n"
+            f"{spec.get('summary') or ''}\n"
+            "回复 y 批准本次 / n 拒绝 / a 总是允许")
+
+
 class Bridge:
     """One platform bot ↔ serve hub connection.
 
@@ -249,30 +258,37 @@ class Bridge:
     async def _on_platform_message(self, event) -> None:
         """Translate a platform message into serve's ``bridge_send`` frame.
 
-        Slash commands are handled HERE (before the turn runs): they act on
-        the conversation directly and their reply is a plain send — the hub
-        never sees the command text. The chat's session_key is resolved HERE
-        — serve never sees platform/chat_id semantics, only the opaque
-        conversation key. Media rides the text (the agent's attachment
-        pipeline handles it)."""
+        Slash commands forward to the hub's POST /command — serve is the only
+        kernel holder, so turn_control / the tool registry / the scheduler
+        answers truthfully only there. A command the hub doesn't recognize
+        (handled:false) falls through to the agent as a normal message. The
+        chat's session_key is resolved HERE — serve never sees platform/
+        chat_id semantics, only the opaque conversation key (chat_id rides
+        the /command body only so /bind can bind it). Media rides the text
+        (the agent's attachment pipeline handles it)."""
         session_key = await self._resolve_session_key(event)
         if not session_key:
             return
         text = event.text or ""
-        # Slash commands (bridge-side /reset, /bind, …): resolve the key,
-        # run the command, send its reply straight to the chat.
         if text.startswith("/"):
-            from gateway.commands import handle_command
-            reply = handle_command(text, {
+            result = await self._post_command({
+                "command": text,
                 "session_key": session_key,
                 "chat_id": str(event.chat_id or ""),
                 "platform": self._adapter.name,
-                "config": {},
-                "platform_adapter": self._adapter,
+                "origin": self._adapter.name,
             })
-            if reply is not None:
-                await self._send_to_chat(event.chat_id, reply)
+            if result is None:
+                await self._send_to_chat(
+                    event.chat_id,
+                    "⏳ serve 未就绪，命令未执行（桥会自动重连并拉起 serve）")
                 return
+            if result.get("handled"):
+                reply = result.get("reply")
+                if reply:
+                    await self._send_to_chat(event.chat_id, reply)
+                return
+            # handled:false → the text flows to the agent below
         media_urls = getattr(event, "media_urls", None) or []
         if media_urls:
             parts = [text] if text else []
@@ -325,6 +341,30 @@ class Bridge:
                            self.name, exc_info=True)
         return None
 
+    async def _post_command(self, body: dict) -> "dict | None":
+        """POST /command on the hub (the serve-side command executor).
+        Returns the result dict, or None when serve is unreachable — the
+        caller answers with a not-ready note and NEVER falls back to local
+        execution (a command's truthful answer only exists on the hub)."""
+        import aiohttp
+        try:
+            headers = {"Content-Type": "application/json"}
+            if self._token:
+                headers["Authorization"] = f"Bearer {self._token}"
+            # /compress runs an aux-LLM compression — far longer than a probe.
+            timeout = aiohttp.ClientTimeout(total=120)
+            async with aiohttp.ClientSession(timeout=timeout) as s:
+                async with s.post(self._serve_url.rstrip("/") + "/command",
+                                  json=body, headers=headers) as r:
+                    if r.status == 200:
+                        return await r.json()
+                    logger.warning("bridge %s: /command returned HTTP %d",
+                                   self.name, r.status)
+        except Exception:
+            logger.warning("bridge %s: POST /command failed", self.name,
+                           exc_info=True)
+        return None
+
     # ---- outbound: serve → platform ------------------------------------
 
     async def _on_serve_event(self, ev: dict) -> None:
@@ -366,16 +406,28 @@ class Bridge:
             return
         await method(chat_id, **{k: ev.get(k) for k in arg_names})
 
-    async def _deliver_card(self, ev: dict) -> None:
-        """Execute a `deliver_card` frame on the platform. The card's
-        task_id encodes the interaction id (approvals.encode_task_id); its
-        button click arrives as a platform card event and routes back to
-        the hub as an approve/clarify frame (see _on_card_event)."""
+    async def _deliver_card(self, ev: dict) -> bool:
+        """Execute a `deliver_card` frame. The payload is a GENERIC
+        interaction spec ({kind, summary/question, task_id}) — the hub never
+        builds platform card JSON; ``adapter.build_card`` renders it here.
+        task_id encodes the interaction id; its button click arrives as a
+        platform card event and routes back to the hub as an approve/clarify
+        frame (see _on_card_event). Returns True when the card was sent."""
         chat_id = str(ev.get("chat_id") or "")
-        card = ev.get("card") or {}
+        spec = ev.get("card") or {}
         if not chat_id or not hasattr(self._adapter, "send_card"):
-            return
-        await self._adapter.send_card(chat_id, card)
+            return False
+        build = getattr(self._adapter, "build_card", None)
+        card = build(spec) if build else None
+        if card is None:
+            logger.warning("bridge %s: adapter cannot render card kind=%r — "
+                           "text fallback", self.name, spec.get("kind"))
+            await self._send(chat_id, _card_spec_fallback_text(spec))
+            return False
+        result = await self._adapter.send_card(chat_id, card)
+        if isinstance(result, bool):
+            return result
+        return bool(getattr(result, "success", False))
 
     async def _on_card_event(self, task_id: str, event_key: str,
                              event_req_id: str, chat_id: str,

@@ -13,64 +13,16 @@ process's child; whoever starts first brings it up) and awaited readiness.
 """
 import asyncio
 import logging
-import os
 import signal
-import subprocess
 import sys
 
 from core.config import load_config, seed_default_config, AGENT_HOME, \
     api_key_missing_message
 from core.services.diagnostics import (platform_missing_fields,
                                         platform_config_missing_message)
+from core.support.serve_spawn import serve_url as _serve_url, ensure_serve as _ensure_serve
 
 logger = logging.getLogger("gateway.bridge")
-
-SERVE_READY_TIMEOUT = 30.0
-PROBE_INTERVAL = 0.5
-
-
-def _serve_url(config: dict) -> str:
-    platforms = config.get("platforms") or {}
-    serve_cfg = platforms.get("serve") or {}
-    return os.environ.get("XIHE_SERVE_URL") or \
-        serve_cfg.get("url") or "http://127.0.0.1:7788"
-
-
-async def _probe(url: str, timeout: float = 1.0) -> bool:
-    from core.protocols.serve_client import probe
-    return await probe(url, timeout=timeout)
-
-
-async def _ensure_serve(url: str) -> bool:
-    """Serve reachable? If not, spawn `xihe serve` (detached) and wait for
-    readiness. Returns False only on timeout — the caller keeps retrying its
-    serve link either way (the bridge survives serve restarts)."""
-    if await _probe(url):
-        return True
-    logger.info("serve not reachable at %s; spawning one", url)
-    try:
-        # Detached: serve outlives this process — whoever starts first owns
-        # bringing the hub up, nobody owns shutting it down.
-        subprocess.Popen(
-            [sys.executable, "-m", "app.main", "serve"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-            cwd=os.getcwd(),
-        )
-    except Exception:
-        logger.exception("serve spawn failed; will keep retrying the link")
-        return False
-    deadline = asyncio.get_event_loop().time() + SERVE_READY_TIMEOUT
-    while asyncio.get_event_loop().time() < deadline:
-        if await _probe(url):
-            logger.info("serve is up at %s", url)
-            return True
-        await asyncio.sleep(PROBE_INTERVAL)
-    logger.warning("serve did not become ready in %ss; bridge will keep "
-                   "retrying its serve link", SERVE_READY_TIMEOUT)
-    return False
 
 
 def run_gateway(args):
@@ -129,7 +81,8 @@ def run_gateway(args):
     bridge = bridge_cls(adapter, _serve_url(config))
 
     async def _run():
-        await _ensure_serve(_serve_url(config))
+        await _ensure_serve(_serve_url(config),
+                            getattr(args, "config", None))
         stop = asyncio.Event()
 
         async def _bridge_done(*_):

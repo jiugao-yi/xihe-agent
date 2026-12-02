@@ -42,7 +42,7 @@ xihe = "app.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["app*", "core*", "gateway*", "cli*", "tools*", "skills*", "agents*"]
+include = ["app*", "core*", "gateway*", "tools*", "skills*", "agents*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

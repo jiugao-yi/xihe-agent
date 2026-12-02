@@ -246,7 +246,7 @@ class FeishuAdapter(BasePlatformAdapter):
         # Going straight to the queue would KILL the running turn instead —
         # handle_message interrupts first. Steer-False = no active turn, fall
         # through so a normal turn starts.
-        from gateway.commands import is_stop_intent
+        from gateway.intent import is_stop_intent
         if is_stop_intent(text) and self._on_interrupt is not None:
             await self._on_interrupt(event)
             return

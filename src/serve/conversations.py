@@ -1191,16 +1191,6 @@ class ChatMixin:
 
         # DB writes run off-loop: SQLite busy_timeout can stall a caller up
         # to 5s, which must not freeze /health and WS streaming.
-        notify_only = request.query.get("notify") == "1"
-        if notify_only:
-            # The reset ALREADY happened elsewhere (e.g. a bridge's slash
-            # command reset the store directly) — this call only asks the
-            # hub to broadcast it to the subscribed endpoints.
-            await self._fanout(str(conv_id), {
-                "type": "session_reset", "session_key": str(conv_id),
-                "origin": str(request.query.get("origin") or "")})
-            return web.json_response({"session_key": str(conv_id), "reset": True})
-
         def work():
             session_key = str(conv_id)
             new_id = session_store.reset_session(session_key)

@@ -21,9 +21,9 @@ src/core/         Root: config, session, registry, toolsets, context (compositio
                   services/ (external_agent, store, agent_defs, diagnostics),
                   support/ (zero-dependency machinery: approvals, interrupt, redact, ...)
 src/tools/        Self-registering tool modules and approval interception
-src/gateway/      Messaging bot + platforms/ (WeCom, Feishu adapters) + HTTP+WS service (serve/),
-                  stream consumer, slash commands
-src/cli/          chat.py REPL and doctor.py (CLI mode)
+src/gateway/      The ENDPOINT domain: platform bridges (WeCom/Feishu adapters under
+                  platforms/, bridge.py + wecom_bridge.py/feishu_bridge.py), the terminal
+                  client cli/ (ReplClient + REPL), intent.py (stop-intent detection)
 src/app/          The xihe launcher: argparse dispatch into the run modes
 src/skills/       Bundled skills
 desktop/          Electron control plane (separate Node toolchain)
