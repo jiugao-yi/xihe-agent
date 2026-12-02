@@ -32,6 +32,24 @@ def _clean_routes():
 # ---- L0: 卡片构造 -----------------------------------------------------------
 
 
+def test_adapter_build_card_renders_generic_spec():
+    """core/serve 只产通用 spec；平台卡 JSON 由适配器 build_card 渲染。"""
+    from gateway.platforms.wecom import WeComAdapter
+
+    adapter = WeComAdapter({})
+    card = adapter.build_card({"kind": "approval", "summary": "危险命令",
+                               "task_id": "approval-x1"})
+    assert card["card_type"] == "button_interaction"
+    assert "危险命令" in card["main_title"]["desc"]
+
+    card = adapter.build_card({"kind": "clarify", "question": "选哪个?",
+                               "options": ["甲", "乙"], "task_id": "clarify-x2"})
+    assert card["card_type"] == "vote_interaction"
+    assert [o["id"] for o in card["checkbox"]["option_list"]] == ["o1", "o2"]
+
+    assert adapter.build_card({"kind": "unknown"}) is None
+
+
 def test_approval_card_shape():
     card = build_approval_card("rm -rf /tmp/x", "approval-abc123")
     assert card["card_type"] == "button_interaction"

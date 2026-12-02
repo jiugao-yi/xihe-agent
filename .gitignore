@@ -33,3 +33,6 @@ __pycache__/
 /desktop/resources/bin/
 /desktop/resources/config.example.yaml
 /xihe-agent.iml
+
+# --- Claude Code session-local (permissions, worktrees) ---
+/.claude/

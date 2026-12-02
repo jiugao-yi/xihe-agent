@@ -351,6 +351,21 @@ class WeComAdapter(BasePlatformAdapter):
                 return SendResult(success=True)
             return SendResult(success=False, error=str(e))
 
+    def build_card(self, spec: dict) -> "dict | None":
+        """Generic interaction spec → WeCom template card (contract on
+        BasePlatformAdapter.build_card). Unknown kind → None (caller falls
+        back to text)."""
+        kind = spec.get("kind")
+        if kind == "approval":
+            return build_approval_card(str(spec.get("summary") or ""),
+                                       str(spec.get("task_id") or ""))
+        if kind == "clarify":
+            return build_clarify_card(str(spec.get("question") or ""),
+                                      [str(o) for o in (spec.get("options") or [])],
+                                      str(spec.get("task_id") or ""),
+                                      multi_select=bool(spec.get("multi_select")))
+        return None
+
     async def send_card(self, chat_id: str, card: dict,
                         reply_to_msg_id: str = None,
                         group: bool = False) -> SendResult:
@@ -757,7 +772,7 @@ class WeComAdapter(BasePlatformAdapter):
         # the running turn and fire only after it finishes — useless. Going
         # direct lets interrupt_session fire immediately. Falls through to the
         # queue if no handler is registered (defensive; shouldn't happen).
-        from gateway.commands import is_stop_intent
+        from gateway.intent import is_stop_intent
         if is_stop_intent(text) and self._on_interrupt is not None:
             await self._on_interrupt(event)
             return

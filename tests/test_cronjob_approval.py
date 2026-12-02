@@ -78,6 +78,38 @@ def test_no_delivery_channel_returns_no_callbacks(monkeypatch):
         {"id": "j1", "name": "x", "deliver": "local"}, object()) == (None, None)
 
 
+def test_card_via_bridge_channel_is_generic_spec(monkeypatch):
+    """卡片走桥通道时，core 传出的是通用 spec（kind/summary/task_id）——
+    平台卡 JSON 由端点渲染，core 不 import gateway。"""
+    from core.protocols import delivery
+
+    class _CardChannel:
+        name = "wecom"
+
+        def __init__(self):
+            self.specs = []
+
+        async def send_card(self, chat_id, spec):
+            self.specs.append((chat_id, spec))
+            return True
+
+    ch = _CardChannel()
+    monkeypatch.setattr(delivery, "_channels", {"wecom": ch})
+    monkeypatch.setattr(cron, "_platform_adapter", None)
+    job = {"id": "j-1", "name": "deploy", "prompt": "x",
+           "origin": {"platform": "wecom", "chat_id": "chat-9"}}
+    req, _res = cron._make_approval_callbacks(job, object())
+    req({"id": "a1", "summary": "rm -rf /tmp/x"})
+
+    chat_id, spec = ch.specs[0]
+    assert chat_id == "chat-9"
+    assert spec["kind"] == "approval"
+    assert "deploy" in spec["summary"]
+    assert spec["task_id"].startswith("approval-")
+    # 平台渲染字段不得出现在 spec 里
+    assert "card_type" not in spec and "button_list" not in spec
+
+
 def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
     """端到端：卡投到 deliver 聊天 → 文本 a 折批复（steer 路径，serve 对
     注册的 cron agent 调 try_resolve_steer）→ 决议回投。"""

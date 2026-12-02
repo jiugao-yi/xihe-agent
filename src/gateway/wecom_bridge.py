@@ -109,6 +109,20 @@ class WecomBridge(Bridge):
         else:
             await super()._on_serve_event(ev)
 
+    async def _deliver_card(self, ev: dict) -> bool:
+        """Cron approval cards (deliver_card frames) ride the same summary
+        registration as the event path, so the click's 5s window flips the
+        card face in place."""
+        spec = ev.get("card") or {}
+        if spec.get("kind") == "approval":
+            task_id = str(spec.get("task_id") or "")
+            self._approval_card_summaries[task_id] = str(spec.get("summary") or "")
+            ok = await super()._deliver_card(ev)
+            if not ok:
+                self._approval_card_summaries.pop(task_id, None)
+            return ok
+        return await super()._deliver_card(ev)
+
     async def _push_approval_card(self, chat_id: str, ev: dict) -> None:
         """The hub's approval_request as a WeCom button card. Clicks come
         back through _on_card_event → approve frame → hub resolves the

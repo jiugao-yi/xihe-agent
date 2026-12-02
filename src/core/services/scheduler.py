@@ -625,10 +625,12 @@ def _send_to_chat(target: dict, message: str) -> bool:
         return False
 
 
-def _send_card_to_chat(target: dict, card: dict) -> bool:
-    """Send a relay card through the delivery registry (a bridge channel
-    carries it to the platform); the legacy gateway adapter stays as the
-    embedded-mode fallback."""
+def _send_card_to_chat(target: dict, spec: dict) -> bool:
+    """Send an interaction card through the delivery registry. ``spec`` is a
+    GENERIC card spec ({kind, summary/question, task_id}) — core never builds
+    platform card JSON; a bridge channel carries the spec to the endpoint,
+    which renders it (adapter.build_card). The legacy gateway adapter
+    (embedded mode) renders + sends directly."""
     from core.protocols import delivery
     chat_id = str(target.get("chat_id"))
     platform = str(target.get("platform"))
@@ -638,7 +640,7 @@ def _send_card_to_chat(target: dict, card: dict) -> bool:
         channel = delivery._channels.get(platform)
     if channel is not None and hasattr(channel, "send_card"):
         try:
-            ok, _err = delivery._deliver_card(channel, chat_id, card)
+            ok, _err = delivery._deliver_card(channel, chat_id, spec)
             return ok
         except Exception as e:
             logger.error("Card delivery to %s:%s failed: %s", platform,
@@ -646,6 +648,10 @@ def _send_card_to_chat(target: dict, card: dict) -> bool:
             return False
     sender = _platform_adapter
     if sender is None or not hasattr(sender, "send_card"):
+        return False
+    build = getattr(sender, "build_card", None)
+    card = build(spec) if build else None
+    if card is None:
         return False
     try:
         result = delivery.run_via_loop(sender.send_card(chat_id, card),
@@ -717,10 +723,12 @@ def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, C
         card_id = str(info.get("id") or "")
         summary = f"[定时任务: {job_name}] {info.get('summary', '')}"
         if card_capable:
-            from gateway.platforms.wecom import build_approval_card
+            # Generic spec only — the endpoint renders the platform card
+            # (adapter.build_card); core imports no gateway modules.
             card_sent = _send_card_to_chat(
                 {"platform": platform, "chat_id": chat_id},
-                build_approval_card(summary, encode_task_id("approval", card_id)))
+                {"kind": "approval", "summary": summary,
+                 "task_id": encode_task_id("approval", card_id)})
             if card_sent:
                 return
             logger.warning("Job '%s': card send failed — falling back to "
