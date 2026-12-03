@@ -20,7 +20,7 @@
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
     background:var(--bg);color:var(--ink);line-height:1.5;padding:28px 18px;
   }
-  .wrap{max-width:1240px;margin:0 auto}
+  .wrap{max-width:none;margin:0}
   h1{font-size:22px;margin-bottom:6px}
   h2{font-size:16px;margin:26px 0 10px;padding-left:10px;border-left:4px solid var(--kernel-edge)}
   .lead{color:var(--sub);font-size:13.5px;margin-bottom:20px}
@@ -33,13 +33,33 @@
   td:first-child{white-space:nowrap;font-weight:600}
   td code, li code{font-size:11px;color:var(--sub);background:#f6f8fa;padding:1px 4px;border-radius:4px}
   .phase{display:inline-block;background:var(--kernel-edge);color:#fff;border-radius:6px;padding:2px 10px;font-size:12px;font-weight:700;margin-bottom:8px}
-  .seq{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-family:Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.45;overflow-x:auto;white-space:pre;color:#2c3e50}
-  .seq b{color:#1f6f43}
-  .seq i{color:#b8562d;font-style:normal}
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px}
   .note{font-size:11.5px;color:var(--sub);margin-top:10px}
   .tag{background:#fff;border:1px solid var(--proto-edge);border-radius:6px;padding:2px 8px;font-size:11.5px;color:var(--ink)}
   .legend{font-size:11.5px;color:var(--sub);margin:0 0 14px}
+
+  /* ---- 时序图：参与者列 + 箭头消息行（纯 CSS，无 JS） ---- */
+  .seqwrap{overflow-x:auto;margin-bottom:6px}
+  .sdiag{min-width:1860px;display:grid;grid-template-columns:repeat(12,1fr);row-gap:16px}
+  .sdiag .actor{grid-row:1;text-align:center;font-weight:700;font-size:11px;color:var(--ink);
+    border-bottom:2px solid var(--line);padding:0 4px 8px}
+  .sdiag .actor small{display:block;font-weight:400;color:var(--sub);font-size:10.5px}
+  .sdiag .phase{grid-column:1/-1;background:var(--kernel-edge);color:#fff;border-radius:6px;
+    padding:2px 10px;font-size:12px;font-weight:700;justify-self:start;margin-top:6px}
+  .sdiag .msg{grid-column:var(--f)/var(--t);position:relative;padding-top:20px;min-height:16px}
+  .sdiag .msg .lbl{display:block;text-align:center;font-size:11.5px;color:var(--ink);
+    background:#fff;border:1px solid var(--line);border-radius:6px;padding:1px 8px;margin:0 10px;
+    position:relative;z-index:1}
+  .sdiag .msg .lbl b{color:#1f6f43;font-weight:700}
+  .sdiag .msg::before{content:"";position:absolute;left:14px;right:14px;top:21px;
+    border-top:1.5px solid #8aa5c8}
+  .sdiag .msg::after{content:"▶";position:absolute;right:2px;top:13px;color:#8aa5c8;font-size:10px}
+  .sdiag .msg.back::before{right:auto;left:14px}
+  .sdiag .msg.back::after{content:"◀";right:auto;left:2px}
+  .sdiag .selfmsg{grid-column:var(--f)/span 2;background:#fff;border:1px dashed var(--line);
+    border-radius:8px;padding:4px 10px;font-size:11.5px;color:var(--sub);text-align:center}
+  .sdiag .selfmsg b{color:var(--ink);font-weight:600}
+  .seqnote{font-size:11.5px;color:var(--sub);margin-top:8px}
   .legend .tag{margin-right:8px}
   @media (max-width:900px){.grid2{grid-template-columns:1fr}}
 </style>
@@ -50,32 +70,83 @@
   <h1>xihe · 会话链路 —— 一次完整 turn 的组件时序</h1>
   <p class="lead">场景：<b>企微用户发消息 → turn 内一次 write_file 触发审批 → 用户在桌面批准 → 工具执行 → 流式回复</b>。三端（企微桥 / 桌面 / CLI）与 serve 内部组件的完整交互链。组件职责的全景见 <b>xihe-架构总览.html</b>，本文只讲"一次 turn 里谁在什么时候跟谁说了什么"。</p>
   <p class="legend">
-    <span class="tag">实线箭头 = 同步调用 / 帧投递</span>
-    <span class="tag">虚线语义 = 异步事件（经事件环扇出，无阻塞）</span>
-    <span class="tag">[P1]~[P6] = 下文分阶段表的编号</span>
+    <span class="tag">▶ / ◀ = 跨组件消息（帧 / 事件扇出）</span>
+    <span class="tag">虚线框 = 组件内部动作</span>
+    <span class="tag"><b>①②…</b> = 下文阶段表的步骤号</span>
   </p>
 
   <!-- ===== 全景时序 ===== -->
   <div class="panel">
-    <h3>全景时序（简化泳道）</h3>
-    <div class="seq"> 企微用户      WecomAdapter   WecomBridge        serve control/conv          serve 内核                      桌面 / CLI
-    │              │              │   /control        │   (conversations)        │ (loop/registry/approvals)     │   /stream
-    │   文本消息    │              │                   │                          │                              │
-    ├─────────────>│              │                   │                          │                              │
-    │              │▒▒ 回调(req_id) ▒│                   │                          │                              │
-    │              │  chat→key 解析 │── [P1] bridge_send ──>│                      │                              │
-    │              │              │                   │── [P2] turn 锁+订阅 ──────>│── AgentTurnRunner 新建 agent  │
-    │              │              │                   │<─── turn_start 事件扇出 ────────────────────────────────┤──│
-    │              │              │                   │                          │── mock/模型 流式 ──> text_delta┤  │
-    │              │              │                   │                          │── [P3] registry 审批门        │  │
-    │              │              │                   │                          │    evaluate → ask(聚组)       │  │
-    │              │              │                   │                          │── approval_request 事件 ──────┼─>│ 桌面组卡
-    │              │<─── 企微审批卡 ──────────────────────┤                          │── CLI/企微 同帧 ──────────────┼─>│  │
-    │              │              │                   │<── approve 帧（桌面点击）─┤                              │  │
-    │              │              │                   │── resolve_approval ──────>│── MidturnHub 逐成员放行      │  │
-    │              │              │                   │                          │── write_file 执行 → 结果     │  │
-    │              │              │                   │                          │── [P5] 流式回复 → complete ───┼─>│  │
-    │<── 回复定稿 ──┤<── TurnFeed ─┤                   │                          │── [P6] 消息/trace 落库        │  │</div>
+    <h3>全景时序（12 组件 —— 企微发起 → 桌面裁决 → 三端同观；serve 内核模块展开）</h3>
+    <div class="seqwrap">
+    <div class="sdiag">
+      <div class="actor">企微用户</div>
+      <div class="actor">WecomBridge<small>adapter + TurnFeed</small></div>
+      <div class="actor">桌面<small>气泡 / 组卡</small></div>
+      <div class="actor">CLI<small>ReplClient pump</small></div>
+      <div class="actor">control.py<small>帧路由</small></div>
+      <div class="actor">conversations.py<small>turn 入口 · 扇出 · 事件环</small></div>
+      <div class="actor">runner + emitter<small>AgentTurnRunner</small></div>
+      <div class="actor">agent loop<small>上下文 · 模型调用 · Wave</small></div>
+      <div class="actor">registry<br>审批门<small>evaluate · dispatch</small></div>
+      <div class="actor">MidturnHub<br>+ approvals<small>聚组 · 等待 · 记忆</small></div>
+      <div class="actor">mock / 模型<small>流式应答</small></div>
+      <div class="actor">stores<small>SQLite 落库</small></div>
+
+      <div class="phase">P1 消息入站</div>
+      <div class="msg" style="--f:1;--t:2"><span class="lbl">① 文本消息（平台回调，req_id）</span></div>
+      <div class="selfmsg" style="--f:2">② conv_bindings 解析 chat→session_key · stop intent 检查</div>
+      <div class="msg" style="--f:2;--t:5"><span class="lbl">② <b>bridge_send 帧</b>（/control）</span></div>
+
+      <div class="phase">P2 turn 装配</div>
+      <div class="selfmsg" style="--f:5">② _conv_turn_lock（跨端排队）</div>
+      <div class="msg" style="--f:5;--t:7"><span class="lbl">② runner.run：新建 XiheAgent + emitter · turn_control 注册</span></div>
+      <div class="msg" style="--f:7;--t:6"><span class="lbl">② turn_start → emitter → _fanout（事件环录 seq）</span></div>
+      <div class="msg" style="--f:6;--t:3"><span class="lbl">③ turn_start 扇出 → 桌面回显</span></div>
+      <div class="msg" style="--f:6;--t:4"><span class="lbl">③ turn_start 扇出 → CLI 提示符行</span></div>
+      <div class="msg" style="--f:6;--t:12"><span class="lbl">② 用户消息落库</span></div>
+
+      <div class="phase">P3 工具派发与审批（聚组）</div>
+      <div class="msg" style="--f:8;--t:11"><span class="lbl">③ 流式调用（mock 游标步进 / 真模型 stream）</span></div>
+      <div class="msg back" style="--f:11;--t:8"><span class="lbl">③ delta 增量 → 回调</span></div>
+      <div class="msg" style="--f:8;--t:6"><span class="lbl">③ 回调 → emitter → <b>text_delta 扇出</b></span></div>
+      <div class="msg" style="--f:6;--t:3"><span class="lbl">③ 桌面增量气泡</span></div>
+      <div class="msg" style="--f:6;--t:4"><span class="lbl">③ CLI 流式行</span></div>
+      <div class="msg" style="--f:8;--t:9"><span class="lbl">③ tool_calls → dispatch（Wave 池）→ <b>evaluate → ask</b></span></div>
+      <div class="msg" style="--f:9;--t:10"><span class="lbl">③ request_approval(bucket) → <b>聚组</b> → 挂起工具线程</span></div>
+      <div class="msg" style="--f:10;--t:6"><span class="lbl">③ on_request 回调 → emitter → approval_request 扇出</span></div>
+      <div class="msg" style="--f:10;--t:2"><span class="lbl">④ → 企微按钮卡</span></div>
+      <div class="msg" style="--f:10;--t:3"><span class="lbl">④ → <b>桌面组卡</b>（组按钮 + 逐成员）</span></div>
+      <div class="msg" style="--f:10;--t:4"><span class="lbl">④ → CLI 文本卡</span></div>
+
+      <div class="phase">P3 裁决回传</div>
+      <div class="msg back" style="--f:3;--t:5"><span class="lbl">⑤ 用户点「批准」→ <b>approve 帧</b>（/control）</span></div>
+      <div class="msg" style="--f:5;--t:8"><span class="lbl">⑤ resolve_approval（组id）→ 逐成员放行</span></div>
+      <div class="msg" style="--f:10;--t:9"><span class="lbl">⑤ verdict → 放行 / blocked 拒绝回灌</span></div>
+      <div class="msg" style="--f:10;--t:2"><span class="lbl">⑤ 卡面 5s 窗口翻终态</span></div>
+      <div class="msg" style="--f:10;--t:3"><span class="lbl">⑤ 行结算（自己投的静默）</span></div>
+
+      <div class="phase">P4 工具执行</div>
+      <div class="selfmsg" style="--f:9">⑥ 工具 handler 执行（read-before-edit 守卫等约束生效）</div>
+      <div class="msg" style="--f:9;--t:8"><span class="lbl">⑥ tool_result → 回灌上下文（mock 游标 +1）</span></div>
+
+      <div class="phase">P5 流式回复</div>
+      <div class="msg" style="--f:11;--t:8"><span class="lbl">⑦ content deltas</span></div>
+      <div class="msg" style="--f:8;--t:6"><span class="lbl">⑦ emitter → text_delta 扇出</span></div>
+      <div class="msg" style="--f:6;--t:2"><span class="lbl">⑦ TurnFeed 累积（本端 live 原地更新 · 跨端 live=False 定稿一次发）</span></div>
+      <div class="msg" style="--f:6;--t:3"><span class="lbl">⑦ 桌面增量气泡</span></div>
+      <div class="msg" style="--f:6;--t:4"><span class="lbl">⑦ CLI 流式行</span></div>
+      <div class="msg back" style="--f:2;--t:1"><span class="lbl">⑦ <b>回复定稿</b> → 企微用户</span></div>
+
+      <div class="phase">P6 收尾</div>
+      <div class="msg" style="--f:8;--t:6"><span class="lbl">⑧ complete / turn_trace → _fanout</span></div>
+      <div class="msg" style="--f:6;--t:3"><span class="lbl">⑧ 桌面 settle（气泡 + usage 徽章 + 耗时卡）</span></div>
+      <div class="msg" style="--f:6;--t:4"><span class="lbl">⑧ CLI finalize</span></div>
+      <div class="msg" style="--f:7;--t:12"><span class="lbl">⑧ 助手消息 + meta 事务落库 · trace flush · usage</span></div>
+      <div class="selfmsg" style="--f:5">⑧ turn_control 注销 · 轮次锁释放（队列中下一条开新 turn）</div>
+    </div>
+    </div>
+    <p class="seqnote">裁决回传的四个来源同一条链：桌面 approve 帧 / 企微卡点击 / CLI 直答 / steer 折复——全部经 control.py 路由到 turn_control 注册表定位的 agent（resolve_approval 组 id 整组生效）。图表横向滚动查看（12 列）。</p>
   </div>
 
   <!-- ===== 参与组件速查 ===== -->
