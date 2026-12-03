@@ -13,7 +13,14 @@ import logging
 import threading
 import time
 
-from core.protocols.serve_client import encode_frame, probe, send_frame
+from core.protocols.serve_client import (
+    attach_frame,
+    encode_frame,
+    interrupt_frame,
+    probe,
+    send_frame,
+    steer_frame,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +122,7 @@ class ReplClient:
         self._links_task = None
         # attach 帧常驻（dict 原地改 key）——reconnect_loop 每次 (re)connect
         # 重发，serve 重启后自动落回当前会话；switch_session 改它即换目标。
-        self._attach_frame = {"type": "attach", "session_key": session_key}
+        self._attach_frame = attach_frame(session_key)
         # Active turn's consumer (queue putter, set by _turn); None = idle.
         self._turn_sink = None
         self.on_idle_event = None   # CLI sets the idle renderer
@@ -260,12 +267,10 @@ class ReplClient:
             logger.warning("control frame send failed", exc_info=True)
 
     def steer(self, text: str) -> None:
-        self.send_control({"type": "steer", "session_key": self.session_key,
-                           "text": text})
+        self.send_control(steer_frame(self.session_key, text))
 
     def interrupt(self) -> None:
-        self.send_control({"type": "interrupt",
-                           "session_key": self.session_key})
+        self.send_control(interrupt_frame(self.session_key))
 
     def switch_session(self, session_key: str) -> bool:
         """Re-point the link at another conversation (CLI /resume). The
@@ -281,7 +286,7 @@ class ReplClient:
             if ws is None or ws.closed:
                 return False
             await ws.send_str(encode_frame(
-                {"type": "attach", "session_key": session_key}))
+                attach_frame(session_key)))
             return True
 
         try:

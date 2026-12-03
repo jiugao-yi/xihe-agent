@@ -20,6 +20,7 @@ from pathlib import Path
 from core.config import load_config, AGENT_HOME, api_key_missing_message, seed_default_config
 from gateway.intent import is_stop_intent
 from core.support.approvals import parse_approval_reply
+from core.protocols.serve_client import approve_frame, clarify_frame
 
 class Ansi:
     # Style
@@ -674,10 +675,9 @@ X   X IIIII H   H EEEEE
                 approved = verdict is not False
                 always = verdict == "always"
                 repl_client.mark_self_verdict(repl_client.pending_approval_id)
-                repl_client.send_control({
-                    "type": "approve", "session_key": repl_client.session_key,
-                    "id": repl_client.pending_approval_id,
-                    "approved": approved, "always": always})
+                repl_client.send_control(approve_frame(
+                    repl_client.session_key, repl_client.pending_approval_id,
+                    approved=approved, always=always))
                 continue
 
             if repl_client.pending_clarify and not text.startswith("/"):
@@ -686,9 +686,8 @@ X   X IIIII H   H EEEEE
                 if text.isdigit() and 1 <= int(text) <= len(options):
                     # 纯数字 → 对应选项原文（模型读到的是选项内容，不是序号）
                     answer = options[int(text) - 1]
-                repl_client.send_control({
-                    "type": "clarify", "session_key": repl_client.session_key,
-                    "id": qid, "answer": answer})
+                repl_client.send_control(clarify_frame(
+                    repl_client.session_key, qid, answer))
                 repl_client.pending_clarify = None
                 continue
             plan_next = False
@@ -805,10 +804,9 @@ Model: {model_name}
                 approved = verdict is not False
                 always = verdict == "always"
                 repl_client.mark_self_verdict(repl_client.pending_approval_id)
-                repl_client.send_control({
-                    "type": "approve", "session_key": repl_client.session_key,
-                    "id": repl_client.pending_approval_id,
-                    "approved": approved, "always": always})
+                repl_client.send_control(approve_frame(
+                    repl_client.session_key, repl_client.pending_approval_id,
+                    approved=approved, always=always))
                 continue
             if repl_client.pending_clarify and not text.startswith("/"):
                 qid, options = repl_client.pending_clarify
@@ -816,9 +814,8 @@ Model: {model_name}
                 if text.isdigit() and 1 <= int(text) <= len(options):
                     # 纯数字 → 对应选项原文（模型读到的是选项内容，不是序号）
                     answer = options[int(text) - 1]
-                repl_client.send_control({
-                    "type": "clarify", "session_key": repl_client.session_key,
-                    "id": qid, "answer": answer})
+                repl_client.send_control(clarify_frame(
+                    repl_client.session_key, qid, answer))
                 repl_client.pending_clarify = None
                 continue
             plan_next = False

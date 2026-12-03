@@ -33,6 +33,18 @@ _WS_REASONING_LIMIT = 8000
 # (live on-demand fetch — history turns get full args via the trace endpoint).
 _WS_ARGS_LIMIT = 500
 
+# Cap on turn_start's triggering-message preview. Full text is authoritative
+# from the transcript (GET /convs/{key}/messages).
+_WS_TURN_TEXT_LIMIT = 1000
+
+# ---- 传输硬顶一览（截断契约，见 CLAUDE.md 三模式条目）------------------------
+# turn_start 预览  _WS_TURN_TEXT_LIMIT  1000    全文 → /convs/{key}/messages
+# tool_result     _WS_RESULT_LIMIT     15000    全文 → /toolresult（超限走 spill）
+# tool_call args  _WS_ARGS_LIMIT        500    全文 → /toolargs / trace
+# reasoning       _WS_REASONING_LIMIT  8000    全文 → sessions.db / trace
+# 显示裁剪归端点（桥 4000 字降级 turn_feed._MAX_MESSAGE / CLI 字符替换 /
+# 桌面折叠懒加载）——内核侧只保留以上传输硬顶，超限必带引用。
+
 
 def err(status: int, msg: str) -> web.Response:
     return web.json_response({"ok": False, "error": msg}, status=status)

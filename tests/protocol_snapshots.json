@@ -1,0 +1,72 @@
+{
+  "_comment": "协议帧权威样例 —— Python 构造器（core/protocols/serve_client.py）与桌面 TS 侧（desktop/src/renderer/src/lib/serveClient.ts 的帧构造区）共同对齐的字段集。改任一侧帧结构必须同步本文件 + 对端消费方。",
+  "send": {
+    "type": "send",
+    "session_key": "agent:main:cli:dm:s1",
+    "text": "hello"
+  },
+  "send.plan": {
+    "type": "send",
+    "session_key": "agent:main:cli:dm:s1",
+    "text": "hello",
+    "plan": true
+  },
+  "attach": {
+    "type": "attach",
+    "session_key": "agent:main:cli:dm:s1"
+  },
+  "attach.resume": {
+    "type": "attach",
+    "session_key": "agent:main:serve:dm:s2",
+    "last_seq": 41,
+    "subscribe": ["agent:main:serve:dm:s2"]
+  },
+  "subscribe": {
+    "type": "subscribe",
+    "session_key": "agent:main:serve:dm:s2"
+  },
+  "unsubscribe": {
+    "type": "unsubscribe",
+    "session_key": "agent:main:serve:dm:s2"
+  },
+  "approve": {
+    "type": "approve",
+    "session_key": "agent:main:serve:dm:s2",
+    "id": "approval-ab12",
+    "approved": true
+  },
+  "approve.always": {
+    "type": "approve",
+    "session_key": "agent:main:serve:dm:s2",
+    "id": "approval-ab12",
+    "approved": true,
+    "always": true
+  },
+  "approve.reject": {
+    "type": "approve",
+    "session_key": "agent:main:serve:dm:s2",
+    "id": "approval-ab12",
+    "approved": false
+  },
+  "clarify": {
+    "type": "clarify",
+    "session_key": "agent:main:serve:dm:s2",
+    "id": "clarify-cd34",
+    "answer": "方案A"
+  },
+  "steer": {
+    "type": "steer",
+    "session_key": "agent:main:serve:dm:s2",
+    "text": "换个方向"
+  },
+  "interrupt": {
+    "type": "interrupt",
+    "session_key": "agent:main:serve:dm:s2"
+  },
+  "bridge_attach": {
+    "type": "bridge_attach",
+    "platform": "wecom",
+    "bot": "wecom",
+    "supports_media": true
+  }
+}

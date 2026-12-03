@@ -1328,6 +1328,10 @@ export function connectStream(
       if (settled || !ready()) return
       settled = true
       onStatus(true)
+      // Frame field contract: tests/protocol_snapshots.json is the
+      // authoritative sample set (Python constructors in
+      // core/protocols/serve_client.py mirror it) — keep the field sets of
+      // the frames built below in sync with it.
       resolve({
         sendTurn: (convId, text, sessionKey, cwd, plan, regenerate, attachments) => {
           if (!ready()) return false

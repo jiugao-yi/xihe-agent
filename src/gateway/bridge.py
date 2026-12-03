@@ -21,6 +21,14 @@ import signal
 
 import aiohttp
 
+from core.protocols.serve_client import (
+    approve_frame,
+    attach_frame,
+    bridge_attach_frame,
+    clarify_frame,
+    reconnect_loop,
+)
+
 logger = logging.getLogger(__name__)
 
 RECONNECT_BACKOFF = (1, 2, 5, 10, 30)
@@ -135,7 +143,9 @@ class Bridge:
         platform connection. The loops come from the shared serve_client
         SDK (one wire codec for CLI and bridges); only the hooks are
         bridge-specific."""
-        from core.protocols.serve_client import reconnect_loop
+        from core.protocols.serve_client import (
+            reconnect_loop, bridge_attach_frame, attach_frame,
+            approve_frame, clarify_frame)
 
         async def _on_events(ws, ev):
             self._ws = ws
@@ -153,14 +163,10 @@ class Bridge:
         await asyncio.gather(
             reconnect_loop(
                 self._serve_url, self._token, self._on_control_frame,
-                identity_frame={"type": "bridge_attach",
-                                "platform": self._adapter.name,
-                                "bot": self.name,
-                                # The bridge DECLARES itself (endpoint-
-                                # initiated registration): serve records the
-                                # delivery capability, it never decides it.
-                                "supports_media": bool(getattr(
-                                    self._adapter, "supports_media", True))},
+                identity_frame=bridge_attach_frame(
+                    self._adapter.name, self.name,
+                    supports_media=bool(getattr(
+                        self._adapter, "supports_media", True))),
                 channel="control"),
             reconnect_loop(
                 self._serve_url, self._token, _on_events,
@@ -218,9 +224,8 @@ class Bridge:
         if not session_key or target is None or target.closed:
             return
         try:
-            await target.send_str(json.dumps({
-                "type": "attach", "session_key": session_key,
-                "subscribe": [session_key]}))
+            await target.send_str(json.dumps(attach_frame(
+                session_key, subscribe=[session_key])))
         except Exception:
             logger.warning("bridge %s: stream attach failed for %s",
                            self.name, session_key, exc_info=True)
@@ -480,17 +485,13 @@ class Bridge:
             return
         if kind == "approval":
             await self._flip_approval_card(event_req_id, task_id, event_key)
-            await self._send_to_serve({
-                "type": "approve", "session_key": session_key,
-                "id": card_id,
-                "approved": event_key == "y",
-                "always": event_key == "a"})
+            await self._send_to_serve(approve_frame(
+                session_key, card_id,
+                approved=event_key == "y", always=event_key == "a"))
         elif kind == "clarify":
-            await self._send_to_serve({
-                "type": "clarify", "session_key": session_key,
-                "id": card_id,
-                "answer": self._clarify_answer(card_id, selected_ids,
-                                               event_key)})
+            await self._send_to_serve(clarify_frame(
+                session_key, card_id,
+                self._clarify_answer(card_id, selected_ids, event_key)))
 
     async def _flip_approval_card(self, event_req_id: str, task_id: str,
                                   event_key: str) -> None:

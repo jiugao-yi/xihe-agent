@@ -433,12 +433,12 @@ class CommandsMixin:
         platform = str(ctx.get("platform") or "")
         ws = self._bridge_links.get(platform) if platform else None
         if ws is not None:
+            from core.protocols.serve_client import (
+                subscribe_frame, unsubscribe_frame)
             for key in ctx.get("bridge_subscribe") or []:
-                await self._safe_send(ws, {"type": "subscribe",
-                                           "session_key": key})
+                await self._safe_send(ws, subscribe_frame(key))
             for key in ctx.get("bridge_unsubscribe") or []:
-                await self._safe_send(ws, {"type": "unsubscribe",
-                                           "session_key": key})
+                await self._safe_send(ws, unsubscribe_frame(key))
         if result.get("reset"):
             await self._fanout(session_key, {
                 "type": "session_reset", "session_key": session_key,

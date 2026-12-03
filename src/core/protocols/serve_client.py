@@ -29,6 +29,58 @@ def send_frame(session_key: str, text: str, **extra) -> dict:
     return frame
 
 
+def attach_frame(session_key: str, last_seq: int | None = None,
+                 subscribe: list | None = None) -> dict:
+    """Subscribe a stream link to a conversation's events（重连 re-attach 与
+    /bind 订阅传播共用）。可选字段缺省时省略（None-suppression 与 send_frame
+    一致）——字段集以 tests/protocol_snapshots.json 为权威样例。"""
+    frame = {"type": "attach", "session_key": session_key}
+    if last_seq is not None:
+        frame["last_seq"] = last_seq
+    if subscribe:
+        frame["subscribe"] = subscribe
+    return frame
+
+
+def subscribe_frame(session_key: str) -> dict:
+    """serve → bridge：为本会话 attach 你的流链接（绑定变更传播）。"""
+    return {"type": "subscribe", "session_key": session_key}
+
+
+def unsubscribe_frame(session_key: str) -> dict:
+    """serve → bridge：摘除本会话的流订阅（绑定解除）。"""
+    return {"type": "unsubscribe", "session_key": session_key}
+
+
+def approve_frame(session_key: str, approval_id: str, approved: bool,
+                  always: bool = False) -> dict:
+    frame = {"type": "approve", "session_key": session_key,
+             "id": approval_id, "approved": approved}
+    if always:
+        frame["always"] = True
+    return frame
+
+
+def clarify_frame(session_key: str, question_id: str, answer: str) -> dict:
+    return {"type": "clarify", "session_key": session_key,
+            "id": question_id, "answer": answer}
+
+
+def steer_frame(session_key: str, text: str) -> dict:
+    return {"type": "steer", "session_key": session_key, "text": text}
+
+
+def interrupt_frame(session_key: str) -> dict:
+    return {"type": "interrupt", "session_key": session_key}
+
+
+def bridge_attach_frame(platform: str, bot: str,
+                        supports_media: bool = True) -> dict:
+    """桥的控制链接身份帧（声明式注册：桥自报投递能力）。"""
+    return {"type": "bridge_attach", "platform": platform, "bot": bot,
+            "supports_media": supports_media}
+
+
 async def probe(serve_url: str, timeout: float = 1.0) -> bool:
     """Is a serve alive at this URL? Cheap HTTP probe."""
     try:

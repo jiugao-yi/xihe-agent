@@ -20,6 +20,7 @@ from serve._common import (
     _WS_ARGS_LIMIT,
     _WS_REASONING_LIMIT,
     _WS_RESULT_LIMIT,
+    _WS_TURN_TEXT_LIMIT,
 )
 from serve.emitter import Emitter, _DONE
 
@@ -572,9 +573,8 @@ class ChatMixin:
                 # The triggering user message + the initiating endpoint —
                 # endpoints OTHER than the sender render the message from
                 # this (the sender showed it locally); cross-endpoint
-                # viewing stays coherent. [:1000] 是传输硬顶（触发消息预览），
-                # 全文以转写本为准——见 CLAUDE.md 截断契约。
-                "text": str(text or "")[:1000],
+                # viewing stays coherent.
+                "text": str(text or "")[:_WS_TURN_TEXT_LIMIT],
                 "attachments": att_meta or None,
                 "origin": str(cmd.get("origin") or ""),
                 "auto_reset": session_store.pending_auto_reset_key(session_key),

@@ -216,8 +216,8 @@ class ControlMixin:
         # subscription to land — the turn's first event (turn_start) must not
         # fan out into the void.
         if not self._subscribers.get(session_key):
-            await self._safe_send(ws, {
-                "type": "subscribe", "session_key": session_key})
+            from core.protocols.serve_client import subscribe_frame
+            await self._safe_send(ws, subscribe_frame(session_key))
             for _ in range(50):  # ≤5s
                 if self._subscribers.get(session_key):
                     break
