@@ -21,9 +21,10 @@ def encode_frame(cmd: dict) -> str:
     return json.dumps(cmd, ensure_ascii=False)
 
 
-def send_frame(conv_id: str, text: str, **extra) -> dict:
-    """The canonical `send` frame — one constructor for CLI and bridges."""
-    frame = {"type": "send", "conv_id": conv_id, "text": text}
+def send_frame(session_key: str, text: str, **extra) -> dict:
+    """The canonical `send` frame — one constructor for CLI and bridges.
+    session_key-direct（conv 别名已在 key-direct 迁移中移除）."""
+    frame = {"type": "send", "session_key": session_key, "text": text}
     frame.update({k: v for k, v in extra.items() if v is not None})
     return frame
 
@@ -90,7 +91,13 @@ async def reconnect_loop(serve_url: str, token: str | None,
                         ev = json.loads(msg.data)
                     except json.JSONDecodeError:
                         continue
-                    await on_events(ws, ev)
+                    try:
+                        await on_events(ws, ev)
+                    except Exception:
+                        # 单事件隔离：consumer 的渲染/翻译异常只丢这一条，
+                        # 不升级成整链重连（重连是链接层的事，见 except 外层）
+                        logger.exception("on_events failed for %s — event dropped, link kept",
+                                         ev.get("type"))
                 elif msg.type in (aiohttp.WSMsgType.CLOSED,
                                   aiohttp.WSMsgType.ERROR):
                     break

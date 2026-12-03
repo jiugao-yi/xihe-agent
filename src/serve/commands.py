@@ -301,6 +301,9 @@ def handle_command(text: str, ctx: dict) -> dict:
         if not target:
             return _result(f"未找到 '{arg}'。先发 /bind 看列表。")
         conv_bindings.set_binding(platform, chat_id, target)
+        # 桥的流订阅随绑定走：通知桥 attach 新会话的事件流（否则改绑后新
+        # 会话的 turn 永远推不到该聊天——订阅只在重连时按绑定重建）。
+        ctx.setdefault("bridge_subscribe", []).append(target)
         return _result(f"已绑定会话 {target}。\n"
                        f"之后在本聊天的消息会接续该会话的上下文;发 /unbind 解除。")
 
@@ -310,7 +313,11 @@ def handle_command(text: str, ctx: dict) -> dict:
         platform = str(ctx.get("platform") or "")
         if not chat_id or not platform:
             return _result("/unbind 仅在网关平台会话中可用。")
+        cur = conv_bindings.get_binding(platform, chat_id)
         conv_bindings.set_binding(platform, chat_id, None)
+        if cur:
+            # 旧订阅同步摘除：解除后该会话的 turn 不应再推给本聊天
+            ctx.setdefault("bridge_unsubscribe", []).append(cur)
         return _result("已解除绑定;本聊天的消息回到独立会话。")
 
     elif cmd == "/sessions":
@@ -421,6 +428,17 @@ class CommandsMixin:
         # command must not freeze WS streaming (same rule as reset_session).
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, handle_command, text, ctx)
+        # /bind /unbind 改绑后同步桥的流订阅（订阅挂在桥的 STREAM 链接上，
+        # 靠 bridge_attach/重连时按绑定重建——绑定变更必须显式推送）。
+        platform = str(ctx.get("platform") or "")
+        ws = self._bridge_links.get(platform) if platform else None
+        if ws is not None:
+            for key in ctx.get("bridge_subscribe") or []:
+                await self._safe_send(ws, {"type": "subscribe",
+                                           "session_key": key})
+            for key in ctx.get("bridge_unsubscribe") or []:
+                await self._safe_send(ws, {"type": "unsubscribe",
+                                           "session_key": key})
         if result.get("reset"):
             await self._fanout(session_key, {
                 "type": "session_reset", "session_key": session_key,

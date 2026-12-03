@@ -197,10 +197,10 @@ class Bridge:
         """Control-channel frames for this bridge: `deliver` is the agent's
         send tools routing media/messages through us to the platform;
         `deliver_card` is an interactive card (approval/clarify) whose
-        button clicks come back as platform card events; `subscribe` is the
-        hub asking us to attach our STREAM link for a conversation's events
-        (event routing is attach-driven — the control link never carries
-        the event stream)."""
+        button clicks come back as platform card events; `subscribe` /
+        `unsubscribe` are the hub re-pointing our STREAM subscriptions after
+        a binding change (/bind /unbind) — event routing is attach-driven,
+        the control link never carries the event stream."""
         self._control_ws = ws
         if ev.get("type") == "deliver":
             await self._deliver(ev)
@@ -208,6 +208,8 @@ class Bridge:
             await self._deliver_card(ev)
         elif ev.get("type") == "subscribe":
             await self._attach_stream(str(ev.get("session_key") or ""))
+        elif ev.get("type") == "unsubscribe":
+            await self._detach_stream(str(ev.get("session_key") or ""))
 
     async def _attach_stream(self, session_key: str, ws=None) -> None:
         """Attach the bridge's stream link for a conversation's events (the
@@ -223,14 +225,36 @@ class Bridge:
             logger.warning("bridge %s: stream attach failed for %s",
                            self.name, session_key, exc_info=True)
 
+    async def _detach_stream(self, session_key: str) -> None:
+        """Drop the bridge's stream subscription for a conversation (the hub
+        asked after /unbind — the old session's turns must stop reaching this
+        chat). The unsubscribe frame rides the STREAM link (subscriptions live
+        on the stream socket serve-side)."""
+        target = self._ws
+        if not session_key or target is None or target.closed:
+            return
+        try:
+            await target.send_str(json.dumps({
+                "type": "unsubscribe", "session_key": session_key}))
+        except Exception:
+            logger.warning("bridge %s: stream unsubscribe failed for %s",
+                           self.name, session_key, exc_info=True)
+
     # ---- inbound: platform → serve -------------------------------------
 
-    async def _send_to_serve(self, cmd: dict) -> None:
+    async def _send_to_serve(self, cmd: dict) -> bool:
         """A command frame to serve's CONTROL channel. Waits for that link
-        (messages buffer implicitly in the await — the platform side keeps
-        running)."""
-        await self._connected.wait()
+        (bounded — an indefinitely-down serve must not accumulate unbounded
+        pending coroutines per inbound platform message). Returns False when
+        the link never came up; the caller replies not-ready to the user."""
+        try:
+            await asyncio.wait_for(self._connected.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            logger.warning("bridge %s: serve control link down 30s — %s dropped",
+                           self.name, cmd.get("type"))
+            return False
         await self._control_ws.send_str(json.dumps(cmd, ensure_ascii=False))
+        return True
 
     async def _resolve_session_key(self, event) -> "str | None":
         """The conversation this chat's traffic belongs to — resolved on the
@@ -295,14 +319,17 @@ class Bridge:
             parts.extend(f"[图片路径: {u}，请按需用你可用的图片工具处理]"
                          for u in media_urls)
             text = "\n".join(parts)
-        await self._send_to_serve({
+        if not await self._send_to_serve({
             "type": "bridge_send",
             "bridge": self.name,
             "session_key": session_key,
             "chat_id": str(event.chat_id or ""),
             "text": text,
             "msg_id": str(event.msg_id or ""),
-        })
+        }):
+            await self._send_to_chat(
+                event.chat_id,
+                "⏳ serve 未就绪，消息未投递（桥会自动重连并拉起 serve）")
 
     async def _send_control(self, event, kind: str) -> bool:
         """Out-of-band control (interrupt) routed to the hub — the hub owns
@@ -311,13 +338,12 @@ class Bridge:
         session_key = await self._resolve_session_key(event)
         if not session_key:
             return False
-        await self._send_to_serve({
+        return await self._send_to_serve({
             "type": "bridge_" + kind,
             "bridge": self.name,
             "session_key": session_key,
             "text": event.text or "",
         })
-        return True
 
     def _create_conversation(self) -> str | None:
         """POST /convs on the hub — returns the server-issued session_key.
@@ -447,6 +473,10 @@ class Bridge:
             return
         session_key = self._session_key_for_chat(chat_id)
         if not session_key:
+            # 改绑/解绑后点旧卡：binding 已不再指向 pending 审批所在的会话
+            logger.warning("bridge %s: card click for %s (chat=%s) has no "
+                           "bound session — verdict not routed", self.name,
+                           task_id, chat_id)
             return
         if kind == "approval":
             await self._flip_approval_card(event_req_id, task_id, event_key)

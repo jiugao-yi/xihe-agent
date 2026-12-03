@@ -463,6 +463,7 @@ class _TurnRenderer:
         self._prompt = prompt_prefix
         self.streamed = False   # any text_delta rendered → final needn't re-print
         self._resolved_seen: dict = {}   # (group, reason) → 上次回显时刻（2s 去重）
+        self._seen_groups: set = {}   # 已打印过的审批组 id（成员加入整卡重推 → 幂等跳过）
 
     def __call__(self, ev: dict):
         etype = ev.get("type")
@@ -500,6 +501,11 @@ class _TurnRenderer:
             if origin != "cli":
                 cprint("\n──── 上下文已重置 ────", Ansi.DIM, emit_func=self._emit)
         elif etype == "approval_request":
+            # 组卡幂等：成员加入时整卡重推——已打印过的组 id 跳过
+            gid = ev.get("id")
+            if gid in self._seen_groups:
+                return
+            self._seen_groups.add(gid)
             cprint("\n危险操作待确认", Ansi.YELLOW + Ansi.BOLD, emit_func=self._emit)
             cprint(f"  {ev.get('summary') or ''}", Ansi.YELLOW, emit_func=self._emit)
             members = ev.get("members") or []
@@ -512,7 +518,7 @@ class _TurnRenderer:
                    emit_func=self._emit)
         elif etype == "clarify_request":
             cprint("\n需要你的回答", Ansi.CYAN + Ansi.BOLD, emit_func=self._emit)
-            cprint(f"  {ev.get('question') or ''})", Ansi.CYAN, emit_func=self._emit)
+            cprint(f"  {ev.get('question') or ''}", Ansi.CYAN, emit_func=self._emit)
             opts = ev.get("options") or []
             for i, o in enumerate(opts):
                 cprint(f"  {i + 1}. {o}", Ansi.DIM, emit_func=self._emit)

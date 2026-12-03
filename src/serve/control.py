@@ -142,12 +142,11 @@ class ControlMixin:
     def _register_bridge(self, ws, cmd) -> None:
         """A platform bridge identified itself on the control link. Remember
         the link (event fan-out and deliver frames use it); the bridge
-        re-sends bridge_attach on every reconnect."""
+        re-sends bridge_attach on every reconnect. State declared in
+        ServeApp.__init__."""
         platform = str(cmd.get("platform") or "")
         bot = str(cmd.get("bot") or platform)
-        self._bridge_links: dict[str, object] = getattr(self, "_bridge_links", {})
         self._bridge_links[platform] = ws
-        self._ws_platform: dict[int, str] = getattr(self, "_ws_platform", {})
         self._ws_platform[id(ws)] = platform
         logger.info("serve: bridge attached (platform=%s, bot=%s)", platform, bot)
 
@@ -166,7 +165,7 @@ class ControlMixin:
         # Flush events that landed while this bridge's link was down — a
         # reconnect must not lose the chat's pending deliverables (the
         # platform user is waiting on an answer that already finished).
-        backlog = getattr(self, "_bridge_backlog", None)
+        backlog = self._bridge_backlog
         if backlog:
             pending = list(backlog.items())
             backlog.clear()
@@ -184,7 +183,6 @@ class ControlMixin:
         """Queue a terminal event for a conversation whose bridge was not
         subscribed when the turn settled. Bounded: only complete/error
         (deliverables), and one event per key (a newer terminal supersedes)."""
-        self._bridge_backlog: dict[str, list] = getattr(self, "_bridge_backlog", {})
         self._bridge_backlog[session_key] = [ev]
 
     def _bridge_platform_of(self, ws) -> str:

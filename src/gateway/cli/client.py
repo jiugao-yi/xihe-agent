@@ -233,7 +233,7 @@ class ReplClient:
         self._turn_sink = q.put_nowait
         try:
             await self._control_ws.send_str(encode_frame(
-                send_frame(self.session_key, text, session_key=self.session_key,
+                send_frame(self.session_key, text,
                            plan=True if plan else None)))
             while True:
                 ev = await q.get()

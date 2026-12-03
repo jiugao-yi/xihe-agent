@@ -216,6 +216,24 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
     return out
 
 
+class _NotifyQueue(queue.Queue):
+    """queue.Queue + 放入回调：worker 线程 put 后经 call_soon_threadsafe 唤醒
+    asyncio 侧排空循环（事件驱动，替代 20ms 忙等轮询）。回调在 worker 线程
+    执行——只做 set，不做任何 await。"""
+
+    def __init__(self, notify):
+        super().__init__()
+        self._notify = notify
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block=block, timeout=timeout)
+        self._notify()
+
+    def put_nowait(self, item):
+        super().put_nowait(item)
+        self._notify()
+
+
 class ChatMixin:
     """Mixin into ServeApp — state lives in ServeApp.__init__ (server.py)."""
 
@@ -338,6 +356,15 @@ class ChatMixin:
                     if ctype == "attach":
                         if await self._handle_attach(ws, cmd):
                             started_convs.add(str(cmd.get("conv") or ""))
+                    elif ctype == "unsubscribe":
+                        # 绑定变更（/unbind）：摘除该 socket 在此会话的订阅，
+                        # 旧会话的 turn 不再推给这个端点
+                        key = str(cmd.get("session_key") or "")
+                        subs = self._subscribers.get(key)
+                        if subs is not None:
+                            subs.discard(ws)
+                            if not subs:
+                                self._subscribers.pop(key, None)
                 elif msg.type == web.WSMsgType.ERROR:
                     logger.warning("serve ws error: %s", ws.exception())
         finally:
@@ -448,15 +475,17 @@ class ChatMixin:
             ring.append((seq, dict(item)))
             if len(ring) > 400:  # bounded: the live window, not history
                 del ring[:len(ring) - 400]
-            # settled conversations' rings die on a timer (grace-aligned)
+            # settled conversations' rings die on a timer (grace-aligned);
+            # 全量扫描惰性化——事件高频时（每 delta 一次 add）不做每次全扫
             import time as _t
             self._ring_touch[session_key] = _t.monotonic()
-            stale = [k for k, t in self._ring_touch.items()
-                     if _t.monotonic() - t > 600]
-            for k in stale:
-                self._event_rings.pop(k, None)
-                self._event_seqs.pop(k, None)
-                self._ring_touch.pop(k, None)
+            if len(self._ring_touch) > 32:
+                stale = [k for k, t in self._ring_touch.items()
+                         if _t.monotonic() - t > 600]
+                for k in stale:
+                    self._event_rings.pop(k, None)
+                    self._event_seqs.pop(k, None)
+                    self._ring_touch.pop(k, None)
 
     def _replay_since(self, session_key: str, last_seq: int) -> list:
         """Replay missed events. Events AFTER the last complete (an ACTIVE
@@ -543,7 +572,8 @@ class ChatMixin:
                 # The triggering user message + the initiating endpoint —
                 # endpoints OTHER than the sender render the message from
                 # this (the sender showed it locally); cross-endpoint
-                # viewing stays coherent.
+                # viewing stays coherent. [:1000] 是传输硬顶（触发消息预览），
+                # 全文以转写本为准——见 CLAUDE.md 截断契约。
                 "text": str(text or "")[:1000],
                 "attachments": att_meta or None,
                 "origin": str(cmd.get("origin") or ""),
@@ -590,7 +620,9 @@ class ChatMixin:
             # and leave the desktop waiting on turn_start forever.
             from core.agent.agent import TurnCallbacks
             from core.agent.turn_runner import AgentTurnParams, AgentTurnRunner
-            q: queue.Queue = queue.Queue()
+            loop = asyncio.get_running_loop()
+            drained = asyncio.Event()
+            q = _NotifyQueue(lambda: loop.call_soon_threadsafe(drained.set))
             emitter = Emitter(q, turn_id, conv_id, session_key)
             try:
                 params = AgentTurnParams(
@@ -631,8 +663,6 @@ class ChatMixin:
                 return
             self._tc.register_active_agent(session_key, agent)
 
-            loop = asyncio.get_running_loop()
-
             def _worker():
                 try:
                     result = runner.run()
@@ -644,24 +674,27 @@ class ChatMixin:
                     emitter.finish()
             fut = loop.run_in_executor(None, _worker)
             try:
-                # Drain emitter → WS while the worker runs. The target socket
+                # Drain emitter → WS while the worker runs — 事件驱动（worker
+                # put 经 call_soon_threadsafe 唤醒，无轮询）。The target socket
                 # is re-resolved per item: `attach` from a reconnected client
                 # swaps it mid-turn, and a dead socket only DETACHES — events
                 # are dropped but the turn keeps running (it persists to the
                 # session) and dies at the grace deadline if nobody
                 # re-attaches. Keep draining even while detached so the
                 # worker's queue can never back up.
-                while True:
-                    try:
-                        item = q.get_nowait()
-                    except queue.Empty:
-                        if fut.done():
+                done_draining = False
+                while not done_draining:
+                    await drained.wait()
+                    drained.clear()
+                    while True:
+                        try:
+                            item = q.get_nowait()
+                        except queue.Empty:
                             break
-                        await asyncio.sleep(0.02)
-                        continue
-                    if item is _DONE:
-                        break
-                    await self._fanout(session_key, item)
+                        if item is _DONE:
+                            done_draining = True
+                            break
+                        await self._fanout(session_key, item)
                 # Flush anything enqueued between the last get_nowait and _DONE
                 # (ordering: _DONE is the worker's final action, so once the
                 # worker is done all real events are already queued).

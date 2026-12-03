@@ -116,6 +116,12 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin,
         # port opens, so a compute-once cache would permanently miss "mcp".
         self._caps: list[str] | None = None
         self._caps_ver = -1
+        # 桥注册表（platform → control 链接）与桥协议状态——bridge_attach
+        # 写入，control 链接断开时摘除。集中声明（M5：Mixin 不懒建状态）。
+        self._bridge_links: dict[str, object] = {}
+        self._ws_platform: dict[int, str] = {}
+        # 桥掉线期间的终态事件积压（complete/error，重连补投）
+        self._bridge_backlog: dict[str, list] = {}
 
     def capabilities(self) -> list[str]:
         from tools import registry
