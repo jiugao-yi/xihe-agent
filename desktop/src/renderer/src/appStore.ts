@@ -69,7 +69,18 @@ export type TraceEvent =
 /** Approval card state on an assistant bubble — set by approval_request,
  *  settled by the user's buttons (optimistic) or approval_resolved (timeout /
  *  interrupt / reply from another client), expired when the turn ends with a
- *  card still pending. */
+ *  card still pending.
+ *
+ *  并发同规则聚组：id 是组 id，members 带全量成员（solo 恒 1 条）。组按钮
+ *  裁决整组（发组 id），成员行按钮单独裁决（发成员 id）——逐行覆盖组裁决。 */
+export interface ApprovalMember {
+  id: string
+  name: string
+  summary: string
+  args?: string
+  status: 'pending' | 'approved' | 'denied'
+}
+
 export interface PendingApproval {
   id: string
   name: string
@@ -78,6 +89,7 @@ export interface PendingApproval {
   /** Raw tool-args JSON (serve-side cap 64K) — the 查看变更 preview reads it.
    *  Absent on older cores / non-args events. */
   args?: string
+  members?: ApprovalMember[]
 }
 
 /** Clarify card state on an assistant bubble — set by clarify_request,
@@ -129,9 +141,9 @@ export interface Message {
   serveId?: string
   pending?: boolean
   error?: boolean
-  /** live approval card for this turn (at most one: approval tools are all
-   *  write → sequential dispatch on the server) */
-  pendingApproval?: PendingApproval
+  /** live approval cards for this turn — 并发 Wave 可同时挂多张卡（不同
+   *  规则各一张），同规则成员聚在一张组卡里 */
+  pendingApprovals?: PendingApproval[]
   /** live clarify card for this turn (at most one) */
   pendingClarify?: PendingClarify
   /** Stop clicked — optimistic, shown until the turn finalises */
@@ -537,17 +549,15 @@ export const useStore = create<DesktopState>()((set, get) => {
     }
   }
 
-  /** After (re)connecting: a turn that survived a dropout server-side (serve
-   *  keeps detached turns running for a grace window) resumes streaming to
-   *  this socket via `attach`. The transcript refetch self-skips while a turn
-   *  streams locally (refetchConv's guard — wiping the live bubble was the
-   *  missing-正在思考… bug); a turn that COMPLETED while we were away is
-   *  settled by the attached{running:false} ack's force-refetch instead. */
+  /** After (re)connecting: re-attach ONLY (按需请求契约——health 之外的接口
+   *  事件驱动/按需触发). Missed events replay from last_seq (A-only: 缺什么
+   *  补什么，不查转写本渲染); a turn that COMPLETED while we were away is
+   *  settled by the attached{running:false} ack's force-refetch. No whole-list
+   *  refetch here — it was the request storm while serve flapped. */
   async function resyncAfterReconnect() {
     const convId = get().activeConvId
     if (!convId || !get().serveConnected) return
     stream?.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
-    await refetchConv(convId)
   }
 
   function handleEvent(e: ServeEvent) {
@@ -555,6 +565,11 @@ export const useStore = create<DesktopState>()((set, get) => {
     // sessions map is keyed by the key's tail segment (the id desktop
     // mints pre-first-send and serve derives into the key) — derive it once.
     const conv = (e as { session_key?: string }).session_key || ''
+    // Replayed history (attach catch-up of SETTLED turns, replay:true) is
+    // not live: reprocessing it would re-render old turns and settle the
+    // current pending bubble with a stale complete. Active-turn replay
+    // (unmarked) flows normally. Same chokepoint semantics as the CLI.
+    if ((e as { replay?: boolean }).replay) return
     // Track the per-conversation event seq — the next attach resumes
     // replay from here (A-only: missed events replay, no refetch).
     const evSeq = (e as { seq?: number }).seq
@@ -783,16 +798,29 @@ export const useStore = create<DesktopState>()((set, get) => {
         if (live) void settleDroppedTurn(e.session_key)
       }
     } else if (e.type === 'approval_request') {
-      patchPending(conv, (m) => ({
-        ...m,
-        pendingApproval: {
+      patchPending(conv, (m) => {
+        // 组请求整卡重推（成员加入时同组 id 再发一次）：幂等 upsert——已裁
+        // 决成员的状态保留，新成员以 pending 落位。
+        const prev = (m.pendingApprovals ?? []).find((c) => c.id === e.id)
+        const rawMembers = e.members?.length
+          ? e.members
+          : [{ id: e.id, name: e.name, summary: e.summary, args: e.args }]
+        const card: PendingApproval = {
           id: e.id,
           name: e.name,
           summary: e.summary,
           status: 'pending',
           args: e.args,
-        },
-      }))
+          members: rawMembers.map((mem) => ({
+            ...mem,
+            status: prev?.members?.find((x) => x.id === mem.id)?.status ?? 'pending',
+          })),
+        }
+        const list = prev
+          ? (m.pendingApprovals ?? []).map((c) => (c.id === e.id ? card : c))
+          : [...(m.pendingApprovals ?? []), card]
+        return { ...m, pendingApprovals: list }
+      })
     } else if (e.type === 'clarify_request') {
       patchPending(conv, (m) => ({
         ...m,
@@ -821,18 +849,11 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'approval_resolved') {
       // Every resolution path lands here — the other client's reply, timeout,
       // interrupt. Our own button click already settled the card optimistically;
-      // this is authoritative for everything else.
-      patchPending(conv, (m) => {
-        const ap = m.pendingApproval
-        if (!ap || ap.id !== e.id || ap.status !== 'pending') return m
-        return {
-          ...m,
-          pendingApproval: {
-            ...ap,
-            status: e.approved ? 'approved' : 'denied',
-          },
-        }
-      })
+      // this is authoritative for everything else. id=成员 id（按成员结算行）。
+      patchPending(conv, (m) => ({
+        ...m,
+        pendingApprovals: settleApproval(m.pendingApprovals ?? [], e.id, e.approved),
+      }))
     } else if (e.type === 'complete') {
       localInflight.delete(conv)
       setConvRunning(conv, false)
@@ -857,7 +878,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         interrupted: interrupted || undefined,
         error: failed || undefined,
         usage: e.usage,
-        pendingApproval: expireApproval(m.pendingApproval),
+        pendingApprovals: expireApprovals(m.pendingApprovals),
         pendingClarify: expireClarify(m.pendingClarify),
         trace: sweepRunningTools(m.trace, interrupted ? 'interrupted' : 'done'),
       }))
@@ -888,7 +909,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         pending: false,
         stopping: undefined,
         error: true,
-        pendingApproval: expireApproval(m.pendingApproval),
+        pendingApprovals: expireApprovals(m.pendingApprovals),
         pendingClarify: expireClarify(m.pendingClarify),
         trace: sweepRunningTools(m.trace),
       }))
@@ -906,6 +927,28 @@ export const useStore = create<DesktopState>()((set, get) => {
   async function settleDroppedTurn(convId: string) {
     const mapped = await refetchConv(convId, true)
     if (!mapped) return
+    // 排队中下一轮的乐观气泡（user+pending，serve 行还没落）只存在于本地
+    // ——快照必然没有它们；整表采用必须把这对补回来，否则用户气泡消失
+    // 直到手动刷新。判别：快照尾部的 user 行内容 == 本地尾部 user 内容
+    // → 这是断线前已完成的那轮本身（快照已覆盖，勿补）；不同 → 是更新的
+    // 排队轮，补。取当前状态尾部（fetch 期间 delta 可能已推进）。
+    const cur = get().sessions[convId] ?? []
+    const tailUser = cur[cur.length - 2]
+    const tailPending = cur[cur.length - 1]
+    const snapLastUser = [...mapped].reverse().find((m) => m.role === 'user')
+    const isNewerQueuedTurn =
+      tailUser?.role === 'user' && !tailUser.serveId &&
+      tailPending?.role === 'assistant' && tailPending.pending &&
+      tailUser.content !== snapLastUser?.content
+    const trailingPair = isNewerQueuedTurn ? [tailUser, tailPending] : []
+    if (trailingPair.length) {
+      set((s) => ({
+        sessions: {
+          ...s.sessions,
+          [convId]: [...mapped, ...trailingPair],
+        },
+      }))
+    }
     const last = mapped[mapped.length - 1]
     // Normal finish: the transcript ends with a settled assistant reply.
     // A trailing USER row is not "dropped" either — the turn's reply may
@@ -1375,8 +1418,10 @@ export const useStore = create<DesktopState>()((set, get) => {
           : undefined
         // Event routing is attach-driven (CQRS): subscribe this conv's event
         // stream BEFORE the send — turn events arrive on the stream socket,
-        // the control socket only carries the command.
-        stream.attach(convId, get().convSessionKeys[convId])
+        // the control socket only carries the command. Attach WITH last_seq:
+        // a seq-less attach replays the whole event ring (settled turns
+        // re-fanout; before the replay filter this re-processed them live).
+        stream.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
         localInflight.add(convId)
         const sent = stream.sendTurn(convId, text, get().convSessionKeys[convId],
           workdir, plan || undefined, regenerate || undefined,
@@ -1468,11 +1513,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       stream.approve(convId, id, approved, always, get().convSessionKeys[convId])
       // Optimistic settle so the buttons react instantly; the server's
       // approval_resolved for our own click is a no-op (status already set).
-      patchPending(convId, (m) => {
-        const ap = m.pendingApproval
-        if (!ap || ap.id !== id || ap.status !== 'pending') return m
-        return { ...m, pendingApproval: { ...ap, status: approved ? 'approved' : 'denied' } }
-      })
+      // id 是组 id（组按钮）时整组结算；是成员 id（行按钮）时只结算该行。
+      patchPending(convId, (m) => ({
+        ...m,
+        pendingApprovals: settleApproval(m.pendingApprovals ?? [], id, approved),
+      }))
     },
 
     answerClarify: (id, answer) => {
@@ -2043,9 +2088,40 @@ function sweepRunningTools(trace?: TraceEvent[], to: 'done' | 'interrupted' = 'd
 
 /** A pending approval outliving its turn (complete/error with no
  *  approval_resolved — e.g. the socket dropped) reads as unanswered. */
-function expireApproval(ap?: PendingApproval): PendingApproval | undefined {
-  if (!ap || ap.status !== 'pending') return ap
-  return { ...ap, status: 'expired' }
+function expireApprovals(list?: PendingApproval[]): PendingApproval[] {
+  return (list ?? []).map((c) => (c.status === 'pending' ? { ...c, status: 'expired' } : c))
+}
+
+/** 落一份审批裁决。targetId 是组 id → 整组 pending 成员一起结算（组按钮 /
+ *  文本 y/n/a 的组裁决）；是成员 id → 只结算该成员（桌面逐行覆盖）。
+ *  全组结算后卡片翻终态：全批准=approved，否则 denied（混合时逐行徽章
+ *  才是真相，顶徽章只表达"是否全部放行"）。 */
+function settleApproval(
+  list: PendingApproval[], targetId: string, approved: boolean,
+): PendingApproval[] {
+  let hit = false
+  const next = list.map((c) => {
+    const isGroup = c.id === targetId
+    const rowHit = c.members?.some(
+      (mem) => mem.id === targetId && mem.status === 'pending',
+    )
+    if (!isGroup && !rowHit) return c
+    hit = true
+    const members = (c.members ?? []).map((mem): ApprovalMember =>
+      mem.status === 'pending' && (isGroup || mem.id === targetId)
+        ? { ...mem, status: approved ? 'approved' : 'denied' }
+        : mem)
+    const allSettled = members.every((mem) => mem.status !== 'pending')
+    return {
+      ...c,
+      members,
+      status: allSettled && c.status === 'pending'
+        ? (approved && members.every((mem) => mem.status === 'approved')
+          ? 'approved' : 'denied')
+        : c.status,
+    }
+  })
+  return hit ? next : list
 }
 
 /** Same contract for a pending clarify. */

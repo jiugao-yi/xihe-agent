@@ -98,7 +98,7 @@ All `browser_*` tools share **module-global** state (`_page`, `_context`, `_brow
 - **Default model `glm-5.2-zp` (Zhipu, via an OpenAI-compatible internal gateway) is not multimodal.** Vision/image tasks must go through `vision_model` (set in config) or `image_ocr` (PaddleOCR/PaddlePaddle, run offline) — never assume the main model can see images.
 
 ## Gotchas
-- **三模式同步考虑（硬规则）**：所有功能——tool、skill 以及一切新能力——设计时必须同时考虑 **CLI、gateway（企微/飞书）、桌面端（serve）** 三种运行模式的呈现与投递通道。能力可以按模式降级（网关 4000 字限制且无代码块渲染、CLI 无 JS、桌面全量），但必须显式为每种模式给出行为，不能只按桌面端做。模式差异的实现面在**接入层**（桥的截断/翻译/渲染、工具 check_fn 的 adapter gating）——内核（agent/提示词/turn）平台无关，不注入平台提示词。
+- **三模式同步考虑（硬规则）**：所有功能——tool、skill 以及一切新能力——设计时必须同时考虑 **CLI、gateway（企微/飞书）、桌面端（serve）** 三种运行模式的呈现与投递通道。能力可以按模式降级（网关 4000 字限制且无代码块渲染、CLI 无 JS、桌面全量），但必须显式为每种模式给出行为，不能只按桌面端做。模式差异的实现面在**接入层**（桥的截断/翻译/渲染、工具 check_fn 的 adapter gating）——内核（agent/提示词/turn）平台无关，不注入平台提示词。**截断契约**：内核不做显示性裁剪，显示效果归端点；内核只保留两类与显示无关的截断——模型上下文预算（tool result spill → stub + `GET /toolresult` 引用）与传输硬顶（emitter `_WS_RESULT_LIMIT`，超限必带引用），超限内容的全文一律走引用由端点按需取。
 - Adding a tool = register **and** add to a `src/core/toolsets.py` toolset. Missing either and the agent won't use it.
 - Browser tools vanish entirely if Playwright isn't importable (check_fn gate) — symptom: "agent has no browser tools."
 - Gateway changes need a process restart to take effect.

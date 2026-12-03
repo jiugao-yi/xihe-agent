@@ -32,8 +32,10 @@ export type ServeEvent =
   /** 实时 span 批量帧：按 serve 的 flush 节奏合帧（一次 set 应用整批）；
    *  运行中行 duration_ms 缺省，前端按 started_at 本地跳秒。 */
   | { type: 'span_frames'; turn_id: string; session_key: string; frames: Array<{ phase: 'start' | 'end'; seq: number; parent_seq?: number | null; kind?: string; name?: string | null; started_at?: number; duration_ms?: number; by?: string; tool_goal?: string; attrs?: Record<string, unknown> }> }
-  | { type: 'approval_request'; turn_id: string; session_key: string; id: string; name: string; summary: string; args?: string }
-  | { type: 'approval_resolved'; turn_id: string; session_key: string; id: string; approved: boolean; reason: string }
+  /** id=组 id（并发同规则聚组）；members 带全量成员（solo 恒 1 条）。
+   *  成员加入时同组 id 整卡重推——消费端幂等 upsert。 */
+  | { type: 'approval_request'; turn_id: string; session_key: string; id: string; name: string; summary: string; args?: string; members?: { id: string; name: string; summary: string; args?: string }[] }
+  | { type: 'approval_resolved'; turn_id: string; session_key: string; id: string; group?: string; approved: boolean; reason: string }
   | { type: 'clarify_request'; turn_id: string; session_key: string; id: string; question: string; options: string[] }
   | { type: 'clarify_resolved'; turn_id: string; session_key: string; id: string; status: string; answer?: string | null }
   | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage }

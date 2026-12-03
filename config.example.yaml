@@ -306,10 +306,11 @@ mock:
         - content: "写入完成"
     # 占位符：{tool_result} / {user_message}（截 200 字）。arguments 可写 dict
     # （自动转 JSON）或预序列化字符串（可故意截断以验证参数自愈路径）。
-    # reasoning 字段可选，验证思考增量通道。空 content 一律转自动兜底（空响应
-    # 会触发循环的 nudge 重试机器）。
-  stream_chunks: 3     # 流式 content 拆成的 delta 块数（桌面渐进渲染验证）
-  delay_ms: 0          # 每次调用前模拟的延迟（TTFT）
+    # reasoning 字段可选（流式时拆成 thought_delta，桌面思考流验证）。
+    # 空 content 一律转自动兜底（空响应会触发循环的 nudge 重试机器）。
+  stream_chunks: 3     # 流式 content/thought 拆成的 delta 块数
+  stream_delay_ms: 0   # 相邻 delta 的停顿毫秒数——设 30~50 桌面渐进渲染才可感知
+  ttft_delay_ms: 0    # 首个 token 前的延迟（TTFT；与逐 delta 停顿 stream_delay_ms 无关）
   fallback_prefix: "[mock]"  # 兜底应答前缀，保证假输出一眼可辨
 
 

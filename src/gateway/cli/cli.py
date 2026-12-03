@@ -19,6 +19,7 @@ from pathlib import Path
 
 from core.config import load_config, AGENT_HOME, api_key_missing_message, seed_default_config
 from gateway.intent import is_stop_intent
+from core.support.approvals import parse_approval_reply
 
 class Ansi:
     # Style
@@ -106,6 +107,7 @@ _ASCII_MAP = {
     # common emoji in LLM replies (best-effort ASCII)
     '✅': '[v]', '❌': '[x]', '❓': '[?]', '❗': '[!]', '📌': '*', '🎯': '*', '✨': '*', '💡': '*',
     '🔥': '!', '⭐': '*', '🔒': '[lock]', '🔑': '[key]', '✋': '[stop]', '👍': '[ok]', '👎': '[no]',
+    '️': '', '︎': '',   # 变体选择符（emoji 修饰）——静默丢弃，不进 drop 日志
 }
 
 # Ranges the Chinese Windows console font DOES cover — preserve these verbatim.
@@ -246,16 +248,34 @@ def _detect_vt() -> bool:
         return False
 
 
+# 提示符可见性 + 光标行状态：prompt()/input() 等待输入期间光标停在
+# "xihe (...) > " 行尾——此期间的系统输出若不先断行，会直接粘在提示符行上，
+# 与用户输入无法区分。_prompt_visible 由两个 REPL 循环在调用 prompt()/input()
+# 前后置位/复位；_broke_for_prompt 标记本轮提示符期是否已断过行（断一次，
+# 流式后续不再断）。_cursor_at_bol 跟踪光标是否在行首——绘制下一次提示符前
+# 若不在行首（上一轮流式文本没有尾随换行），先补换行再画提示符。
+_prompt_visible = False
+_broke_for_prompt = False
+_cursor_at_bol = True
+
+
 def cprint(text: str = "", color: str = "", end: str = "\n", emit_func: Optional[Callable[[str], None]] = None):
     """Thread-safe colored print. Route to scroll region emitter or stdout.
 
     Output is always run through _ascii_safe so box/symbol glyphs never appear
     as boxed "?" — regardless of whether ANSI color is being stripped or kept.
     """
+    global _broke_for_prompt, _cursor_at_bol
     buf = f"{color}{text}{Ansi.RST}"
     if end == "\n":
         buf += "\n"
     buf = _ascii_safe(buf)
+    _cursor_at_bol = buf.endswith("\n")
+
+    if _prompt_visible:
+        if not _broke_for_prompt and not buf.startswith("\n"):
+            buf = "\n" + buf
+        _broke_for_prompt = True
 
     if emit_func is not None:
         with _OUT_LOCK:
@@ -384,11 +404,14 @@ def cli_resume(cmd_ctx: Dict[str, Any], arg: str):
     # Client mode: re-point the live link, or the next turn still addresses
     # the conversation this REPL started with.
     rc = cmd_ctx.get("repl_client")
-    if rc is not None:
-        rc.switch_session(target_key)
+    if rc is not None and not rc.switch_session(target_key):
+        cprint(f"⚠ 已指向 {target_key}；链路重连中，稍候自动生效"
+               "（长时间无效再重启 xihe chat）", Ansi.YELLOW)
+        return
     row = next((r for r in rows if r.get("session_key") == target_key), None)
     title = row.get("title") if row else None
-    cprint(f"[OK] switched to {target_key} {title or '(unnamed)'}", Ansi.GREEN)
+    cprint(f"[OK] switched to {target_key} {title or '(unnamed)'}", Ansi.GREEN,
+           emit_func=cmd_ctx.get("emit"))
 
 
 
@@ -420,81 +443,132 @@ def handle_during_turn(text: str, repl_client, cmd_ctx: Dict[str, Any]):
                 cprint(reply)
             return
         # Unrecognized command → treat as a steer
+    if parse_approval_reply(text) is not None and repl_client.pending_approval_id:
+        repl_client.mark_self_verdict(repl_client.pending_approval_id)
     repl_client.steer(text)
     preview = text[:60]
     cprint(f"[steer] received: {preview}", Ansi.DIM)
 
 
-def _run_client_turn(repl_client, text: str, plan_mode: bool,
-                     set_running: Callable[[bool], None],
-                     emit_func) -> None:
-    """One REPL turn over the serve client link. Rendered from the live
-    event stream (approval/clarify prompts print; the y/n/a reply rides the
-    steer frame — serve folds it onto the pending approval). A failed link
-    returns None and the REPL stays in client mode (the user retries; serve
-    restarts auto-reconnect at the next turn attempt)."""
-    streamed = [False]  # any text_delta rendered → final needn't re-print
+class _TurnRenderer:
+    """Stream event → terminal rendering — shared by live REPL turns and the
+    idle pump (cross-endpoint turns / resets arriving while the prompt sits).
+    ``finalize`` prints the final text on complete: idle turns have no worker
+    to do it post-return, live turns let the worker own that logic."""
 
-    def on_event(ev: dict):
+    def __init__(self, emit_func, finalize: bool = False,
+                 prompt_prefix: str = "xihe > "):
+        self._emit = emit_func
+        self._finalize = finalize
+        self._prompt = prompt_prefix
+        self.streamed = False   # any text_delta rendered → final needn't re-print
+        self._resolved_seen: dict = {}   # (group, reason) → 上次回显时刻（2s 去重）
+
+    def __call__(self, ev: dict):
         etype = ev.get("type")
         if etype == "text_delta":
             t = ev.get("text") or ""
             if t:
-                streamed[0] = True
-                cprint(t, Ansi.GREEN, end="", emit_func=emit_func)
+                self.streamed = True
+                cprint(t, Ansi.GREEN, end="", emit_func=self._emit)
         elif etype == "thought_delta":
             t = ev.get("text") or ""
             if t:
-                cprint(t, Ansi.DIM, end="", emit_func=emit_func)
+                cprint(t, Ansi.DIM, end="", emit_func=self._emit)
         elif etype == "tool_call":
-            cprint(f"\n  * {ev.get('name') or ''}", Ansi.DIM, emit_func=emit_func)
+            cprint(f"\n  * {ev.get('name') or ''}", Ansi.DIM, emit_func=self._emit)
         elif etype == "turn_start":
             # Cross-endpoint turn (bridge/desktop initiated): the triggering
             # input arrives as an event — the sender showed it locally, this
             # terminal renders it. Replayed history is filtered upstream.
+            self.streamed = False   # new round — streamed state restarts
             t = ev.get("text") or ""
             origin = ev.get("origin") or ""
             if t and origin and origin != "cli":
-                cprint(f"\n👤[{origin}] {t}", Ansi.CYAN, emit_func=emit_func)
+                cprint(f"\n{self._prompt}{t}", Ansi.BOLD + Ansi.CYAN,
+                                       emit_func=self._emit)
             reason = ev.get("auto_reset")
             if reason:
                 label = {"idle": "闲置超时", "daily": "每日重置",
                          "manual": "手动"}.get(reason, reason)
                 cprint(f"\n──── 上下文已重置（{label}）────", Ansi.DIM,
-                       emit_func=emit_func)
+                       emit_func=self._emit)
         elif etype == "session_reset":
             # Cross-endpoint reset: draw the round divider (own /reset already
             # answered 已重置 ✅ on the command reply).
             origin = ev.get("origin") or ""
             if origin != "cli":
-                cprint("\n──── 上下文已重置 ────", Ansi.DIM, emit_func=emit_func)
+                cprint("\n──── 上下文已重置 ────", Ansi.DIM, emit_func=self._emit)
         elif etype == "approval_request":
-            cprint("⚠️ 危险操作待确认", Ansi.YELLOW + Ansi.BOLD, emit_func=emit_func)
-            cprint(f"  {ev.get('summary') or ''}", Ansi.YELLOW, emit_func=emit_func)
-            cprint("  输入 y 批准 / n 拒绝 / a 本会话不再询问", Ansi.DIM, emit_func=emit_func)
+            cprint("\n危险操作待确认", Ansi.YELLOW + Ansi.BOLD, emit_func=self._emit)
+            cprint(f"  {ev.get('summary') or ''}", Ansi.YELLOW, emit_func=self._emit)
+            members = ev.get("members") or []
+            if len(members) > 1:
+                for m in members:
+                    cprint(f"  - {m.get('summary') or m.get('name') or '?'}",
+                           Ansi.YELLOW, emit_func=self._emit)
+                cprint("  （y/n/a 作用于以上全部待批项）", Ansi.DIM, emit_func=self._emit)
+            cprint("  输入 y 批准 / n 拒绝 / a 本会话不再询问", Ansi.DIM,
+                   emit_func=self._emit)
         elif etype == "clarify_request":
-            cprint(f"❓ {ev.get('question') or ''}", Ansi.CYAN, emit_func=emit_func)
+            cprint("\n需要你的回答", Ansi.CYAN + Ansi.BOLD, emit_func=self._emit)
+            cprint(f"  {ev.get('question') or ''})", Ansi.CYAN, emit_func=self._emit)
             opts = ev.get("options") or []
             for i, o in enumerate(opts):
-                cprint(f"  {i + 1}. {o}", Ansi.DIM, emit_func=emit_func)
+                cprint(f"  {i + 1}. {o}", Ansi.DIM, emit_func=self._emit)
             if opts:
-                cprint("  （输入编号或原文回复）", Ansi.DIM, emit_func=emit_func)
+                cprint("  （输入编号或原文回复）", Ansi.DIM, emit_func=self._emit)
+        elif etype == "approval_resolved":
+            # 跨端裁决回显：别的端批/拒的这里补一条（自己投的跳过——
+            # 工具结果行已可见）。组裁决多条同文按 (group, reason) 2s 折叠。
+            if ev.get("_self"):
+                return
+            import time as _t
+            now = _t.monotonic()
+            reason = str(ev.get("reason") or "")
+            key = (str(ev.get("group") or ev.get("id")), reason)
+            if now - self._resolved_seen.get(key, 0) < 2:
+                return
+            self._resolved_seen = {k: v for k, v in
+                                   self._resolved_seen.items()
+                                   if now - v < 2}
+            self._resolved_seen[key] = now
+            label = "已批准" if ev.get("approved") else "已拒绝"
+            cprint(f"\n{label}（{reason}）",
+                   Ansi.GREEN if ev.get("approved") else Ansi.RED,
+                   emit_func=self._emit)
         elif etype == "error":
-            cprint(f"\n⚠ {ev.get('message') or 'error'}", Ansi.RED, emit_func=emit_func)
+            cprint(f"\n错误：{ev.get('message') or 'error'}", Ansi.RED, emit_func=self._emit)
+        elif etype == "complete" and self._finalize:
+            cprint(emit_func=self._emit)
+            final_text = ev.get("text") or ""
+            if final_text and not self.streamed:
+                cprint(render_markdown_str(final_text), emit_func=self._emit)
+
+
+def _run_client_turn(repl_client, text: str, plan_mode: bool,
+                     set_running: Callable[[bool], None],
+                     emit_func, prompt_prefix: str = "xihe > ") -> None:
+    """One REPL turn over the serve client link. Rendered from the live
+    event stream (approval/clarify prompts print; the y/n/a reply rides the
+    steer frame — serve folds it onto the pending approval). A failed link
+    returns None and the REPL stays in client mode (the user retries; serve
+    restarts auto-reconnect at the next turn attempt)."""
+    renderer = _TurnRenderer(emit_func, prompt_prefix=prompt_prefix)
 
     def worker():
         set_running(True)
         try:
-            final = repl_client.turn(text, on_event=on_event)
+            final = repl_client.turn(text, on_event=renderer)
             if final is None:
                 cprint("(serve link failed — retry, or restart xihe serve)",
                        Ansi.YELLOW, emit_func=emit_func)
-            elif final and not streamed[0]:
+            elif final and not renderer.streamed:
                 # Deltas streamed live when the model produced them; a final
                 # the stream never delivered (unstreamed api-error text) still
                 # prints here — never silently drop the turn's answer.
                 cprint(render_markdown_str(final), emit_func=emit_func)
-            elif streamed[0]:
+            elif renderer.streamed:
                 cprint(emit_func=emit_func)
         finally:
             set_running(False)
@@ -508,6 +582,7 @@ def run_hybrid(repl_client, cmd_ctx: Dict[str, Any], version: str):
     from prompt_toolkit.history import FileHistory
     from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
     from prompt_toolkit.formatted_text import HTML
+    from prompt_toolkit.patch_stdout import patch_stdout
 
     try:
         prompt_session = PromptSession(
@@ -538,6 +613,7 @@ def run_hybrid(repl_client, cmd_ctx: Dict[str, Any], version: str):
             sys.stdout.write(cleaned)
             sys.stdout.flush()
     _emit = None if _ansi_ok else _plain_emit
+    cmd_ctx["emit"] = _emit
 
     def print_banner():
         banner = f"""{Ansi.BOLD}{Ansi.CYAN}X   X IIIII H   H EEEEE
@@ -552,17 +628,63 @@ X   X IIIII H   H EEEEE
         cprint(_capability_summary(info.get("capabilities")), Ansi.DIM, emit_func=_emit)
     print_banner()
 
+    # Idle stream rendering — the pump delivers cross-endpoint turns/resets
+    # while the prompt sits; without this the CLI is mute for turns another
+    # endpoint starts. patch_stdout routes prints above the prompt line, but
+    # its proxy mangles raw ANSI (ESC -> '?') on VT terminals — enable it
+    # ONLY when output is already ANSI-stripped (no-ansi / non-VT).
+    repl_client.on_idle_event = _TurnRenderer(
+        _emit, finalize=True, prompt_prefix=f"xihe ({model_name}) > ")
+    if not _ansi_ok:
+        _stdout_cm = patch_stdout()
+        _stdout_cm.__enter__()
+    else:
+        _stdout_cm = None
+
     try:
         while True:
+            global _prompt_visible, _broke_for_prompt, _cursor_at_bol
             try:
+                # 上一轮流式文本可能没有尾随换行——画提示符前先回到行首，
+                # 用户输入独占一行
+                if not _cursor_at_bol:
+                    cprint(emit_func=_emit)
+                _prompt_visible = True
+                _broke_for_prompt = False
                 line = prompt_session.prompt(prompt_html)
             except (EOFError, KeyboardInterrupt):
                 cprint("\nBye!", Ansi.DIM, emit_func=_emit)
                 break
+            finally:
+                _prompt_visible = False
             text = line.strip()
             if not text:
                 continue
 
+            # 审批直答：主提示符下的 y/n/a 作用于该会话未决审批（轮次结束
+            # 后的补答入口；turn 进行中的输入走 handle_during_turn 折复）。
+            verdict = parse_approval_reply(text)
+            if verdict is not None and repl_client.pending_approval_id:
+                approved = verdict is not False
+                always = verdict == "always"
+                repl_client.mark_self_verdict(repl_client.pending_approval_id)
+                repl_client.send_control({
+                    "type": "approve", "session_key": repl_client.session_key,
+                    "id": repl_client.pending_approval_id,
+                    "approved": approved, "always": always})
+                continue
+
+            if repl_client.pending_clarify and not text.startswith("/"):
+                qid, options = repl_client.pending_clarify
+                answer = text
+                if text.isdigit() and 1 <= int(text) <= len(options):
+                    # 纯数字 → 对应选项原文（模型读到的是选项内容，不是序号）
+                    answer = options[int(text) - 1]
+                repl_client.send_control({
+                    "type": "clarify", "session_key": repl_client.session_key,
+                    "id": qid, "answer": answer})
+                repl_client.pending_clarify = None
+                continue
             plan_next = False
             if text.startswith("/"):
                 head = text.split(maxsplit=1)[0].lower()
@@ -596,7 +718,7 @@ X   X IIIII H   H EEEEE
 
             _run_client_turn(repl_client, text, plan_next,
                              lambda b: running.__setitem__(0, b),
-                             _emit)
+                             _emit, prompt_prefix=f"xihe ({model_name}) > ")
 
             steer_buf = []
             while running[0]:
@@ -628,6 +750,8 @@ X   X IIIII H   H EEEEE
                 time.sleep(0.02)
             cprint(emit_func=_emit)
     finally:
+        if _stdout_cm is not None:
+            _stdout_cm.__exit__(None, None, None)
         repl_client.close()
 
 def run_fallback(repl_client, cmd_ctx: Dict[str, Any], version: str):
@@ -646,15 +770,50 @@ Model: {model_name}
         cprint(_capability_summary(info.get("capabilities")), Ansi.DIM)
     print_banner()
 
+    # Plain-input fallback still shows cross-endpoint turns (prints may
+    # garble the raw input() line — cosmetic, text itself survives).
+    repl_client.on_idle_event = _TurnRenderer(None, finalize=True,
+                                               prompt_prefix="xihe > ")
+
     try:
         while True:
+            global _prompt_visible, _broke_for_prompt, _cursor_at_bol
             try:
+                if not _cursor_at_bol:
+                    cprint()
+                _prompt_visible = True
+                _broke_for_prompt = False
                 line = input(f"{Ansi.BOLD}{Ansi.CYAN}xihe> {Ansi.RST}")
             except (EOFError, KeyboardInterrupt):
                 cprint("\nBye!", Ansi.DIM)
                 break
+            finally:
+                _prompt_visible = False
             text = line.strip()
             if not text:
+                continue
+            # 审批直答：主提示符下的 y/n/a 作用于该会话未决审批（轮次结束
+            # 后的补答入口；turn 进行中的输入走 handle_during_turn 折复）。
+            verdict = parse_approval_reply(text)
+            if verdict is not None and repl_client.pending_approval_id:
+                approved = verdict is not False
+                always = verdict == "always"
+                repl_client.mark_self_verdict(repl_client.pending_approval_id)
+                repl_client.send_control({
+                    "type": "approve", "session_key": repl_client.session_key,
+                    "id": repl_client.pending_approval_id,
+                    "approved": approved, "always": always})
+                continue
+            if repl_client.pending_clarify and not text.startswith("/"):
+                qid, options = repl_client.pending_clarify
+                answer = text
+                if text.isdigit() and 1 <= int(text) <= len(options):
+                    # 纯数字 → 对应选项原文（模型读到的是选项内容，不是序号）
+                    answer = options[int(text) - 1]
+                repl_client.send_control({
+                    "type": "clarify", "session_key": repl_client.session_key,
+                    "id": qid, "answer": answer})
+                repl_client.pending_clarify = None
                 continue
             plan_next = False
             if text.startswith("/"):
@@ -686,7 +845,8 @@ Model: {model_name}
                         continue
                     # handled:false → unrecognized command, a turn answers it
             _run_client_turn(repl_client, text, plan_next,
-                             lambda b: running.__setitem__(0, b), None)
+                             lambda b: running.__setitem__(0, b), None,
+                             prompt_prefix="xihe > ")
             while running[0]:
                 time.sleep(0.05)
     except (EOFError, KeyboardInterrupt):
@@ -763,28 +923,12 @@ def run_chat(args):
     query = getattr(args, "query", None)
     if query:
         # One-shot: one turn over the client link, streamed to the terminal.
-        streamed = [False]
-        def on_event(ev: dict):
-            etype = ev.get("type")
-            t = ev.get("text") or ""
-            if etype == "text_delta" and t:
-                streamed[0] = True
-                cprint(t, Ansi.GREEN, end="")
-            elif etype == "thought_delta" and t:
-                cprint(t, Ansi.DIM, end="")
-            elif etype == "tool_call":
-                cprint(f"\n  * {ev.get('name') or ''}", Ansi.DIM)
-            elif etype == "complete":
-                # Newline after streamed text; a final the stream never
-                # delivered (unstreamed api-error text) still prints.
-                cprint()
-                final_text = ev.get("text") or ""
-                if final_text and not streamed[0]:
-                    cprint(render_markdown_str(final_text))
-            elif etype == "error":
-                cprint(f"\n⚠ {ev.get('message') or 'error'}", Ansi.RED)
+        # Same renderer as the REPL (finalize=True — no worker prints the
+        # final post-return, the complete event handler does it here).
         try:
-            final = repl_client.turn(query, on_event=on_event)
+            final = repl_client.turn(query,
+                                     on_event=_TurnRenderer(None, finalize=True,
+                              prompt_prefix="xihe > "))
         finally:
             repl_client.close()
         if final is None:

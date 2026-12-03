@@ -16,6 +16,7 @@ own cadence, and the settle points are explicit event boundaries
 (first text delta / complete).
 """
 import asyncio
+import json
 import logging
 import re
 import time
@@ -66,10 +67,22 @@ def _arg_gist(args_summary: str) -> str:
 
 
 def _result_gist(result: str) -> str:
-    for line in (result or "").splitlines():
+    """工具结果摘要。工具结果是 JSON 串：error 字段 → ❌ + 错误摘录（工具
+    失败显示 ✅ + 整块 JSON 是观测到的最差渲染）；其余取首行。"""
+    text = (result or "").strip()
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        err = data.get("error")
+        if err:
+            s = " ".join(str(err).split())
+            return "❌ " + s[:60] + ("…" if len(s) > 60 else "")
+    for line in text.splitlines():
         s = line.strip()
         if s:
-            return s[:60] + ("…" if len(s) > 60 else "")
+            return "✅ " + s[:57] + ("…" if len(s) > 57 else "")
     return ""
 
 
@@ -80,10 +93,14 @@ class TurnFeed:
     (sync intake); this owns the async flush loop and the two settle
     boundaries (first text delta settles stage 1, complete settles stage 2)."""
 
-    def __init__(self, adapter, chat_id: str, reply_req_id=None):
+    def __init__(self, adapter, chat_id: str, reply_req_id=None, live: bool = True):
         self._adapter = adapter
         self.chat_id = chat_id
         self.reply = reply_req_id
+        # live=False（跨端 turn 且平台流式原地更新不可用，如企微的 stream
+        # 必须带新鲜回复上下文）：不做逐帧刷新——每帧 40008 降级一条纯文本，
+        # 一条回复刷成 N 条气泡。静默累积，定稿时一次性发过程+回复两条。
+        self._live = live
         # Transport: stream frames (wecom) when the adapter speaks
         # send_stream; message edits (feishu) via send + edit_message.
         self._use_stream = hasattr(adapter, "send_stream")
@@ -120,13 +137,14 @@ class TurnFeed:
     def on_tool_result(self, name: str, result: str, elapsed: float,
                        by=None, tool_goal=None) -> None:
         self._flush_gist()
-        self._proc_lines.append(f"✅ {_result_gist(result)}")
+        self._proc_lines.append(_result_gist(result))  # 摘要自带 ✅/❌
 
     def on_text(self, text: str) -> None:
         self._reply_text += text
 
     def start(self) -> None:
-        self._task = asyncio.ensure_future(self._run())
+        if self._live:
+            self._task = asyncio.ensure_future(self._run())
 
     async def settle_complete(self) -> None:
         """Turn done — stop the flush loop IMMEDIATELY (a cadence tick during
@@ -139,6 +157,9 @@ class TurnFeed:
                 await asyncio.wait_for(asyncio.shield(self._task), timeout=1.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 self._task.cancel()
+        if not self._live:
+            # 静默模式：过程先落一条，回复随后一条——定稿序与流式一致
+            await self._settle_stage1()
         if self._reply_text:
             await self._send(self._reply_text, self._reply_stream, finish=True)
         if not self._proc_settled:
@@ -167,6 +188,9 @@ class TurnFeed:
         if not content:
             return
         try:
+            if not self._live:
+                await self._adapter.send(self.chat_id, content[:_MAX_MESSAGE])
+                return
             if self._use_stream:
                 await self._adapter.send_stream(
                     chat_id=self.chat_id, content=content[:_MAX_MESSAGE],

@@ -166,7 +166,7 @@ def test_tool_result_placeholder():
 
 def test_streaming_content_split_with_usage_tail():
     c = _client([{"turns": [{"content": "abcdefgh"}]}], stream_chunks=4)
-    chunks = _create(c, _user("hi"), stream=True)
+    chunks = list(_create(c, _user("hi"), stream=True))
     deltas = [ch.choices[0].delta.content for ch in chunks if ch.choices]
     assert len([d for d in deltas if d]) == 4
     assert "".join(deltas) == "abcdefgh"
@@ -295,3 +295,23 @@ def test_mock_enabled_helper():
     assert not mock_enabled({"mock": {"enabled": False}})
     assert not mock_enabled({})
     assert not mock_enabled(None)
+
+def test_reasoning_only_step_gets_fallback_content():
+    """reasoning-only 剧本步必须补兜底内容：loop 的空响应判定只读 content，
+    reasoning-only 会让 nudge（user 消息）把游标归零、同一步无限重发，
+    三连空后终局"连续返回空响应"——刚重置会话第一条消息即死的回归。"""
+    c = _client([{"turns": [{"reasoning": "只思考不回答"}]}])
+    r = _create(c, _user("随便什么"))
+    msg = r.choices[0].message
+    assert msg.reasoning_content == "只思考不回答"
+    assert (msg.content or "").strip()  # 兜底内容保证 loop 有可执行输出
+
+
+def test_reasoning_placeholder_replaced():
+    """reasoning 与 content 同走占位符替换（{user_message} 等）。"""
+    c = _client([{"turns": [{"reasoning": "输入是：{user_message}",
+                             "content": "收到：{user_message}"}]}])
+    r = _create(c, _user("你好世界"))
+    msg = r.choices[0].message
+    assert "你好世界" in msg.reasoning_content
+    assert "你好世界" in msg.content

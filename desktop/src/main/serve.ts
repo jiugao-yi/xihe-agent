@@ -6,16 +6,14 @@
 // restarts / kills the serve child, and reports process-level status to the
 // renderer over the `xihe:status` IPC channel.
 //
-// Always-fresh is the core strategy. On start we probe `/health`; if a xihe is
-// already reachable we KILL it (find its PID on the port, tree-kill) and spawn
-// our own child. The desktop owns the xihe serve lifecycle and we always want
-// the CURRENT code loaded — not whatever stale process a previous launch (or a
-// manual `xihe serve`) left bound to the port (a stale serve means prompts.py /
-// agent.py / tool edits never take effect, which looks like "my changes did
-// nothing"). We only kill something the probe confirmed IS xihe (valid /health
-// body), so a random app squatting the port is left alone and spawnChild
-// surfaces the bind error. After the kill we wait for the port to free before
-// spawning, else web.run_app on the still-bound port crashes the fresh child.
+// 认领制（serve 本就是多端复用的共享资源）：boot 先探活——端口上有健康的
+// xihe 就直接采用（adopted，owned=false），不管它是谁拉的（gateway 的
+// serve_spawn / 手动 xihe serve 同样用）；端口上没有才 spawn 自己的 child
+// （owned=true）。自动路径永不 kill；唯一 kill 入口是显式重启（设置面板
+// 「重启xihe」→ 强制杀 holder + 拉自己的，保证新代码生效）。多端并发
+// spawn 由端口天然仲裁：绑定输家 10048 退出，下一次 boot 探活到赢家的
+// serve → 认领，收敛。adopted serve 死了且 ~10s 无人拉起 → 桌面升级为
+// owner 自己 spawn（单端场景自愈）。
 //
 // Status contract lives here (canonical); preload + renderer/lib/desktop.ts
 // redeclare the same shape across the bundle boundary (preload and the renderer
@@ -136,6 +134,8 @@ export class ServeSupervisor {
   private restartFailures = 0
   private lastExitDetail = ''
   private livenessFailures = 0
+  /** consecutive adoptReprobe misses — 认领的 serve 死亡升级 spawn 的计数 */
+  private adoptFailures = 0
   private readinessDeadline = 0
   private logStream: WriteStream | null = null
   // Boot-time stderr capture (see pipeLogs): the serve child's stderr is only
@@ -180,38 +180,35 @@ export class ServeSupervisor {
     void this.boot()
   }
 
-  /** Restart the serve child so config.yaml edits take effect (serve reads
-   *  config only at boot). Called from the `serve:restart` IPC when the user
-   *  hits 重启xihe in the config panel. Distinct from stop() (final shutdown):
-   *  we kill the current child WITHOUT flipping `stopped`, and set owned=false
-   *  first so the about-to-fire exit handler bails (`if (!this.owned) return`)
-   *  instead of racing boot() with its own scheduleRestart. boot() then probes
-   *  (kills anything still on the port), waits for it to free, and spawns a
-   *  fresh child that re-reads config.yaml. */
+  /** Restart the serve so config.yaml edits take effect (serve reads config
+   *  only at boot). Called from the `serve:restart` IPC when the user hits
+   *  重启xihe in the config panel — the ONLY kill path (认领制下自动路径
+   *  永不 kill，包括 adopted serve）。forceOwn boot: probe → kill whatever
+   *  holds the port → wait for release → spawn our own child. */
   restart(): void {
     if (this.stopped) return
     this.clearTimer()
     this.restartFailures = 0
+    this.backoffIdx = 0
     this.owned = false
-    if (this.child) {
-      try {
-        killTree(this.child.pid)
-      } catch {
-        /* best-effort — boot() will kill whatever is still on the port */
-      }
-      this.child = null
-    }
+    this.child = null
     this.emit('starting', { message: '正在重启xihe以应用配置…', version: null })
-    void this.boot()
+    void this.boot(true)
   }
 
-  private async boot(): Promise<void> {
-    // Kill any confirmed-xihe left on our port so we spawn fresh (see header),
-    // then wait for the bind to release before spawning our own child.
+  private async boot(forceOwn = false): Promise<void> {
+    // 认领制：端口上有健康的 xihe（谁拉的都一样）→ 直接采用，不杀不抢；
+    // 端口上没有（或显式重启）→ spawn 自己的 child。
     const h = await this.probe(READINESS_FETCH_MS)
     if (this.stopped) return
+    if (h && !forceOwn) {
+      this.owned = false
+      this.child = null
+      this.emit('running', { version: h.version, message: undefined })
+      this.scheduleLiveness()
+      return
+    }
     if (h) {
-      this.emit('starting', { message: '重启xihe以加载最新代码…', version: null })
       this.killExistingServe()
       await this.waitForPortFree()
       if (this.stopped) return
@@ -377,6 +374,15 @@ export class ServeSupervisor {
     // emit 'running' or reset the restart-failure breaker for a dead process.
     if (this.owned && !this.child) return
     if (h) {
+      // /health answers ≠ MY child is up: another endpoint's serve (gateway
+      // spawn) also answers. Gate on child LIVENESS — shell-spawn makes
+      // child.pid the cmd.exe wrapper, so PID equality can never work. A
+      // child that lost the bind race exits (10048) within moments; a dead
+      // child must not reset the restart breaker (the exit handler owns the
+      // restart and boot() takes the port back).
+      if (this.child && (this.child.killed || this.child.exitCode !== null)) {
+        return
+      }
       this.backoffIdx = 0
       this.livenessFailures = 0
       this.restartFailures = 0
@@ -423,6 +429,12 @@ export class ServeSupervisor {
     // OK resets the restart-failure breaker and the circuit never opens.
     if (this.owned && !this.child) return
     if (h) {
+      // Same misattribution gate as readinessTick: a dying child (bind lost,
+      // exit handler about to fire) must not read a foreign holder's /health
+      // as its own liveness — that resets the breaker and defeats the circuit.
+      if (this.child && (this.child.killed || this.child.exitCode !== null)) {
+        return
+      }
       this.backoffIdx = 0
       this.restartFailures = 0
       if (this.status.state !== 'running') {
@@ -468,10 +480,20 @@ export class ServeSupervisor {
     const h = await this.probe(READINESS_FETCH_MS)
     if (this.stopped) return
     if (h) {
+      this.adoptFailures = 0
       this.livenessFailures = 0
       this.emit('running', { version: h.version, message: undefined })
       this.scheduleLiveness()
     } else {
+      this.adoptFailures += 1
+      if (this.adoptFailures >= 3) {
+        // adopted serve 死了 ~10s 仍无人拉起——升级为 owner 自己 spawn
+        // （单端场景自愈；多端场景若另一端也拉了，绑定输家下一次 boot 认领）。
+        this.adoptFailures = 0
+        this.owned = true
+        void this.boot()
+        return
+      }
       this.setTimer(() => void this.adoptReprobe(), ADOPT_REPROBE_MS)
     }
   }
@@ -485,9 +507,15 @@ export class ServeSupervisor {
       // can see the real cause — a stuck port (old serve not fully dead) or a
       // config.yaml that crashes serve at boot.
       const tail = this.logTail()
+      // 熔断时端口上若仍有非自己 child 的 xihe（绑定竞争的赢家），明示——
+      // 这不是"修好了"，是别人的 serve 在占位。
+      const holder = findPidOnPort(this.port)
+      const holderHint = holder
+        ? `端口 ${this.port} 被外部 xihe 进程（PID ${holder}）占用 — 已停止自动替换。`
+        : ''
       this.emit('errored', {
         message:
-          `xihe连续${this.restartFailures}次启动失败，已停止自动重启。` +
+          `xihe连续${this.restartFailures}次启动失败，已停止自动重启。${holderHint}` +
           (tail ? `\n最近日志：${tail}` : ''),
         version: null,
       })
@@ -497,7 +525,10 @@ export class ServeSupervisor {
     this.backoffIdx += 1
     this.setTimer(() => {
       if (this.stopped) return
-      this.spawnChild()
+      // Re-boot (probe → kill any holder → spawn), not a bare spawnChild: a
+      // child that lost a bind race to another endpoint's serve would 10048
+      // forever against the surviving holder — boot() takes the port back.
+      void this.boot()
     }, delay)
   }
 

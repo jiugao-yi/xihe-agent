@@ -689,6 +689,18 @@ def _deliver_result(job: dict, content: str) -> None:
                        "ok)", job.get("id"), ", ".join(failed))
 
 
+def _grouped_summary(info: dict) -> str:
+    """审批卡摘要；并发聚组（members > 1）时逐成员列出。"""
+    summary = str(info.get("summary") or "")
+    members = info.get("members") or []
+    if len(members) <= 1:
+        return summary
+    lines = [f"  - {m.get('summary') or m.get('name') or '?'}"
+             for m in members]
+    return (summary + "\n共 %d 项待批：\n" % len(members)
+            + "\n".join(lines))
+
+
 def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, Callable | None]":
     """Build approval callbacks that surface this job's approval cards on its
     delivery chat. Card channel (bridge via the delivery registry, legacy
@@ -721,7 +733,7 @@ def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, C
     def _request(info: dict) -> None:
         from core.support.approvals import encode_task_id
         card_id = str(info.get("id") or "")
-        summary = f"[定时任务: {job_name}] {info.get('summary', '')}"
+        summary = f"[定时任务: {job_name}] {_grouped_summary(info)}"
         if card_capable:
             # Generic spec only — the endpoint renders the platform card
             # (adapter.build_card); core imports no gateway modules.
@@ -734,8 +746,8 @@ def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, C
             logger.warning("Job '%s': card send failed — falling back to "
                            "text approval", job.get("id"))
         card = (f"[定时任务: {job_name}] ⚠️ 需要人工确认\n"
-                f"{info.get('summary', '')}\n"
-                "回复 y 批准本次 / n 拒绝 / a 总是允许")[:4000]
+                f"{_grouped_summary(info)}\n"
+                "回复 y 批准本次 / n 拒绝 / a 总是允许（裁决作用于全部待批项）")[:4000]
         if not _send_to_chat({"platform": platform, "chat_id": chat_id}, card):
             # 卡片没送到就没有确认通道：抛错让 request_approval 立即拒绝，
             # 不空等超时

@@ -164,6 +164,9 @@ def cmd_serve(args):
     Same agent core as chat/gateway, fronted by aiohttp so the desktop (or any
     external client) can drive it over a neutral protocol. See serve/.
     """
+    if getattr(args, "restart", False):
+        # 接管端口：杀掉端口上已有的 xihe 再自己绑定（默认不加则 10048 报错退出）
+        _kill_serve_on_port(f"http://{args.host}:{args.port}")
     from serve import run_serve
     # Seed BEFORE load: on first start the template (with its toolsets roster)
     # must exist when load_config reads, else serve comes up with zero tools
@@ -190,48 +193,58 @@ def _add_config_arg(parser, suppress=False):
     )
 
 
-def _restart_serve_if_running():
-    """Kill a reachable xihe serve so this process re-spawns it with fresh
-    code. Only kills something the /health probe confirms IS xihe (never an
-    unknown squatter on the port); waits for the port to free afterwards."""
+def _kill_serve_on_port(url: str) -> bool:
+    """Kill a reachable xihe serve holding this url's port. Only kills
+    something the /health probe confirms IS xihe (never an unknown squatter);
+    waits for the port to free afterwards. Returns True when a kill happened.
+    """
     import asyncio
     import subprocess
     import urllib.request
     from core.protocols.serve_client import probe
 
-    url = "http://127.0.0.1:7788"
     try:
         if not asyncio.run(probe(url)):
-            return
+            return False
         # confirm it's xihe, not an unrelated process on the port
         with urllib.request.urlopen(url + "/health", timeout=2) as r:
             body = json.loads(r.read())
         if body.get("mode") != "serve":
-            return
+            return False
     except Exception:
-        return
+        return False
     # find the PID owning the port and tree-kill it
+    port_suffix = f":{urllib.request.urlparse(url).port or 7788}"
+    killed = False
     try:
         # netstat on zh-CN Windows emits GBK bytes — text=True would decode
         # as utf-8 and blow up; decode explicitly.
         raw = subprocess.check_output(["netstat", "-ano"])
         out = raw.decode("gbk", errors="replace").splitlines()
         pids = {ln.split()[-1] for ln in out
-                if ":7788" in ln and "LISTENING" in ln}
+                if port_suffix in ln and "LISTENING" in ln}
         for pid in pids:
             subprocess.run(["taskkill", "/PID", pid, "/T", "/F"],
                            capture_output=True)
-            print(f"xihe: stopped serve (pid {pid}); respawning with fresh code")
+            killed = True
+            print(f"xihe: stopped serve (pid {pid})")
     except Exception as e:
-        print(f"xihe: serve restart kill failed: {e}", file=sys.stderr)
+        print(f"xihe: serve kill failed: {e}", file=sys.stderr)
     # wait for the port to free (a racing bind would double-spawn)
     for _ in range(50):
         try:
             if not asyncio.run(probe(url, timeout=0.5)):
-                return
+                return killed
         except Exception:
-            return
+            return killed
         time.sleep(0.2)
+    return killed
+
+
+def _restart_serve_if_running():
+    """Kill a reachable xihe serve so this process re-spawns it with fresh
+    code."""
+    _kill_serve_on_port("http://127.0.0.1:7788")
 
 
 def main():
@@ -246,10 +259,10 @@ def main():
 
     p_chat = sub.add_parser("chat", help="Interactive chat (default)")
     _add_config_arg(p_chat, suppress=True)
-    p_chat.add_argument("--no-restart-serve", dest="restart_serve",
-                        action="store_false", default=True,
-                        help="Do NOT restart a running serve (default: restart "
-                             "it so new code takes effect)")
+    p_chat.add_argument("-restart", dest="restart_serve",
+                        action="store_true", default=False,
+                        help="重启已运行的 serve（杀掉端口上的换新代码）；"
+                             "默认认领不重启")
     p_chat.add_argument("-q", "--query", help="Single query (non-interactive)")
     p_chat.add_argument("-s", "--session", default=None, help="Session key")
     p_chat.add_argument("-r", "--resume", action="store_true",
@@ -257,10 +270,10 @@ def main():
     p_chat.set_defaults(func=cmd_chat)
 
     p_gw = sub.add_parser("gateway", help="Run messaging gateway")
-    p_gw.add_argument("--no-restart-serve", dest="restart_serve",
-                      action="store_false", default=True,
-                      help="Do NOT restart a running serve (default: restart "
-                           "it so new code takes effect)")
+    p_gw.add_argument("-restart", dest="restart_serve",
+                      action="store_true", default=False,
+                      help="重启已运行的 serve（杀掉端口上的换新代码）；"
+                           "默认认领不重启")
     _add_config_arg(p_gw, suppress=True)
     p_gw.add_argument("--platform", default=None, help="Platform (default: from config)")
     p_gw.set_defaults(func=cmd_gateway)
@@ -285,6 +298,8 @@ def main():
     _add_config_arg(p_serve, suppress=True)
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
     p_serve.add_argument("--port", type=int, default=7788, help="Bind port (default 7788)")
+    p_serve.add_argument("-restart", dest="restart", action="store_true", default=False,
+                         help="杀掉端口上已有的 serve 再自己绑定；默认占用即报错退出")
     p_serve.set_defaults(func=cmd_serve)
 
     p_doc = sub.add_parser("doctor", help="Environment health check")

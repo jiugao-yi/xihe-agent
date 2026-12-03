@@ -32,7 +32,7 @@ class _StubAgent:
         self.approved = approved
         self.requests = []
 
-    def request_approval(self, tool, summary, args=""):
+    def request_approval(self, tool, summary, args="", bucket=None):
         self.requests.append((tool, summary))
         return self.approved, "stub", False
 
@@ -57,7 +57,7 @@ def terminal_stub(monkeypatch):
 
 
 def test_terminal_dangerous_command_asks():
-    decision, summary = evaluate("terminal", {"command": "rm -rf /tmp/x"}, MANUAL)
+    decision, summary, _bucket = evaluate("terminal", {"command": "rm -rf /tmp/x"}, MANUAL)
     assert decision == "ask"
     assert "rm -rf /tmp/x" in summary
 
@@ -66,7 +66,7 @@ def test_terminal_killing_agent_host_process_asks():
     # taskkill /im xihe.exe 会杀掉宿主 serve 进程，turn 随进程静默消失
     for cmd in ('taskkill /f /im xihe.exe', 'Stop-Process -Name xihe -Force',
                 'taskkill /pid 123 & taskkill /im XIHE.EXE'):
-        decision, summary = evaluate("terminal", {"command": cmd}, MANUAL)
+        decision, summary, _bucket = evaluate("terminal", {"command": cmd}, MANUAL)
         assert decision == "ask", cmd
         assert "self-termination" in summary
     # 杀其他进程不受影响
@@ -78,7 +78,7 @@ def test_terminal_killing_own_pid_asks():
     # /PID 形式的自缢：命令里没有 "xihe" 字样，靠比对本进程 PID 识别
     for cmd in (f"taskkill /f /pid {os.getpid()}",
                 f"Stop-Process -Id {os.getpid()} -Force"):
-        decision, summary = evaluate("terminal", {"command": cmd}, MANUAL)
+        decision, summary, _bucket = evaluate("terminal", {"command": cmd}, MANUAL)
         assert decision == "ask", cmd
         assert "self-termination" in summary
     # 杀别的 PID 不受影响
@@ -88,7 +88,7 @@ def test_terminal_killing_own_pid_asks():
 
 
 def test_terminal_safe_command_passes():
-    decision, summary = evaluate("terminal", {"command": "ls -la"}, MANUAL)
+    decision, summary, _bucket = evaluate("terminal", {"command": "ls -la"}, MANUAL)
     assert decision == "allow" and summary == ""
 
 
@@ -132,7 +132,7 @@ def test_high_risk_table_conditions(name, args, dangerous):
 
 def test_ask_rule_whole_tool_asks_with_summary():
     cfg = {"approvals": {"ask": ["write_file"]}}
-    decision, summary = evaluate("write_file",
+    decision, summary, _bucket = evaluate("write_file",
                                  {"path": "src/app.py", "content": "x"}, cfg)
     assert decision == "ask"
     assert "write_file" in summary and "src/app.py" in summary
@@ -291,7 +291,7 @@ def test_dispatch_approved_runs_handler(terminal_stub):
 
 def test_dispatch_always_approved_records_flag(terminal_stub):
     class _AlwaysAgent(_StubAgent):
-        def request_approval(self, tool, summary, args=""):
+        def request_approval(self, tool, summary, args="", bucket=None):
             self.requests.append((tool, summary))
             return True, "stub", True
 
@@ -594,7 +594,7 @@ def test_try_resolve_steer_without_pending(make_agent):
 
 def test_evaluate_deny_rule_blocks_without_asking():
     cfg = {"approvals": {"deny": ["terminal(*mkfs*)"]}}
-    decision, summary = evaluate("terminal", {"command": "mkfs /dev/sda"}, cfg)
+    decision, summary, _bucket = evaluate("terminal", {"command": "mkfs /dev/sda"}, cfg)
     assert decision == "deny"
     assert "mkfs" in summary
 
@@ -741,7 +741,7 @@ _EVASION_CMD = ("powershell -Command \"$s = New-Object -ComObject "
 def test_llm_judge_asks_when_regex_misses():
     aux = _FakeAux('{"risk": "dangerous", "category": "delete", '
                    '"reason": "不可逆删除", "effect": "枚举回收站并删除文件"}')
-    decision, summary = evaluate("terminal", {"command": _EVASION_CMD},
+    decision, summary, _bucket = evaluate("terminal", {"command": _EVASION_CMD},
                                  {"approvals": {}}, aux=aux)
     assert decision == "ask"
     assert "delete" in summary and "枚举回收站" in summary
@@ -814,7 +814,7 @@ _ECHO_THEN_JSON = (
 
 def test_llm_judge_recovers_json_after_command_echo():
     aux = _FakeAux(_ECHO_THEN_JSON)
-    decision, summary = evaluate(
+    decision, summary, _bucket = evaluate(
         "terminal", {"command": "stop-process -Id 26952"},
         {"approvals": {}}, aux=aux)
     assert decision == "ask"
@@ -879,7 +879,7 @@ def test_cwd_relative_qualifier_matches_resolved_path():
     qualifiers must match via the cwd-relative candidate of the RESOLVED
     path (config.example documents write_file(src/**) against rewritten
     absolute paths)."""
-    decision, _ = evaluate(
+    decision, _, _bucket = evaluate(
         "write_file", {"path": "E:/ws/src/app.py"},
         {"approvals": {"mode": "manual", "ask": ["write_file(src/**)"]}},
         cwd="E:/ws")
@@ -887,7 +887,7 @@ def test_cwd_relative_qualifier_matches_resolved_path():
 
 
 def test_allow_carveout_matches_relative_candidate():
-    decision, _ = evaluate(
+    decision, _, _bucket = evaluate(
         "write_file", {"path": "E:/ws/src/app.py"},
         {"approvals": {"mode": "manual", "ask": ["write_file"],
                        "allow": ["write_file(src/**)"]}},
@@ -898,7 +898,7 @@ def test_allow_carveout_matches_relative_candidate():
 def test_allow_does_not_match_resolved_outside():
     """Fail-closed: an allow glob must not match a path that RESOLVES
     outside the area it claims (the raw-text pre-fix hole)."""
-    decision, _ = evaluate(
+    decision, _, _bucket = evaluate(
         "write_file", {"path": "E:/elsewhere/src/x.py"},
         {"approvals": {"mode": "manual", "ask": ["write_file"],
                        "allow": ["write_file(src/**)"]}},
@@ -909,7 +909,7 @@ def test_allow_does_not_match_resolved_outside():
 def test_bare_tool_name_rule_matches_without_args_text():
     """rule_text is "" for tools without command/path/action — bare
     tool-name rules (deny: [execute_code]) match on the name alone."""
-    decision, _ = evaluate("execute_code", {"code": "pass"},
+    decision, _, _bucket = evaluate("execute_code", {"code": "pass"},
                            {"approvals": {"mode": "manual",
                                           "deny": ["execute_code"]}})
     assert decision == "deny"

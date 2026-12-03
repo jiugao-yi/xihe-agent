@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 
 from core.protocols.serve_client import encode_frame, probe, send_frame
 
@@ -118,9 +119,13 @@ class ReplClient:
     WS link persists across turns. Steer/interrupt/approval replies ride
     control frames; the event stream renders turn timelines.
 
-    Single turn at a time (the REPL's own loop serializes turns). Not a
-    thread pool: one asyncio loop owns both sockets for the REPL's
-    lifetime."""
+    Both channels run the bridge's own ``reconnect_loop`` (shared serve_client
+    SDK — one wire codec, one reconnect policy): forever, with backoff, re-
+    sending the attach frame on every (re)connect. Stream events route through
+    ``_dispatch``: the active turn eats them; idle events go to
+    ``on_idle_event`` so cross-endpoint turns / resets render while the REPL
+    sits at the prompt. Single turn at a time; one asyncio loop owns both
+    sockets for the REPL's lifetime."""
 
     def __init__(self, session_key: str, serve_url: str = DEFAULT_SERVE):
         self.session_key = session_key
@@ -128,28 +133,108 @@ class ReplClient:
         self._loop = None
         self._stream_ws = None
         self._control_ws = None
-        self._pending: "dict[str, dict]" = {}    # turn_id → settled terminal
+        self._links_task = None
+        # attach 帧常驻（dict 原地改 key）——reconnect_loop 每次 (re)connect
+        # 重发，serve 重启后自动落回当前会话；switch_session 改它即换目标。
+        self._attach_frame = {"type": "attach", "session_key": session_key}
+        # Active turn's consumer (queue putter, set by _turn); None = idle.
+        self._turn_sink = None
+        self.on_idle_event = None   # CLI sets the idle renderer
+        # 未决审批的组 id（approval_request 记下 / resolved·complete 清掉）——
+        # 主提示符下的 y/n/a 直答路由到它（轮次结束后的补答入口）。
+        self.pending_approval_id: "str | None" = None
+        # 未决澄清的问题 id + 选项列表——主提示符下的文本直答它（turn 被
+        # 澄清阻塞时，新消息会排在轮次锁后面永远无响应，必须折成答案投回
+        # 去）。纯数字输入映射为对应选项原文（与提示的"编号或原文回复"一致）。
+        self.pending_clarify: "tuple[str, list] | None" = None
+        # 本端已投过裁决的审批 id——resolved 事件带 _self 标记，渲染层据此
+        # 不回显（自己点的，工具结果行已可见；别的端裁决的要回显）。
+        self.self_resolved_ids: set = set()
+
+    def mark_self_verdict(self, approval_id: "str | None") -> None:
+        if approval_id:
+            self.self_resolved_ids.add(approval_id)
 
     def connect(self) -> bool:
-        """Open the dual channel. Returns False on failure (the caller
-        falls back to embedded mode)."""
+        """Open the dual channel (reconnect loops run forever in background).
+        Returns False when the first connection doesn't come up in time."""
         try:
             self._loop = asyncio.new_event_loop()
             threading.Thread(target=self._loop.run_forever, daemon=True).start()
-            fut = asyncio.run_coroutine_threadsafe(self._connect(), self._loop)
-            return fut.result(timeout=8)
+            self._links_task = asyncio.run_coroutine_threadsafe(
+                self._run_links(), self._loop)
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                if self._stream_ws is not None:
+                    return True
+                time.sleep(0.1)
+            logger.warning("REPL client first connect timed out")
+            return False
         except Exception as e:
             logger.warning("REPL client connect failed: %s", e)
             return False
 
-    async def _connect(self) -> bool:
-        from core.protocols.serve_client import connect
-        s1, self._stream_ws = await connect(self.serve_url, channel="stream")
-        s2, self._control_ws = await connect(self.serve_url, channel="control")
-        self._s1, self._s2 = s1, s2
-        await self._stream_ws.send_str(encode_frame({
-            "type": "attach", "session_key": self.session_key}))
-        return True
+    async def _run_links(self):
+        """Dual reconnect loops — same machinery the bridge runs (identity
+        frame on every connect = re-attach the current session)."""
+        from core.protocols.serve_client import reconnect_loop
+
+        async def _on_stream(ws):
+            self._stream_ws = ws
+
+        async def _on_control(ws):
+            self._control_ws = ws
+
+        async def _on_stream_events(ws, ev):
+            self._dispatch(ev)
+
+        async def _no_control_events(ws, ev):
+            pass    # CLI reads no control frames (hello/error ignored)
+
+        await asyncio.gather(
+            reconnect_loop(self.serve_url, None, _on_stream_events,
+                           identity_frame=self._attach_frame,
+                           channel="stream", on_connected=_on_stream),
+            reconnect_loop(self.serve_url, None, _no_control_events,
+                           channel="control", on_connected=_on_control),
+        )
+
+    def _dispatch(self, ev: dict) -> None:
+        """Route one stream event: the active turn eats it; idle events go to
+        the renderer (cross-endpoint activity while at the prompt). Replayed
+        history — attach catch-up of settled turns — drops at this single
+        chokepoint: it must neither render nor terminal-resolve anything."""
+        if ev.get("replay"):
+            return
+        etype = ev.get("type")
+        # 未决审批追踪：跨 turn_sink/on_idle 两条路都要记（审批请求可能在
+        # turn 中到达，其决议可能在 turn 结束后才来）。
+        if etype == "approval_request":
+            self.pending_approval_id = ev.get("id")
+        elif etype == "approval_resolved":
+            self.pending_approval_id = None
+            key = ev.get("group") or ev.get("id")
+            if key in self.self_resolved_ids:
+                self.self_resolved_ids.discard(key)
+                ev["_self"] = True
+        elif etype == "clarify_request":
+            self.pending_clarify = (ev.get("id"), ev.get("options") or [])
+        elif etype in ("complete", "error"):
+            self.pending_approval_id = None
+            self.pending_clarify = None
+            self.self_resolved_ids.clear()
+        sink = self._turn_sink
+        if sink is not None:
+            sink(ev)
+        elif self.on_idle_event is not None:
+            try:
+                self.on_idle_event(ev)
+            except Exception:
+                logger.warning("idle event render failed", exc_info=True)
+
+    def _link_dead(self) -> bool:
+        ws = self._stream_ws
+        return ws is None or bool(getattr(ws, "closed", False))
 
     def turn(self, text: str, on_event=None, plan: bool = False) -> "str | None":
         """Run one turn; blocks until its terminal. on_event(ev) mirrors
@@ -165,26 +250,20 @@ class ReplClient:
 
     async def _turn(self, text: str, on_event, plan: bool = False):
         from core.protocols.serve_client import send_frame
-        await self._control_ws.send_str(encode_frame(
-            send_frame(self.session_key, text, session_key=self.session_key,
-                       plan=True if plan else None)))
-        async for msg in self._stream_ws:
-            if msg.type != msg.type.TEXT:
-                return None
-            try:
-                ev = json.loads(msg.data)
-            except json.JSONDecodeError:
-                continue
-            # Replayed history (attach catch-up) is not this turn: a settled
-            # turn's complete must neither render nor terminal-resolve here,
-            # or /resume onto a conversation with history returns the OLD
-            # reply. Active-turn replay (unmarked) flows normally.
-            if ev.get("replay"):
-                continue
-            if on_event:
-                on_event(ev)
-            if ev.get("type") in _TERMINALS:
-                return ev.get("text") or ""
+        q: "asyncio.Queue" = asyncio.Queue()
+        self._turn_sink = q.put_nowait
+        try:
+            await self._control_ws.send_str(encode_frame(
+                send_frame(self.session_key, text, session_key=self.session_key,
+                           plan=True if plan else None)))
+            while True:
+                ev = await q.get()
+                if on_event:
+                    on_event(ev)
+                if ev.get("type") in _TERMINALS:
+                    return ev.get("text") or ""
+        finally:
+            self._turn_sink = None
 
     def command(self, text: str):
         """Forward a slash command to serve's executor (POST /command).
@@ -209,20 +288,34 @@ class ReplClient:
         self.send_control({"type": "interrupt",
                            "session_key": self.session_key})
 
-    def switch_session(self, session_key: str) -> None:
-        """Re-point the link at another conversation (CLI /resume). Turns
-        address the new key; the stream socket re-attaches so the new
-        conversation's events (including a mid-turn one) render here."""
+    def switch_session(self, session_key: str) -> bool:
+        """Re-point the link at another conversation (CLI /resume). The
+        attach frame's key updates in place — the reconnect loop lands the
+        new conversation on every (re)connect — plus an immediate attach on
+        the live stream ws. False = the link can't carry it right now (the
+        background loop still lands the new attach once it heals)."""
+        self.session_key = session_key
+        self._attach_frame["session_key"] = session_key
+
         async def _sw():
-            self.session_key = session_key
-            await self._stream_ws.send_str(encode_frame(
+            ws = self._stream_ws
+            if ws is None or ws.closed:
+                return False
+            await ws.send_str(encode_frame(
                 {"type": "attach", "session_key": session_key}))
+            return True
+
         try:
-            asyncio.run_coroutine_threadsafe(_sw(), self._loop).result(timeout=5)
+            return bool(asyncio.run_coroutine_threadsafe(
+                _sw(), self._loop).result(timeout=5))
         except Exception:
-            logger.warning("client switch_session(%s) failed", session_key,
+            logger.warning("client switch_session(%s) re-attach failed — "
+                           "reconnect loop will land it", session_key,
                            exc_info=True)
+            return False
 
     def close(self) -> None:
+        if self._links_task is not None:
+            self._links_task.cancel()
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._loop.stop)

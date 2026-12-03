@@ -120,7 +120,7 @@
       <h3>桌面端 Electron <small>desktop/（TS）</small></h3>
       <ul>
         <li>UI 渲染 · 输入采集</li>
-        <li><b>进程监督</b>（spawn / 探活 / 重启 serve · always-fresh：端口上有旧 xihe 先杀再起）</li>
+        <li><b>进程监督</b>（认领制：探活到健康 serve 直接采用不杀 · 端口无 serve 才自己拉起 · 显式「重启xihe」才杀换）</li>
         <li><b>新会话：POST /convs</b>（serve 签发 session_key + 标题，桌面同步）</li>
         <li><b>双通道 WS</b>：/stream 事件 + /control 命令（serveClient.ts）</li>
       </ul>
@@ -146,7 +146,7 @@
     </div>
   </div>
   <div class="sdk">共享 <b>客户端 SDK</b> <code>core/protocols/serve_client.py</code>：帧编解码 · connect(channel=) / reconnect_loop(channel=) / probe（<b>桥、CLI one-shot 与 CLI REPL（ReplClient）复用；桌面为 TS 侧独立实现</b>）</div>
-  <div class="spawn">启动方向：<b>接入方发起</b> —— 任何端先启动即 detached 拉起 `xihe serve`；桥 / CLI attach 注册；无人拥有关闭权</div>
+  <div class="spawn">启动方向：<b>接入方发起</b> —— 探活到 serve 一律认领（多端复用，不杀不抢）；缺位才 detached 拉起 `xihe serve`（端口即互斥锁，绑定输家认领赢家）；桥 / CLI attach 注册；无人拥有关闭权</div>
 
   <div class="arrow-h">▼</div>
 

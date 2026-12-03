@@ -224,15 +224,23 @@ class Emitter:
         # render a change preview from them; absent for older cores.
         if info.get("args"):
             event["args"] = info["args"]
+        # 并发同规则聚组：id 是组 id，members 带全量成员（solo 恒 1 条）。
+        # 第二个成员加入时同组 id 整卡重推，消费端按 id 幂等 upsert。
+        if info.get("members"):
+            event["members"] = info["members"]
         self._emit(event)
 
     def on_approval_result(self, info: dict, approved: bool, reason: str) -> None:
         # The desktop optimistically settles the card on its own button click;
         # this event covers every other resolution path (timeout / interrupt /
-        # the other client's reply).
-        self._emit({"type": "approval_resolved", "session_key": self._session_key,
-                    "id": info.get("id"), "approved": bool(approved),
-                    "reason": reason})
+        # the other client's reply). group=组 id（聚组时同组多成员各发一条，
+        # 文本通道按 group 去重提示）。
+        event = {"type": "approval_resolved", "session_key": self._session_key,
+                 "id": info.get("id"), "approved": bool(approved),
+                 "reason": reason}
+        if info.get("group"):
+            event["group"] = info["group"]
+        self._emit(event)
 
     def on_clarify_request(self, info: dict) -> None:
         self._emit({"type": "clarify_request", "session_key": self._session_key,

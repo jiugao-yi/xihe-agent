@@ -225,10 +225,14 @@ class XiheAgent:
         # 审批协调。delegate/specialist 子代理在构造处改为共享父代理的这
         # 个 dict：pending 可能挂在子代理的 turn 里，而外部（serve approve
         # 命令 / gateway steer / CLI 输入）只能拿到顶层 agent —— 共享引用
-        # 让 resolve 打通到任意深度。写工具顺序执行，同时至多一个 pending。
+        # 让 resolve 打通到任意深度。groups（同规则并发 ask 的聚组注册表，
+        # key=组 id → {id, key, members, left}）随 dict 共享：父/子代理
+        # 并发命中同一策略的 ask 聚到同一张卡。
         self._approval_shared: dict = {
             "request_cb": None,
             "result_cb": None,
+            "groups": {},
+            "groups_lock": threading.Lock(),
         }
         # Mid-turn asks（审批/澄清）共用的等待骨架：单 pending + 中断/超时
         # 感知。业务语义（verdict/记忆、自由文本答案）在各自流程层。
@@ -479,11 +483,27 @@ class XiheAgent:
     def pending_approval(self) -> Optional[dict]:
         """当前等待人工审批的操作（无则 None）。浅拷贝、不含 Event，
         供 serve/gateway/CLI 的路由层查询与展示。kind-exact：clarify
-        占槽时不遮蔽审批视图。"""
-        return self._midturn.approval_view()
+        占槽时不遮蔽审批视图。并发同规则聚组时返回组视图（id=组 id，
+        members 带全量成员）——文本 y/n/a 的一份裁决由此作用于整组。"""
+        view = self._midturn.approval_view()
+        if view is None:
+            return None
+        groups: dict = self._approval_shared.get("groups") or {}
+        with self._approval_shared["groups_lock"]:
+            group = next((g for g in groups.values()
+                          if any(m.get("id") == view.get("id")
+                                 for m in g["members"])), None)
+            members = [dict(m) for m in group["members"]] if group else None
+        if not members:
+            return view
+        first = members[0]
+        return {"id": group["id"], "kind": "approval",
+                "tool": first.get("name"), "summary": first.get("summary"),
+                "args": first.get("args"), "members": members}
 
     def request_approval(self, tool: str, summary: str,
-                         args: str = "") -> tuple[bool, str, bool]:
+                         args: str = "",
+                         bucket: "str | None" = None) -> tuple[bool, str, bool]:
         """请求人工批准一个危险操作，阻塞至决议/超时/中断。
 
         由 dispatch 汇聚点在工具 handler 执行前调用（工具线程）。等待骨架
@@ -491,6 +511,9 @@ class XiheAgent:
         绝（cron 等无人值守场景，不空等超时）、超时按 timeout_action。
         ``args`` 是原始参数 JSON 串（调用方已截断）——桌面审批卡用它渲染
         待执行的变更预览；CLI/gateway 消费方忽略它。
+        ``bucket`` 是 evaluate 命中的策略身份（"ask:{rule}"/"danger:{类}"）：
+        并行 Wave 里同 bucket 的并发 ask 聚成一张卡、共享一份组裁决（桌面
+        仍可按成员 id 逐行覆盖）；None（测试直调等无策略路径）独立成卡。
         Returns (approved, reason, always)——always=True 表示用户选了
         "批准且本会话不再询问"，由调用方写入会话记忆。
         """
@@ -501,18 +524,53 @@ class XiheAgent:
             timeout = 300.0
         timeout_allows = str(cfg.get("timeout_action") or "deny").strip().lower() == "allow"
 
+        groups: dict = self._approval_shared.setdefault("groups", {})
+        glock = self._approval_shared["groups_lock"]
+        key = (tool, bucket) if bucket else None
+        with glock:
+            group = next((g for g in groups.values() if g["key"] == key),
+                         None) if key else None
+            if group is None:
+                group = {"id": uuid.uuid4().hex, "key": key,
+                         "members": [], "left": 0}
+                groups[group["id"]] = group
+
         payload = {"tool": tool, "summary": summary, "args": args}
+        real_cb = self._approval_shared["request_cb"]
+
+        def _emit_grouped(info: dict) -> None:
+            # hub 造好成员问题（info["id"]=成员 qid）：登记进组后整组重发。
+            # 第二个成员加入时同一张卡带全量成员重推——桌面按组 id 幂等
+            # upsert，桥重发一张全量卡（旧卡点击仍路由到同一组 id）。
+            with glock:
+                group["members"].append({
+                    "id": info["id"], "name": info.get("tool"),
+                    "summary": info.get("summary"),
+                    "args": info.get("args") or "",
+                })
+                group["left"] += 1
+                members = [dict(m) for m in group["members"]]
+            first = members[0]
+            real_cb({"id": group["id"], "tool": first.get("name"),
+                     "summary": first.get("summary"),
+                     "args": first.get("args") or "",
+                     "members": members})
+
         # Span wraps ONLY the blocking wait — busy/no-callback paths resolve
         # instantly and read as ~0ms instead of polluting the attribution.
         _asp = self._trace.fork("approval_wait", "approval", tool=tool) \
             if self._trace else None
         q = self._midturn.request(
             "approval", payload,
-            on_request=self._approval_shared["request_cb"],
+            on_request=_emit_grouped if real_cb else None,
             timeout=timeout)
         if _asp is not None:
             self._trace.close_span(_asp, status=q.status)
-        info = {"id": q.id, **payload}
+        info = {"id": q.id, "group": group["id"], **payload}
+        with glock:
+            group["left"] -= 1
+            if group["left"] <= 0:
+                groups.pop(group["id"], None)
 
         if q.status == "busy":
             return False, q.reason, False
@@ -537,23 +595,35 @@ class XiheAgent:
             reason = "超时未确认，已按配置放行" if timeout_allows else "超时未确认，已自动拒绝"
 
         self._notify_approval_result(info, approved, reason)
-        logger.info("approval resolved: tool=%s approved=%s always=%s reason=%s",
-                    tool, approved, always, reason)
+        logger.info("approval resolved: tool=%s approved=%s always=%s reason=%s group=%s",
+                    tool, approved, always, reason, group["id"])
         return approved, reason, always
 
     def resolve_approval(self, approval_id: str | None = None,
                          approved: bool = True, note: str = "",
                          always: bool = False) -> bool:
         """对当前 pending 审批下决议（serve approve 命令 / gateway steer /
-        CLI 输入经 try_resolve_steer 调用）。approval_id 为空时匹配当前唯一
-        pending；always=True 随"批准"一起传（"本会话不再询问"）。
-        Returns True 表示决议已送达。"""
+        CLI 输入经 try_resolve_steer 调用）。approval_id 是组 id 时整组生效
+        （组卡按钮 / 文本 y/n/a 的一份裁决）；是成员 id 时只裁决该成员
+        （桌面逐行覆盖）；为空时匹配当前唯一 pending。always=True 随
+        "批准"一起传（"本会话不再询问"）。Returns True 表示决议送达了
+        至少一个等待中的审批。"""
         answer = {"approved": bool(approved), "always": bool(always),
                   "note": note or ("用户批准" if approved else "用户拒绝")}
         if approval_id:
+            groups: dict = self._approval_shared.get("groups") or {}
+            glock = self._approval_shared["groups_lock"]
+            with glock:
+                group = groups.get(str(approval_id))
+                member_ids = [m["id"] for m in group["members"]] if group else None
+            if member_ids is not None:
+                ok = False
+                for mid in member_ids:
+                    ok = self._midturn.resolve(mid, answer) or ok
+                return ok
             return self._midturn.resolve(approval_id, answer)
-        # 无 id（CLI/steer 文本路径）：只投最老 pending 审批——resolve(None)
-        # 现在仅指 clarify 槽，审批 verdict 不能误投澄清。
+        # 无 id（旧路径）：只投最老 pending 审批——resolve(None) 仅指
+        # clarify 槽，审批 verdict 不能误投澄清。
         return self._midturn.resolve_oldest_approval(answer)
 
     def _notify_approval_result(self, info: dict, approved: bool,

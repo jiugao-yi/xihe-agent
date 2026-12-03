@@ -8,6 +8,7 @@ degradation, no code-block rendering — the gateway contract from CLAUDE.md),
 and wecom cards for approval/clarify stay on the adapter's card protocol.
 """
 import logging
+import time
 
 from gateway.bridge import Bridge
 
@@ -25,6 +26,9 @@ class WecomBridge(Bridge):
                                # old bot keyed by msg_id; one req_id serves one
                                # reply, reusing a stale one is WeCom 40008)
         self._last_msg = {}    # chat_id → the trigger message's msg_id
+        # (chat_id, group, reason) → last notify ts — 组裁决一次结算 N 个成员，
+        # N 条同文 resolved 事件只提示一次（成员单独裁决相隔远，各提示）。
+        self._resolved_seen: dict = {}
 
     async def _on_serve_event(self, ev: dict) -> None:
         # Settled-turn replay (serve marks events after the last complete) is
@@ -58,7 +62,12 @@ class WecomBridge(Bridge):
             text = str(ev.get("text") or "").strip()
             if origin and origin != self._adapter.name and text:
                 await self._send(chat_id, f"👤 {text}")
-            feed = TurnFeed(self._adapter, chat_id, reply)
+            # 流式原地更新（stream 消息）必须带新鲜回复上下文（40008）：
+            # 跨端 turn 没有——静默累积、定稿一次发（live=False），否则每帧
+            # 降级一条纯文本，一条回复刷成 N 条气泡。飞书类 edit 传输不受此限。
+            live = (origin == self._adapter.name
+                    or hasattr(self._adapter, "edit_message"))
+            feed = TurnFeed(self._adapter, chat_id, reply, live=live)
             self._feeds[chat_id] = feed
             feed.start()
         elif etype == "thought_delta":
@@ -103,6 +112,18 @@ class WecomBridge(Bridge):
         elif etype == "approval_request":
             await self._push_approval_card(chat_id, ev)
         elif etype == "approval_resolved":
+            # 组裁决 → N 条同文 resolved 事件：按 (chat, group, reason) 的
+            # 2 秒窗折叠成一条提示。
+            g = ev.get("group")
+            if g:
+                key = (chat_id, str(g), str(ev.get("reason") or ""))
+                now = time.monotonic()
+                last = self._resolved_seen.get(key)
+                self._resolved_seen = {k: t for k, t in self._resolved_seen.items()
+                                       if now - t < 2}
+                if last is not None and now - last < 2:
+                    return
+                self._resolved_seen[key] = now
             await self._send(chat_id, f"✅ 审批已有结果：{ev.get('reason') or ''}")
         elif etype == "clarify_request":
             await self._push_clarify_card(chat_id, ev)
@@ -131,6 +152,11 @@ class WecomBridge(Bridge):
         from core.support.approvals import encode_task_id
         from gateway.platforms.wecom import build_approval_card
         summary = f"[{ev.get('name') or ''}] {ev.get('summary') or ''}"
+        members = ev.get("members") or []
+        if len(members) > 1:
+            lines = [f"  - {m.get('summary') or m.get('name') or '?'}"
+                     for m in members]
+            summary += f"\n共 {len(members)} 项待批（裁决作用于全部）：\n" + "\n".join(lines)
         task_id = encode_task_id("approval", str(ev.get("id")))
         self._approval_card_summaries[task_id] = summary
         card = build_approval_card(summary, task_id)

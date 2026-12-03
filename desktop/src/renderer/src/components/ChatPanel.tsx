@@ -18,7 +18,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { useStore, type Message, type PendingApproval, type PendingClarify } from '../appStore'
+import { useStore, type ApprovalMember, type Message, type PendingApproval, type PendingClarify } from '../appStore'
 import { cn } from '../lib/cn'
 import { desktop } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
@@ -259,19 +259,19 @@ type PreviewState =
  *  write hasn't landed, so desktop readFile sees the true pre-change content —
  *  that's the old side of the write_file diff. patch compares its own
  *  old/new snippets (hunk-level, more focused than the whole file). */
-function ApprovalChangePreview({ ap }: { ap: PendingApproval }) {
+function ApprovalChangePreview({ name, args }: { name: string; args?: string }) {
   const [open, setOpen] = useState(false)
   const [state, setState] = useState<PreviewState>({ kind: 'idle' })
 
   async function load(): Promise<void> {
     let parsed: Record<string, unknown>
     try {
-      parsed = JSON.parse(ap.args ?? '')
+      parsed = JSON.parse(args ?? '')
     } catch {
       setState({ kind: 'unavailable', reason: '参数不可解析（旧版 serve 或参数过大被截断）' })
       return
     }
-    if (ap.name === 'patch') {
+    if (name === 'patch') {
       const oldText = typeof parsed.old === 'string' ? parsed.old : ''
       const newText = typeof parsed.new === 'string' ? parsed.new : ''
       if (Math.max(oldText.length, newText.length) > PREVIEW_MAX_CHARS) {
@@ -361,74 +361,134 @@ function ApprovalChangePreview({ ap }: { ap: PendingApproval }) {
   )
 }
 
-/** Approval card — surfaces a dangerous operation blocked mid-turn for the
- *  user's verdict. Buttons only while the turn (and the request) is live;
- *  settled/expired cards stay as a record with a result badge. */
+/** Approval card — surfaces dangerous operations blocked mid-turn for the
+ *  user's verdict. 并发同规则聚组卡：multi 时逐成员列行，行按钮单独裁决
+ *  （成员 id），组按钮整组裁决（组 id）。Buttons only while the turn (and
+ *  the request) is live; settled/expired cards stay as a record with badges. */
 function ApprovalCard({ ap, running, onApprove }: {
   ap: PendingApproval
   running: boolean
   onApprove: (id: string, approved: boolean, always?: boolean) => void
 }) {
-  const settled =
-    ap.status === 'approved' ? '已批准'
-    : ap.status === 'denied' ? '已拒绝'
-    : ap.status === 'expired' ? '已失效'
-    : null
+  const expired = ap.status === 'expired'
+  const members: ApprovalMember[] = ap.members?.length
+    ? ap.members
+    : [{
+        id: ap.id, name: ap.name, summary: ap.summary, args: ap.args,
+        status: ap.status === 'approved' ? 'approved'
+          : ap.status === 'denied' ? 'denied' : 'pending',
+      }]
+  const multi = members.length > 1
+  const anyPending = members.some((mem) => mem.status === 'pending')
+  // Expired card: rows still pending read as expired (they can never be
+  // answered — the turn is gone).
+  const effStatus = (mem: ApprovalMember): ApprovalMember['status'] | 'expired' =>
+    expired && mem.status === 'pending' ? 'expired' : mem.status
   // Preview is pending-only: after settle the write has landed (or the turn
   // moved on), so a disk read would no longer show the pre-change content.
-  const previewable =
-    ap.status === 'pending' && ap.args != null && (ap.name === 'write_file' || ap.name === 'patch')
+  const previewable = (mem: ApprovalMember) =>
+    effStatus(mem) === 'pending' && mem.args != null &&
+    (mem.name === 'write_file' || mem.name === 'patch')
+  const badge = (st: ApprovalMember['status'] | 'expired') => (
+    <span
+      className={
+        'rounded-md px-1.5 py-0.5 text-[10px] ' +
+        (st === 'approved' ? 'bg-success/10 text-success'
+          : st === 'denied' ? 'bg-danger/10 text-danger'
+          : 'bg-ink/10 text-ink-3')
+      }
+    >
+      {st === 'approved' ? '已批准' : st === 'denied' ? '已拒绝' : '已失效'}
+    </span>
+  )
+  const groupButtons = (target: string, labels: { ok: string; deny: string }) =>
+    running ? (
+      <div className="mt-2 flex gap-2">
+        <button
+          onClick={() => onApprove(target, true)}
+          className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+        >
+          {labels.ok}
+        </button>
+        <button
+          onClick={() => onApprove(target, true, true)}
+          title="批准这一次，且本会话内相同操作不再询问"
+          className="rounded-lg border border-success/50 px-3 py-1 text-xs font-medium text-success hover:bg-success/10"
+        >
+          批准，不再询问
+        </button>
+        <button
+          onClick={() => onApprove(target, false)}
+          className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500"
+        >
+          {labels.deny}
+        </button>
+      </div>
+    ) : (
+      // Request outlived the running flag locally (socket dropped before
+      // complete) — same treatment as expired, without rewriting status.
+      <div className="mt-2 text-xs text-ink-4">等待答复（回合已结束，无法批复）</div>
+    )
+
+  // Solo — the original single-operation card (buttons target the group id,
+  // which for one member is the same verdict path).
+  if (!multi) {
+    const mem = members[0]
+    const st = effStatus(mem)
+    return (
+      <div className="w-fit rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm">
+        <div className="flex items-center gap-1.5 font-medium text-warning">
+          <ShieldAlert className="h-4 w-4" />
+          危险操作待确认
+          <span className="text-[10px] font-normal text-ink-4">{mem.name}</span>
+        </div>
+        <div className="mt-1 max-w-md whitespace-pre-wrap break-all text-ink-2">{mem.summary}</div>
+        {previewable(mem) && <ApprovalChangePreview name={mem.name} args={mem.args} />}
+        {st === 'pending' ? (
+          groupButtons(ap.id, { ok: '批准', deny: '拒绝' })
+        ) : (
+          <div className="mt-2">{badge(st)}</div>
+        )}
+      </div>
+    )
+  }
+
+  // Multi — one row per member: its own summary + badge + 批/拒 override; the
+  // footer's group buttons settle every still-pending member at once.
   return (
     <div className="w-fit rounded-xl border border-warning/40 bg-warning/10 px-3 py-2.5 text-sm">
       <div className="flex items-center gap-1.5 font-medium text-warning">
         <ShieldAlert className="h-4 w-4" />
         危险操作待确认
         <span className="text-[10px] font-normal text-ink-4">{ap.name}</span>
+        <span className="text-[10px] font-normal text-ink-4">共 {members.length} 项</span>
       </div>
-      <div className="mt-1 max-w-md whitespace-pre-wrap break-all text-ink-2">{ap.summary}</div>
-      {previewable && <ApprovalChangePreview ap={ap} />}
-      {ap.status === 'pending' ? (
-        running ? (
-          <div className="mt-2 flex gap-2">
-            <button
-              onClick={() => onApprove(ap.id, true)}
-              className="rounded-lg bg-emerald-600 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-500"
-            >
-              批准
-            </button>
-            <button
-              onClick={() => onApprove(ap.id, true, true)}
-              title="批准这一次，且本会话内相同操作不再询问"
-              className="rounded-lg border border-success/50 px-3 py-1 text-xs font-medium text-success hover:bg-success/10"
-            >
-              批准，不再询问
-            </button>
-            <button
-              onClick={() => onApprove(ap.id, false)}
-              className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-medium text-white hover:bg-rose-500"
-            >
-              拒绝
-            </button>
+      {members.map((mem) => (
+        <div key={mem.id} className="mt-2 border-t border-warning/20 pt-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="max-w-md whitespace-pre-wrap break-all text-ink-2">{mem.summary}</div>
+            {effStatus(mem) !== 'pending' && badge(effStatus(mem))}
           </div>
-        ) : (
-          // Request outlived the running flag locally (socket dropped before
-          // complete) — same treatment as expired, without rewriting status.
-          <div className="mt-2 text-xs text-ink-4">等待答复（回合已结束，无法批复）</div>
-        )
-      ) : (
-        <div className="mt-2">
-          <span
-            className={
-              'rounded-md px-1.5 py-0.5 text-[10px] ' +
-              (ap.status === 'approved'
-                ? 'bg-success/10 text-success'
-                : 'bg-danger/10 text-danger')
-            }
-          >
-            {settled}
-          </span>
+          {previewable(mem) && <ApprovalChangePreview name={mem.name} args={mem.args} />}
+          {effStatus(mem) === 'pending' && running && (
+            <div className="mt-1.5 flex gap-2">
+              <button
+                onClick={() => onApprove(mem.id, true)}
+                className="rounded-lg border border-success/50 px-2.5 py-0.5 text-xs font-medium text-success hover:bg-success/10"
+              >
+                批准此项
+              </button>
+              <button
+                onClick={() => onApprove(mem.id, false)}
+                className="rounded-lg border border-danger/50 px-2.5 py-0.5 text-xs font-medium text-danger hover:bg-danger/10"
+              >
+                拒绝此项
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      ))}
+      {anyPending && !expired && running && groupButtons(ap.id, { ok: '批准全部', deny: '拒绝全部' })}
     </div>
   )
 }
@@ -711,13 +771,14 @@ const AssistantRow = memo(function AssistantRow({ m, i, convId, running, pending
                       (pending && (m.timing.spans?.length ?? 0) > 0)) && (
           <TimingTrace convId={convId} timing={m.timing} />
         )}
-        {m.pendingApproval && (
+        {(m.pendingApprovals ?? []).map((ap) => (
           <ApprovalCard
-            ap={m.pendingApproval}
+            key={ap.id}
+            ap={ap}
             running={running}
             onApprove={cbs.onApprove}
           />
-        )}
+        ))}
         {m.pendingClarify && (
           <ClarifyCard
             cl={m.pendingClarify}

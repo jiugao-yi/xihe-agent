@@ -380,7 +380,7 @@ class ToolRegistry:
                     # relative rule qualifiers match what the write resolves
                     # against on gateway agents without a bound workspace.
                     _ag_cwd = Path.cwd()
-                _decision, _summary = evaluate(
+                _decision, _summary, _bucket = evaluate(
                     name, args, getattr(_ag, "config", None), _sk,
                     aux=getattr(_ag, "aux", None),
                     cwd=str(_ag_cwd) if _ag_cwd else None)
@@ -397,7 +397,8 @@ class ToolRegistry:
                     # cards show a diff for the path the write will ACTUALLY
                     # hit — the decision above was made on these too.
                     _approved, _why, _always = _ag.request_approval(  # type: ignore[attr-defined]  # duck-typed parent_agent
-                        name, _summary, args=json.dumps(args, ensure_ascii=False)[:65536])
+                        name, _summary, args=json.dumps(args, ensure_ascii=False)[:65536],
+                        bucket=_bucket)
                     _approval_record = {
                         "decision": "approved" if _approved else "rejected",
                         "summary": _summary,

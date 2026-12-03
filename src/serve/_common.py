@@ -14,6 +14,13 @@ _DEFAULT_USER = "desktop"
 # tool_result_storage spill threshold: at or below it the full content IS in
 # sessions.db, so nothing is lost by sending it whole; above it the history
 # only ever held the preview + side-store path, which /toolresult serves.
+#
+# 截断契约（三模式规则的推论）：内核不做显示性裁剪——显示效果归端点（桥的
+# 4000 字降级 / CLI 字符替换 / 桌面折叠懒加载）。内核只保留两类与显示无关
+# 的截断：模型上下文预算（tool_result_storage spill）与这里的传输硬顶；
+# 超限内容的全文一律走引用（/toolresult、/toolargs、trace）由端点按需取。
+# `truncated` 标志只表达本硬顶（≠ 模型预算 stub——进 emitter 的 result
+# 已是预算层决定的最终形态）。
 _WS_RESULT_LIMIT = 15_000
 
 # Cap on a persisted-reasoning payload sent over the WS (historical 思考 card).

@@ -552,15 +552,18 @@ def remember_rule(session_key: str | None, name: str, args: dict,
 def evaluate(name: str, args: dict, config: dict | None,
              session_key: str | None = None,
              aux: Optional[Any] = None,
-             cwd: str | None = None) -> tuple[str, str]:
+             cwd: str | None = None) -> tuple[str, str, "str | None"]:
     """三值审批决策：'deny' 配置即拒（不等待、不弹窗）/ 'ask' 弹人工审批 /
-    'allow' 放行。aux 传入辅助 LLM 客户端时，正则漏网的 terminal 命令追加
-    一次语义判定（漏斗命中才判）。cwd 传入调用方工作目录：路径类工具的
-    规则同时以 cwd 相对形式匹配（文档化的 write_file(src/**) 限定符）。"""
+    'allow' 放行。第三项 bucket 是命中策略的身份（"ask:{rule}" /
+    "danger:{类别}" / "danger:llm:{类别}"，未命中任何策略为 None）——
+    同 bucket 的并发 ask 聚成一张审批卡（agent 侧按它聚组）。aux 传入辅助
+    LLM 客户端时，正则漏网的 terminal 命令追加一次语义判定（漏斗命中才
+    判）。cwd 传入调用方工作目录：路径类工具的规则同时以 cwd 相对形式匹
+    配（文档化的 write_file(src/**) 限定符）。"""
     approvals_cfg = ((config or {}).get("approvals") or {})
     mode = str(approvals_cfg.get("mode") or "manual").strip().lower()
     if mode == "auto":
-        return "allow", ""
+        return "allow", "", None
 
     args = args or {}
     texts = _match_texts(name, args, cwd)
@@ -571,42 +574,42 @@ def evaluate(name: str, args: dict, config: dict | None,
 
     for rule in approvals_cfg.get("deny") or []:
         if _matches(rule):
-            return "deny", f"deny 规则 {rule}"
+            return "deny", f"deny 规则 {rule}", None
     for rule in approvals_cfg.get("allow") or []:
         if _matches(rule):
-            return "allow", ""
+            return "allow", "", None
     mem = _rules_for(session_key, approvals_cfg) if session_key else None
     if mem is not None and any((name, t) in mem for t in texts):
-        return "allow", ""
+        return "allow", "", None
 
     # ask 规则：用户圈定的需确认工具。置于 allow 之后，allow 才能 carve-out
     # （ask: [write_file] + allow: [write_file(src/**)] = src 内的写免问）。
     for rule in approvals_cfg.get("ask") or []:
         if _matches(rule):
             if mem is not None and (name, f"ask:{rule}") in mem:
-                return "allow", ""
-            return "ask", f"审批规则 {rule}：{_generic_summary(name, args)}"
+                return "allow", "", None
+            return "ask", f"审批规则 {rule}：{_generic_summary(name, args)}", f"ask:{rule}"
 
     detail = _danger_detail(name, args)
     if detail is not None:
         if session_key and (name, f"danger:{detail[0]}") in \
                 _rules_for(session_key, approvals_cfg):
-            return "allow", ""
-        return "ask", detail[1]
+            return "allow", "", None
+        return "ask", detail[1], f"danger:{detail[0]}"
 
     verdict = _maybe_llm_judge(name, args, config, aux)
     if verdict is not None:
         cat = verdict["category"]
         if session_key and (name, f"danger:llm:{cat}") in \
                 _rules_for(session_key, approvals_cfg):
-            return "allow", ""
+            return "allow", "", None
         _judge_tls.last = ((session_key or "", name, text), cat)
         logger.info("approval llm judge: category=%s reason=%s", cat,
                     verdict["reason"])
         effect = verdict.get("effect") or verdict.get("reason") or "未提供说明"
         return "ask", (f"LLM 判定危险（{cat}）：{effect}："
-                       f"{args.get('command', '')}")
-    return "allow", ""
+                       f"{args.get('command', '')}"), f"danger:llm:{cat}"
+    return "allow", "", None
 
 
 _APPROVE_WORDS = {"y", "yes", "ok", "好", "好的", "是", "行", "同意", "批准",

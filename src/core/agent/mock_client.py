@@ -117,7 +117,8 @@ class MockChatClient:
         if self._inline and self._script_file:
             logger.warning("mock: both scenarios and script_file set — script_file wins")
         self._stream_chunks = max(1, _int_or(mock.get("stream_chunks"), 3, "stream_chunks"))
-        self._delay_ms = max(0, _int_or(mock.get("delay_ms"), 0, "delay_ms"))
+        self._stream_delay_ms = max(0, _int_or(mock.get("stream_delay_ms"), 0, "stream_delay_ms"))
+        self._ttft_delay_ms = max(0, _int_or(mock.get("ttft_delay_ms"), 0, "ttft_delay_ms"))
         self._prefix = str(mock.get("fallback_prefix") or "[mock]")
         # GIL makes next() atomic — unique ids across concurrent conversations
         self._id_seq = itertools.count(1)
@@ -193,8 +194,8 @@ class MockChatClient:
     # ------------------------------------------------------------------- create
 
     def _create(self, **kwargs):
-        if self._delay_ms:
-            time.sleep(self._delay_ms / 1000.0)
+        if self._ttft_delay_ms:
+            time.sleep(self._ttft_delay_ms / 1000.0)
         msgs = kwargs.get("messages") or []
         last_role = msgs[-1].get("role") if msgs else None
         last_user_idx = max((i for i, m in enumerate(msgs) if m.get("role") == "user"),
@@ -242,11 +243,17 @@ class MockChatClient:
         content = None
         if turn is not None:
             reasoning = turn.get("reasoning") or None
+            if isinstance(reasoning, str):
+                reasoning = self._placeholders(reasoning, msgs, turn_text)
             tcs_raw = turn.get("tool_calls")
             c = turn.get("content")
             content = self._placeholders(c, msgs, turn_text) if isinstance(c, str) else c
         tcs = self._normalize_tool_calls(tcs_raw)
-        if not tcs and not (reasoning or "") and not (isinstance(content, str) and content.strip()):
+        # reasoning 不算可执行输出：loop 的空响应判定只读 content/tool_calls，
+        # reasoning-only 步会触发 nudge——而 nudge 是 user 消息，游标（最后一条
+        # user 之后的 assistant 行数）随之归零，同一剧本步被无限重发（空响应
+        # 三连 → 终局警告）。reasoning-only 步一并补兜底内容。
+        if not tcs and not (isinstance(content, str) and content.strip()):
             content = self._fallback_content(msgs, turn_text, last_role)
         return content, tcs, reasoning
 
@@ -262,13 +269,42 @@ class MockChatClient:
                 return MockChatClient._msg_text(m)
         return ""
 
+    def _tool_digest(self, text: str) -> str:
+        """{tool_result} 占位符的摘要：原始工具结果是 JSON 串，直接透传会把
+        整个错误对象灌进剧本台词——错误提取一行，成功一行，非 JSON 原样。"""
+        text = (text or "").strip()
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return self._snippet(text)
+        if isinstance(data, dict):
+            err = data.get("error")
+            if err:
+                # 纯文字——摘要会作为模型台词流到各端，emoji 会被 CLI 的
+                # ascii_safe 再映射一层（✅→[v]），两层渲染叠加很难看
+                return f"失败：{self._snippet(str(err), 160)}"
+            ans = data.get("answer")
+            if ans:
+                # clarify 的 answer = 用户选择项内容，原样呈现
+                return self._snippet(str(ans), 160)
+            parts = []
+            for k, v in data.items():
+                if isinstance(v, (bool, int, float)) or (
+                        isinstance(v, str) and v.strip()):
+                    parts.append(f"{k}={self._snippet(str(v), 40)}")
+                if len(parts) >= 3:
+                    break
+            if parts:
+                return "；".join(parts)
+        return "完成"
+
     @staticmethod
     def _snippet(text, limit: int = 200) -> str:
         return " ".join(str(text).split())[:limit]
 
     def _placeholders(self, content: str, msgs, turn_text: str) -> str:
         # plain replace — no str.format, so scripted braces can't evaluate
-        content = content.replace("{tool_result}", self._snippet(self._last_tool_text(msgs)))
+        content = content.replace("{tool_result}", self._tool_digest(self._last_tool_text(msgs)))
         content = content.replace("{user_message}", self._snippet(turn_text))
         return content
 
@@ -306,4 +342,12 @@ class MockChatClient:
             chunks.append(_delta_chunk(content=piece))
         # trailing usage-only chunk (empty choices) — matches include_usage
         chunks.append(SimpleNamespace(choices=[], usage=usage))
-        return chunks
+
+        def _paced():
+            # stream_delay_ms：相邻 delta 的停顿——没有它所有块瞬间到齐，
+            # 桌面的渐进渲染与整段直出无从区分（ttft_delay_ms 只模拟首字延迟）。
+            for i, ch in enumerate(chunks):
+                if i and self._stream_delay_ms:
+                    time.sleep(self._stream_delay_ms / 1000.0)
+                yield ch
+        return _paced()
