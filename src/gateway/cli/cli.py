@@ -885,7 +885,7 @@ def run_chat(args):
         return 2
 
     from datetime import datetime
-    from gateway.cli.client import ReplClient, create_conversation
+    from gateway.cli.client import ReplClient
 
     fresh_session_id = f"auto_{datetime.now():%Y%m%d_%H%M%S}"
     picked_key = None  # a /resume pick IS a full session_key — used key-direct
@@ -899,20 +899,15 @@ def run_chat(args):
     else:
         session_name = fresh_session_id
 
-    # Key issuance: a picked conversation key is used as-is; --session derives
-    # locally (pure string derivation, no DB); fresh gets a server-issued key
-    # (POST /convs — serve is the sole issuer).
+    # Key issuance: picked key used as-is; --session 与 fresh 都本地派生（与
+    # -s 同语义，纯字符串推导）。启动不 POST /convs——会话在首条消息落库时
+    # 才真实创建，否则每次重启 CLI 都会堆积一个 0 消息的空会话。
     if picked_key:
         session_key = picked_key
-    elif getattr(args, "session", None):
+    else:
         cli_source = SessionSource(platform="cli", chat_id=session_name,
                                    chat_type="dm")
         session_key = session_store.build_key(cli_source)
-    else:
-        session_key = create_conversation()
-        if not session_key:
-            print("serve 会话创建失败（POST /convs）", file=sys.stderr)
-            return 2
 
     repl_client = ReplClient(session_key, url)
     if not repl_client.connect():

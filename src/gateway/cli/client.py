@@ -22,27 +22,6 @@ DEFAULT_SERVE = "http://127.0.0.1:7788"
 _TERMINALS = ("complete", "error")
 
 
-async def _create_conv() -> str | None:
-    """POST /convs — the server is the sole issuer of session_keys."""
-    import aiohttp
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.post(DEFAULT_SERVE + "/convs", json={}) as r:
-                if r.status != 201:
-                    return None
-                data = await r.json()
-                return data.get("session_key")
-    except Exception:
-        return None
-
-
-def create_conversation() -> str | None:
-    try:
-        return asyncio.run(_create_conv())
-    except Exception:
-        return None
-
-
 async def _fetch_sessions() -> list:
     import aiohttp
     async with aiohttp.ClientSession() as s:
