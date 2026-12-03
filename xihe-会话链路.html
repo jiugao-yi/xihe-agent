@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>xihe · 会话链路 —— 一次完整 turn 的组件时序（2026-12-03）</title>
+<style>
+  :root{
+    --ink:#1f2733; --sub:#5b6675; --line:#d9e0ea; --bg:#f4f6fa;
+    --client:#eef4ff; --client-edge:#9dbcf5;
+    --proto:#fff4e0; --proto-edge:#e8b45a;
+    --kernel-edge:#5f9e6e;
+    --l1:#e8f1ff; --l2:#e9f7ef; --l3:#f0ecff; --l4:#eef6f4;
+    --ext:#f2f3f5; --mem:#fff7e6;
+    --card:#ffffff; --shadow:0 1px 3px rgba(30,45,70,.10);
+    --diff:#c0392b;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.5;padding:28px 18px;
+  }
+  .wrap{max-width:1240px;margin:0 auto}
+  h1{font-size:22px;margin-bottom:6px}
+  h2{font-size:16px;margin:26px 0 10px;padding-left:10px;border-left:4px solid var(--kernel-edge)}
+  .lead{color:var(--sub);font-size:13.5px;margin-bottom:20px}
+  .lead b{color:var(--ink)}
+  .panel{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:var(--shadow);margin-bottom:18px}
+  .panel h3{font-size:14px;margin-bottom:12px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--sub);font-weight:600}
+  td:first-child{white-space:nowrap;font-weight:600}
+  td code, li code{font-size:11px;color:var(--sub);background:#f6f8fa;padding:1px 4px;border-radius:4px}
+  .phase{display:inline-block;background:var(--kernel-edge);color:#fff;border-radius:6px;padding:2px 10px;font-size:12px;font-weight:700;margin-bottom:8px}
+  .seq{background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-family:Consolas,"Courier New",monospace;font-size:11.5px;line-height:1.45;overflow-x:auto;white-space:pre;color:#2c3e50}
+  .seq b{color:#1f6f43}
+  .seq i{color:#b8562d;font-style:normal}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px}
+  .note{font-size:11.5px;color:var(--sub);margin-top:10px}
+  .tag{background:#fff;border:1px solid var(--proto-edge);border-radius:6px;padding:2px 8px;font-size:11.5px;color:var(--ink)}
+  .legend{font-size:11.5px;color:var(--sub);margin:0 0 14px}
+  .legend .tag{margin-right:8px}
+  @media (max-width:900px){.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>xihe · 会话链路 —— 一次完整 turn 的组件时序</h1>
+  <p class="lead">场景：<b>企微用户发消息 → turn 内一次 write_file 触发审批 → 用户在桌面批准 → 工具执行 → 流式回复</b>。三端（企微桥 / 桌面 / CLI）与 serve 内部组件的完整交互链。组件职责的全景见 <b>xihe-架构总览.html</b>，本文只讲"一次 turn 里谁在什么时候跟谁说了什么"。</p>
+  <p class="legend">
+    <span class="tag">实线箭头 = 同步调用 / 帧投递</span>
+    <span class="tag">虚线语义 = 异步事件（经事件环扇出，无阻塞）</span>
+    <span class="tag">[P1]~[P6] = 下文分阶段表的编号</span>
+  </p>
+
+  <!-- ===== 全景时序 ===== -->
+  <div class="panel">
+    <h3>全景时序（简化泳道）</h3>
+    <div class="seq"> 企微用户      WecomAdapter   WecomBridge        serve control/conv          serve 内核                      桌面 / CLI
+    │              │              │   /control        │   (conversations)        │ (loop/registry/approvals)     │   /stream
+    │   文本消息    │              │                   │                          │                              │
+    ├─────────────>│              │                   │                          │                              │
+    │              │▒▒ 回调(req_id) ▒│                   │                          │                              │
+    │              │  chat→key 解析 │── [P1] bridge_send ──>│                      │                              │
+    │              │              │                   │── [P2] turn 锁+订阅 ──────>│── AgentTurnRunner 新建 agent  │
+    │              │              │                   │<─── turn_start 事件扇出 ────────────────────────────────┤──│
+    │              │              │                   │                          │── mock/模型 流式 ──> text_delta┤  │
+    │              │              │                   │                          │── [P3] registry 审批门        │  │
+    │              │              │                   │                          │    evaluate → ask(聚组)       │  │
+    │              │              │                   │                          │── approval_request 事件 ──────┼─>│ 桌面组卡
+    │              │<─── 企微审批卡 ──────────────────────┤                          │── CLI/企微 同帧 ──────────────┼─>│  │
+    │              │              │                   │<── approve 帧（桌面点击）─┤                              │  │
+    │              │              │                   │── resolve_approval ──────>│── MidturnHub 逐成员放行      │  │
+    │              │              │                   │                          │── write_file 执行 → 结果     │  │
+    │              │              │                   │                          │── [P5] 流式回复 → complete ───┼─>│  │
+    │<── 回复定稿 ──┤<── TurnFeed ─┤                   │                          │── [P6] 消息/trace 落库        │  │</div>
+  </div>
+
+  <!-- ===== 参与组件速查 ===== -->
+  <div class="panel">
+    <h3>参与组件速查（本场景涉及的）</h3>
+    <table>
+      <tr><th>层</th><th>组件</th><th>在本 turn 里的职责</th></tr>
+      <tr><td rowspan="3">端点</td><td>WecomAdapter <code>platforms/wecom.py</code></td><td>持平台 WSS；收用户回调（req_id）；发卡片/流式消息（stream 帧需新鲜 req_id）</td></tr>
+      <tr><td>WecomBridge <code>gateway/wecom_bridge.py</code></td><td>chat→session_key 解析（conv_bindings）；TurnFeed 两阶段渲染；审批卡推送；approve 帧转发</td></tr>
+      <tr><td>桌面 renderer / CLI <code>appStore.ts</code> / <code>cli.py</code></td><td>事件渲染（气泡/文本）；卡片交互；y/n/a 与澄清直答（approve/clarify 帧）</td></tr>
+      <tr><td rowspan="7">serve</td><td>control.py <code>serve/control.py</code></td><td>/control 帧路由：bridge_send / send / steer / interrupt / <b>approve / clarify</b> / bridge_attach</td></tr>
+      <tr><td>conversations.py <code>serve/conversations.py</code></td><td>/stream attach + 事件扇出 _fanout + 事件环 _event_rings；<b>_handle_send（turn 入口）</b>；_conv_turn_lock；_approve/_clarify 路由</td></tr>
+      <tr><td>AgentTurnRunner <code>serve/…/turn_runner.py</code></td><td>每 turn 新建 XiheAgent + emitter；把 TurnCallbacks 接到事件流</td></tr>
+      <tr><td>XiheAgent.loop <code>core/agent/agent.py</code></td><td>上下文组装/压缩/预算；流式模型调用；工具派发 Wave；迭代边界持久化</td></tr>
+      <tr><td>registry 审批门 <code>core/registry.py</code></td><td>工具执行前 evaluate → deny/allow/<b>ask（bucket）</b>；ask → request_approval（带 bucket 聚组）</td></tr>
+      <tr><td>MidturnHub + approvals <code>core/support/</code></td><td>等待骨架（id 键 coexist）；<b>聚组注册表</b>（组 id→members）；审批记忆/规则；try_resolve_steer</td></tr>
+      <tr><td>session/message/trace_store <code>core/session/</code></td><td>消息每迭代落库、trace/usage、标题、会话列表</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== 分阶段 ===== -->
+  <div class="panel">
+    <h3>阶段明细（表内步骤号对应全景图 [P*]）</h3>
+
+    <div class="phase">P1 消息入站</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>1.1</td><td>用户 → WecomAdapter</td><td>企微平台 WSS 回调（带 req_id——后续 stream/卡片的回复锚点）</td></tr>
+      <tr><td>1.2</td><td>WecomAdapter → WecomBridge</td><td>回调进桥；<code>is_stop_intent</code> 命中则走打断（不发 turn）</td></tr>
+      <tr><td>1.3</td><td>WecomBridge → serve control.py</td><td>conv_bindings 解析 chat→session_key（未命中自然派生，不回写）→ <b>bridge_send 帧</b>（/control）</td></tr>
+      <tr><td>1.4</td><td>control.py → conversations.py</td><td>serve 侧定位会话 → <b>_handle_send（turn 入口）</b></td></tr>
+    </table>
+
+    <div class="phase">P2 turn 装配</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>2.1</td><td>_conv_turn_lock(session_key)</td><td>跨端回合锁：同会话已有 turn 在跑则排队（跨端并发消息串行）</td></tr>
+      <tr><td>2.2</td><td>AgentTurnRunner 新建 agent</td><td>每 turn 新建 XiheAgent（共享 llm_client/compressor/registry 等重状态）；emitter 建 TurnCallbacks</td></tr>
+      <tr><td>2.3</td><td>turn_control 注册</td><td>active_agents[session_key] = agent——approve/clarify/interrupt 帧由此路由到正确 turn</td></tr>
+      <tr><td>2.4</td><td>事件环 + 扇出</td><td>ring 开录（per-conv seq）；<b>turn_start 扇出</b>（text/origin=wecom）——桌面/CLI 据此回显用户输入</td></tr>
+      <tr><td>2.5</td><td>订阅保障</td><td>桥未订阅该会话时 serve 请桥 attach（≤5s 等待）；桌面/CLI 靠已 attach 的流接收</td></tr>
+      <tr><td>2.6</td><td>用户消息落库</td><td>message_store（serve 是唯一持久家）</td></tr>
+    </table>
+
+    <div class="phase">P3 工具派发与审批（聚组）</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>3.1</td><td>XiheAgent → mock/模型</td><td>流式调用（mock 按剧本游标步进；stream_delay_ms 逐 delta 停顿）；reasoning/content/tool_calls 增量</td></tr>
+      <tr><td>3.2</td><td>tool_calls → registry.dispatch</td><td>Wave 并行池派发；路径重写后进<b>审批门</b></td></tr>
+      <tr><td>3.3</td><td>evaluate → ask</td><td>决策链：deny → 直接拒；allow/记忆 → 放行；<b>ask（bucket="ask:{rule}"）</b>→ 聚组等待</td></tr>
+      <tr><td>3.4</td><td>request_approval（bucket）</td><td>同批同 bucket 的并发 ask <b>聚成一张组卡</b>：组 id + 成员列表（成员加入整卡重推）；每个成员挂 MidturnQuestion 等待</td></tr>
+      <tr><td>3.5</td><td>approval_request 事件扇出</td><td>{组id, name, summary, args, members} ——桌面组卡（组按钮+逐成员覆盖）、企微按钮卡、CLI 文本卡</td></tr>
+      <tr><td>3.6</td><td>用户在桌面点「批准」</td><td>serveClient approve 帧（/control）→ conversations._approve → turn_control 定位 agent → <b>resolve_approval(组id)</b> → MidturnHub 逐成员放行</td></tr>
+      <tr><td>3.7</td><td>approval_resolved 扇出</td><td>每成员一条（approved+reason+group）；桌面结算对应行、CLI _self 过滤（自己投的不重复回显）</td></tr>
+      <tr><td>3.8</td><td>拒绝路径</td><td>blocked 错误回灌模型（"不得改用其他工具实现相同效果"）；超时按 timeout_action（默认 deny）</td></tr>
+    </table>
+
+    <div class="phase">P4 工具执行与回灌</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>4.1</td><td>write_file 执行</td><td>真工具面执行（read-before-edit 守卫等约束生效）；结果 JSON</td></tr>
+      <tr><td>4.2</td><td>tool_result 事件</td><td>result（15K 传输硬顶，超限 truncated + /toolresult 引用）+ elapsed + id（与 tool_call 配对）</td></tr>
+      <tr><td>4.3</td><td>结果回灌 + 步进</td><td>tool 消息入上下文 → 下一轮模型调用（mock 游标 +1）</td></tr>
+    </table>
+
+    <div class="phase">P5 流式回复与扇出（三端渲染差异）</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>5.1</td><td>content deltas → emitter</td><td>text_delta 逐块扇出（非 delta 事件先冲刷缓冲，渲染序=到达序）</td></tr>
+      <tr><td>5.2</td><td>桌面</td><td>增量渲染气泡 + TimingTrace 实时生长；complete 结算气泡 + usage 徽章</td></tr>
+      <tr><td>5.3</td><td>CLI</td><td>pump 流式打印（绿色增量）；complete 后 finalize（未流到的最终文本兜底打印）</td></tr>
+      <tr><td>5.4</td><td>企微（本端发起）</td><td>TurnFeed live=True：stream 帧原地更新两阶段消息（回复上下文新鲜）；settle 定稿</td></tr>
+      <tr><td>5.5</td><td>企微（跨端发起）</td><td>TurnFeed <b>live=False</b>：stream 无新鲜 req_id 会被 40008 拒 → 逐帧降级 N 连刷；改为静默累积、定稿一次发</td></tr>
+    </table>
+
+    <div class="phase">P6 收尾</div>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>6.1</td><td>complete 事件</td><td>text + reason + usage；三端各自收尾（桌面 settle / CLI finalize / 桥 settle_complete）</td></tr>
+      <tr><td>6.2</td><td>turn_trace</td><td>total_ms + attribution 归因（模型推理/工具占比）→ 桌面耗时卡</td></tr>
+      <tr><td>6.3</td><td>持久化</td><td>助手消息 + meta 每 iteration 事务落库；trace 事件一次性 flush</td></tr>
+      <tr><td>6.4</td><td>后台异步</td><td>标题生成（aux LLM）；记忆提取（按间隔）；对端无感</td></tr>
+      <tr><td>6.5</td><td>turn_control 注销</td><td>active_agents 移除；轮次锁释放；队列中的下一条消息开新 turn</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== CLI 同会话视角 ===== -->
+  <div class="panel">
+    <h3>CLI 视角：认领同一会话并参与裁决</h3>
+    <table>
+      <tr><th>#</th><th>链路</th><th>说明</th></tr>
+      <tr><td>C1</td><td>xihe chat -r → GET /sessions</td><td>全端会话列表（serve 单一事实）→ 选目标会话</td></tr>
+      <tr><td>C2</td><td>attach（带 last_seq）</td><td>ReplClient 流通道 attach——<b>缺什么补什么</b>（A-only 重放，replay:true 丢弃不渲染）</td></tr>
+      <tr><td>C3</td><td>pump 常驻渲染</td><td>跨端 turn 实时可见：输入提示符行样式回显（turn_start origin）、思考/工具/审批卡/回复流式</td></tr>
+      <tr><td>C4</td><td>直答</td><td>pending 审批：y/n/a → approve 帧（self 标记，不重复回显）；pending 澄清：任意文本 → clarify 帧（纯数字 → 选项原文映射）</td></tr>
+      <tr><td>C5</td><td>死链自愈</td><td>serve 重启/切换：reconnect_loop 重连 + attach 帧重发（当前会话自动接回）；缺位 30s watchdog 由 gateway 兜底拉起</td></tr>
+    </table>
+  </div>
+
+  <!-- ===== 边界路径 ===== -->
+  <div class="panel">
+    <h3>边界路径（同一链路的分支）</h3>
+    <table>
+      <tr><th>场景</th><th>走向</th></tr>
+      <tr><td>审批被拒</td><td>工具返回 blocked 错误（附 approval_record）→ 结果回灌模型 → turn 继续（模型被明令不得绕道重试）</td></tr>
+      <tr><td>审批超时</td><td>timeout_action=deny → 自动拒（resolved 事件 reason=超时）→ 组内未决成员同样超时拒 → turn 继续</td></tr>
+      <tr><td>桌面掉线期间 turn 完成</td><td>重连 attach → attached{running:false} → 强制 refetch 采纳转写（保留本地比快照新的排队气泡）</td></tr>
+      <tr><td>桥掉线</td><td>complete/error 入 serve 的 _bridge_backlog → 桥重连补投（交付物不丢）</td></tr>
+      <tr><td>serve 重启</td><td>三端 reconnect_loop 重连 + attach 重发（CLI）· 桌面重连只 attach 不 refetch（按需请求）· gateway 缺位 30s watchdog 兜底拉起</td></tr>
+      <tr><td>跨端并发消息</td><td>_conv_turn_lock 串行排队；事件按会话总量有序扇出，各端按 last_seq 补缺口</td></tr>
+    </table>
+    <p class="note">本场景为"企微发起 + 桌面裁决"——桌面/CLI 发起时链路同构：入口换成 send 帧 / bridge_send，origin 换成对应端，turn_start 回显到其余端。审批聚组与裁决路由完全一致（turn_control 注册表统一寻址）。</p>
+  </div>
+
+</div>
+</body>
+</html>

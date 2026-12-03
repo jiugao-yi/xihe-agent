@@ -111,6 +111,7 @@
   <p class="lead">单内核多端点：serve 是<b>唯一持有对话内核的常驻进程</b>，桌面 / 企微 / 飞书 / CLI 为接入端点（hub-and-spoke）。本文档 = <b>解耦架构</b>（端点 ↔ hub 协议与投递）+ <b>内核能力全景</b>（工具/多代理/知识/记忆/交互）+ <b>三端能力降级矩阵</b>。谁先启动谁拉起 serve（detached）；桥独立进程持有平台连接，serve 重启不掉线。</p>
   <p class="legend">
     <span class="tag">本文档 = 当前实现快照（协议与能力均为正式实现，非待收敛差异）</span>
+    <span class="tag">配套：一次完整 turn 的组件时序见 <b>xihe-会话链路.html</b></span>
   </p>
 
   <!-- ===== 接入层 ===== -->
@@ -131,7 +132,7 @@
         <li>平台 WS 连接（adapter：<b>bot_id/secret 在桥进程</b>）</li>
         <li>消息 → <b>bridge_send 帧</b>（桥侧解析 chat→session_key，serve 不见平台语义）</li>
         <li><b>声明式注册</b>：bridge_attach 帧自报 platform + media 能力</li>
-        <li>收 deliver/deliver_card 帧执行平台发送 · <b>TurnFeed 两阶段渲染</b>（执行过程消息 + 回复消息，各一条流式定稿；4000 字降级）</li>
+        <li>收 deliver/deliver_card 帧执行平台发送 · <b>TurnFeed 两阶段渲染</b>（执行过程消息 + 回复消息，各一条流式定稿；4000 字降级）· <b>跨端 turn 静默降级 live=False</b>（stream 需新鲜回复上下文，缺则定稿一次发，防逐帧 N 连刷）· proc 行 ❌/✅ 错误感知</li>
         <li><b>双通道</b>：/control（命令+桥协议）+ /stream（会话事件），各自重连</li>
         <li><b>斜杠命令转发 serve 执行</b>（POST /command，chat_id/platform 随请求带——/bind 可绑定；serve 不可达答"未就绪"，不回退本地、不穿透）· serve 链路永续重连（重启不掉平台线）· <b>serve 掉线自拉起</b></li>
       </ul>
@@ -140,8 +141,8 @@
       <h3>CLI <small>xihe chat</small></h3>
       <ul>
         <li><b>纯客户端（无嵌入式内核）</b>：serve 不可达自拉起（serve_spawn，同桥模式）；分层 client.py=链接 / cli.py=终端呈现</li>
-        <li>one-shot 与交互 REPL 都走 <b>ReplClient 双通道持久连接</b>（steer/interrupt/approve 控制帧；/plan 经 send 帧 plan 字段）</li>
-        <li>斜杠命令 <b>POST /command 转发 serve 执行</b>（/resume /clear /quit /plan 为 CLI 本地）· /resume 全端会话列表（GET /sessions）· key 直达续聊</li>
+        <li><b>常驻 pump</b>：ReplClient 双通道跑桥同款 reconnect_loop（死链自愈、attach 帧随重连重发）；<b>跨端 turn 实时渲染</b>（空闲事件走 idle 渲染回调）；one-shot 与交互 REPL 共用（steer/interrupt/approve/clarify 控制帧；/plan 经 send 帧 plan 字段）</li>
+        <li><b>主提示符直答</b>：pending 审批 y/n/a、pending 澄清任意文本（编号→选项原文映射）；跨端输入渲染成同款提示符行 · 斜杠命令 <b>POST /command 转发 serve 执行</b>（/resume /clear /quit /plan 为 CLI 本地）· /resume 全端会话列表（GET /sessions）· key 直达续聊</li>
       </ul>
     </div>
   </div>
@@ -186,7 +187,7 @@
         <tr><td>turn_start</td><td>turn_id + <b>text/attachments（触发消息）+ origin（发起端）</b>——非发起端据此外渲染用户输入 + auto_reset（轮次重建提示）</td></tr>
         <tr><td>text_delta / thought_delta</td><td>流式增量（by：子代理署名；thought=推理流）</td></tr>
         <tr><td>tool_call / tool_result</td><td>name + args / result + elapsed + truncated + id + tool_goal</td></tr>
-        <tr><td>approval_request / approval_resolved</td><td>id + summary + args / approved + reason——<b>桥收请求发企微审批卡</b>（点击 5s 窗口内就地翻终态卡）</td></tr>
+        <tr><td>approval_request / approval_resolved</td><td><b>id=组 id</b> + name + summary + args + <b>members（全量成员，solo 恒 1 条；成员加入整卡重推）</b> / approved + reason + group——<b>同批同规则聚组：组裁决整组生效，桌面卡可逐成员覆盖</b>；桥收请求发企微审批卡（点击 5s 窗口内就地翻终态卡）</td></tr>
         <tr><td>clarify_request / clarify_resolved</td><td>id + question + options / status + answer——<b>桥收请求发企微选择卡</b>（选项 id o1/o2 桥侧映射回原文再回传）</td></tr>
         <tr><td>span_frames</td><td>时间线 span 帧（phase/seq/parent_seq/attrs）</td></tr>
         <tr><td>turn_trace</td><td>轮次终稿（total_ms + status + attribution 归因）</td></tr>
@@ -363,9 +364,10 @@
       <tr><td><b>KBS 项目知识库</b>：.project-kbs/ 协议（wiki/meta/candidates + AGENT.md 模板）；kbs_search/kbs_status 只读面 + kbs init</td><td>core/kbs_protocol.md + kbs_templates/</td></tr>
       <tr><td rowspan="2">记忆与上下文</td><td><b>记忆</b>：memory_store（SQLite）+ turn 结束后台自动提取（_maybe_extract_memory）+ 会话搜索 session_search</td><td>core/services/memory*.py</td></tr>
       <tr><td><b>上下文压缩</b>：ContextCompressor（阈值触发 LLM 摘要，head+summary+tail 结构，compactions 表持久化）；70%/90% 预算压力注入</td><td>core/agent/compressor.py</td></tr>
-      <tr><td rowspan="2">交互与安全</td><td><b>审批</b>：MidturnHub 等待-裁决（danger 工具 y/n/a；审批记忆桶按 approval_key——cron 按任务名/桌面按目录跨轮共享"不再询问"）；三端卡片同一 hub 的 UI 面</td><td>core/support/approvals.py</td></tr>
+      <tr><td rowspan="2">交互与安全</td><td><b>审批</b>：MidturnHub 等待-裁决（danger 工具 y/n/a；审批记忆桶按 approval_key——cron 按任务名/桌面按目录跨轮共享"不再询问"）；<b>同批同规则并发 ask 聚组</b>（组 id + 成员列表，组裁决整组生效/桌面逐成员覆盖）；三端卡片同一 hub 的 UI 面</td><td>core/support/approvals.py</td></tr>
       <tr><td><b>澄清</b>：clarify 工具（选项/多选/自由文本，mid-turn 一等交互）；redact 脱敏；URL guard</td><td>core/support/interaction.py + redact.py</td></tr>
       <tr><td>模型面</td><td>主模型 + auxiliary 辅助客户端（vision/压缩/标题——独立 vision_model 配置）；per-session model 覆盖；usage/trace 落库</td><td>core/agent/auxiliary_client.py</td></tr>
+      <tr><td>mock 面</td><td><b>运行时 LLM mock</b>：mock.enabled + script_file（mtime 热加载）——场景匹配（子串/regex/catch-all）+ 游标步进 + 自动兜底；reasoning/tool_call 占位符（{user_message}/{tool_result} 摘要）；stream_delay_ms 逐 delta 停顿；两缝注入（SharedContext / XiheAgent 兜底，子代理同覆盖）；aux 显式断网降级</td><td>core/agent/mock_client.py</td></tr>
     </table>
   </div>
 
@@ -376,7 +378,7 @@
       <tr><th>能力</th><th>桌面（serve）</th><th>企微/飞书（桥）</th><th>CLI</th></tr>
       <tr><td>流式回复</td><td>text/thought_delta 全量渲染</td><td>StreamConsumer 时间线（<b>4000 字截断，无代码块渲染</b>）</td><td>流式 + ANSI markdown</td></tr>
       <tr><td>媒体投递（send_image/send_file）</td><td>✅ assistant_push 落库渲染</td><td>✅ deliver 帧 → 平台 API（大小/类型限额降级为文本+链接）</td><td>工具隐藏（check_fn）——回复文本携带路径</td></tr>
-      <tr><td>审批/澄清</td><td>气泡卡片（stream approve/clarify 帧）</td><td>企微按钮卡/投票卡（点击回传）；飞书文本兜底</td><td>REPL 文本 y/n/a（steer 折批复）</td></tr>
+      <tr><td>审批/澄清</td><td>气泡卡片（stream approve/clarify 帧；<b>组卡：组按钮 + 逐成员覆盖</b>）</td><td>企微按钮卡/投票卡（点击回传）；飞书文本兜底</td><td>文本 y/n/a（turn 中 steer 折复 + <b>主提示符直答</b>）；澄清任意文本直答（编号→选项原文）</td></tr>
       <tr><td>附件（图入模）</td><td>/upload + attachments 元数据</td><td>media_urls 骑文本（agent 侧视觉/OCR 处理）</td><td>嵌入式路径输入</td></tr>
       <tr><td>终端/浏览器/桌面控制</td><td>面板遥控（terminal panel / browser panel）</td><td>纯 agent 侧执行，结果文本化</td><td>同进程执行</td></tr>
     </table>
@@ -387,9 +389,9 @@
     <h3>CLI 子命令全景（xihe &lt;cmd&gt;）</h3>
     <table>
       <tr><th>命令</th><th>功能</th></tr>
-      <tr><td>chat（默认）</td><td>交互 REPL（serve 可达→客户端模式 ReplClient）· one-shot（-q）· -s 指定会话 · /resume 全端续聊 · /plan 规划模式</td></tr>
-      <tr><td>serve</td><td>hub 常驻进程（唯一内核持有者）</td></tr>
-      <tr><td>gateway</td><td>平台桥（--platform wecom|feishu；独立进程持平台连接）</td></tr>
+      <tr><td>chat（默认）</td><td>交互 REPL（serve 可达→客户端模式 ReplClient）· one-shot（-q）· -s 指定会话 · /resume 全端续聊 · /plan 规划模式 · <b>-restart 重拉 serve</b>（默认认领）</td></tr>
+      <tr><td>serve</td><td>hub 常驻进程（唯一内核持有者）· <b>-restart 接管端口</b>（杀掉占位 serve 后自己绑定）</td></tr>
+      <tr><td>gateway</td><td>平台桥（--platform wecom|feishu；独立进程持平台连接）· <b>-restart 重拉 serve</b>（默认认领）· serve 缺位 30s watchdog 自拉</td></tr>
       <tr><td>cron</td><td>list / create / remove / run（触发即跑）</td></tr>
       <tr><td>doctor</td><td>环境体检（模型连通/能力矩阵/缺失项修复指引）</td></tr>
       <tr><td>trace</td><td>轮次耗时归因（--summary 会话聚合）</td></tr>
@@ -420,12 +422,13 @@
     <h3>关键取舍与边界（实现现状）</h3>
     <div class="principles">
       <div class="p"><b>内核唯一</b>老 bot 装配已删（bot.py → turn_control.py）；桥零业务</div>
-      <div class="p"><b>接入方发起</b>注册 / 绑定 / serve 拉起全部由端发起，serve 只登记（方向五轮反转定调）</div>
+      <div class="p"><b>接入方发起 + 认领制</b>注册 / 绑定全部由端发起，serve 只登记；serve 探活到一律认领（多端复用，自动路径零 kill），缺位才拉起（端口即互斥锁），重启显式（-restart / 重启xihe）</div>
       <div class="p"><b>会话全局唯一</b>session_key 即身份；conv_id 全删；key-direct 全链（创建 POST /convs → 寻址 → 投递同一身份）</div>
       <div class="p"><b>双通道协议</b>/stream 事件流（总量有序）+ /control 命令面（桥协议+deliver）——按业务拆，不按业务开多 WS 路由</div>
       <div class="p"><b>投递统一</b>delivery 唯一注册表：agent 主动发送（deliver_to_conversation）+ cron 结果（deliver_to_chat）+ 审批卡（send_card/deliver_card）同语义解析；kind 表三处单源</div>
-      <div class="p"><b>审批/澄清全端闭环</b>桌面（stream approve/clarify 帧）· 企微（桥卡片点击回传）· cron（卡片经 delivery，裁决经 turn_control 表）——同一裁决入口</div>
+      <div class="p"><b>审批/澄清全端闭环</b>桌面（stream approve/clarify 帧，组卡逐成员覆盖）· 企微（桥卡片点击回传）· CLI（turn 中 steer 折复 + 主提示符直答）· cron（卡片经 delivery，裁决经 turn_control 表）——同一裁决入口</div>
       <div class="p"><b>平台无关</b>PLATFORM_PROMPTS 已删；平台差异在接入层（桥截断 / check_fn gating）</div>
+      <div class="p"><b>截断契约</b>内核不做显示性裁剪，显示归端点；内核只保留模型预算（spill→stub+引用）与传输硬顶（15K，超限带引用）两类，全文走引用按需取</div>
       <div class="p"><b>子代理在内核</b>Wave 派发 + delegate 拓扑分离（0075）</div>
       <div class="p"><b>端间不直接通信</b>全部经 serve 扇出 / delivery 注册表</div>
       <div class="p"><b>A-only 事件驱动</b>跨端渲染纯事件（turn_start 带 text/origin；重放环补错过事件）——transcript 查询只管存量加载，不补实时渲染</div>
