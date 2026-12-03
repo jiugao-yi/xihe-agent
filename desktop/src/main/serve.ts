@@ -132,6 +132,8 @@ export class ServeSupervisor {
   private timer: ReturnType<typeof setTimeout> | null = null
   private backoffIdx = 0
   private restartFailures = 0
+  /** boot 单飞令牌：递增序号，旧 boot 在 await 点检测到被替代即中止 */
+  private bootSeq = 0
   private lastExitDetail = ''
   private livenessFailures = 0
   /** consecutive adoptReprobe misses — 认领的 serve 死亡升级 spawn 的计数 */
@@ -197,10 +199,15 @@ export class ServeSupervisor {
   }
 
   private async boot(forceOwn = false): Promise<void> {
+    // 单飞令牌：restart() 与 scheduleRestart（child 退出）可能并发触发两个
+    // boot——旧 boot 在每个 await 点被新 boot 作废，杜绝双 spawn 绑定赛跑
+    // （实测双 boot 各 spawn 一个 child，输家 10048 退出，刷出 WS 重连风暴）。
+    const seq = ++this.bootSeq
     // 认领制：端口上有健康的 xihe（谁拉的都一样）→ 直接采用，不杀不抢；
     // 端口上没有（或显式重启）→ spawn 自己的 child。
+    const superseded = () => this.stopped || seq !== this.bootSeq
     const h = await this.probe(READINESS_FETCH_MS)
-    if (this.stopped) return
+    if (superseded()) return
     if (h && !forceOwn) {
       this.owned = false
       this.child = null
@@ -211,6 +218,7 @@ export class ServeSupervisor {
     if (h) {
       this.killExistingServe()
       await this.waitForPortFree()
+      if (superseded()) return
       if (this.stopped) return
     }
     this.spawnChild()
