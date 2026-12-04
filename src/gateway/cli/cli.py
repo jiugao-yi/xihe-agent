@@ -912,7 +912,8 @@ def run_chat(args):
                                    chat_type="dm")
         session_key = session_store.build_key(cli_source)
 
-    repl_client = ReplClient(session_key, url)
+    repl_client = ReplClient(session_key, url,
+                             config_path=getattr(args, "config", None))
     if not repl_client.connect():
         print(f"serve 连接失败（{url}）：请查看 {AGENT_HOME / 'agent-serve.log'}",
               file=sys.stderr)
