@@ -4,7 +4,7 @@
 todos / memories 已换底 SQLite（SessionDB 单连接 + _db_lock + WAL）——跨进程
 串行由 SQLite 承担，本文件锁定"并发写不丢"契约（文件时代的 CrossProcessLock
 竞争降级、tmp 原子替换、hydrate 持锁等前提随存储换底退役）。external-agent-pids
-仍是文件 + CrossProcessLock（进程瞬时态，无表化价值）。
+仍是文件 + 线程锁（进程瞬时态，无表化价值；单 serve 后写者唯一）。
 """
 import threading
 
@@ -14,7 +14,6 @@ import tools.todo_tool as tt
 from core.session import get_db, memory_store, todo_store
 import core.services.external_agent as ea
 from core.session import SessionDB
-from core.support.process_lock import CrossProcessLock
 
 
 @pytest.fixture
@@ -30,7 +29,6 @@ def mem_db():
 @pytest.fixture
 def pids_home(tmp_path, monkeypatch):
     monkeypatch.setattr(ea, "_pids_path", lambda: tmp_path / "external-agent-pids.json")
-    monkeypatch.setattr(ea, "_pids_cross_lock", tmp_path / "external-agent-pids.lock")
     return tmp_path
 
 
@@ -115,7 +113,7 @@ class TestMemoryConcurrent:
         assert not errors and memory_store.get_memories()["k"] == "v29"
 
 
-class TestPidsCrossProcess:
+class TestPidsConcurrent:
     def test_add_remove_roundtrip(self, pids_home):
         ea._add_pid({"pid": 111, "engine": "claude"})
         ea._add_pid({"pid": 222, "engine": "codex"})

@@ -74,6 +74,25 @@ class AdminMixin:
         import json as _json
         return _json.loads(handler(args))
 
+    async def create_cron(self, request):
+        """POST /cron — create a job (CLI `xihe cron create` 走 REST；此前
+        creation in-chat only，CLI 子进程直改 jobs.json 是多进程锁的根源）."""
+        from tools import cronjob_tools as ct
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        args = {"name": str((body or {}).get("name") or ""),
+                "schedule": str((body or {}).get("schedule") or ""),
+                "prompt": str((body or {}).get("prompt") or ""),
+                "deliver": str((body or {}).get("deliver") or "origin")}
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, self._run_cron_handler,
+                                            ct._create_job, args)
+        if "error" in result:
+            return web.json_response({"ok": False, "error": result["error"]}, status=400)
+        return web.json_response({"ok": True, **result})
+
     async def delete_cron(self, request):
         from tools.cronjob_tools import _delete_job
         args = {"job_id": request.match_info["job_id"]}
@@ -347,6 +366,7 @@ def add_routes(router, app):
     router.add_get("/mcp", app.mcp)
     router.add_get("/skills", app.skills)
     router.add_get("/cron", app.cron)
+    router.add_post("/cron", app.create_cron)
     router.add_get("/cron/{job_id}/runs", app.get_cron_runs)
     router.add_delete("/cron/{job_id}", app.delete_cron)
     router.add_post("/cron/{job_id}/{action}", app.post_cron_action)

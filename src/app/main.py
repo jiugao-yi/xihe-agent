@@ -47,22 +47,55 @@ def cmd_gateway(args):
 
 
 def cmd_cron(args):
-    import json
-    from tools import registry
-    import tools.cronjob_tools  # noqa: F401
+    """cron 子命令 —— 全部走 serve REST（admin cron API）。
+
+    jobs.json 的唯一写者是 serve；CLI 直改文件 + CrossProcessLock 的时代
+    结束（2026-09-07 丢失更新事故的根源就是 CLI 子进程直改）。serve 不在
+    时自动拉起（与三端语义一致）。
+    """
+    import asyncio
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from core.config import load_config
+    from core.support.serve_spawn import ensure_serve, serve_url
+
+    config = load_config(getattr(args, "config", None))
+    url = serve_url(config)
+    if not asyncio.run(ensure_serve(url, getattr(args, "config", None))):
+        print(f"serve 启动失败（{url}）：请查看 {AGENT_HOME / 'agent-serve.log'}",
+              file=sys.stderr)
+        return 2
 
     action = getattr(args, "cron_action", "list")
 
+    def _api(method, path, body=None, timeout=120):
+        req = urllib.request.Request(
+            url.rstrip("/") + path, method=method,
+            data=_json.dumps(body).encode() if body is not None else None,
+            headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.status, _json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, _json.loads(e.read())
+            except Exception:
+                return e.code, {}
+
     if action == "list":
-        from core.services.scheduler import _load_jobs, _jobs
-        _load_jobs()
-        if not _jobs:
+        status, data = _api("GET", "/cron")
+        if status != 200:
+            print(f"Error: serve returned HTTP {status}", file=sys.stderr)
+            return 1
+        jobs = data.get("jobs") or []
+        if not jobs:
             print("No cron jobs.")
             return 0
-        for job_id, job in _jobs.items():
-            status = "PAUSED" if not job.get("enabled", True) else "ACTIVE"
-            print(f"  [{status}] {job_id}  {job.get('name', '')}  "
-                  f"({job.get('schedule_display', '')})  "
+        for job in jobs:
+            state = "PAUSED" if not job.get("enabled", True) else "ACTIVE"
+            print(f"  [{state}] {job.get('job_id')}  {job.get('name', '')}  "
+                  f"({job.get('schedule', '')})  "
                   f"deliver={job.get('deliver', 'origin')}  "
                   f"next={job.get('next_run_at') or '-'}")
         return 0
@@ -73,56 +106,52 @@ def cmd_cron(args):
         if not schedule or not prompt:
             print("Error: schedule and prompt are required", file=sys.stderr)
             return 1
-        result = json.loads(registry.dispatch("cronjob", json.dumps({
-            "action": "create", "name": getattr(args, "name", ""),
+        status, data = _api("POST", "/cron", body={
+            "name": getattr(args, "name", ""),
             "schedule": schedule, "prompt": prompt,
             "deliver": getattr(args, "deliver", "origin"),
-        }), context={"chat_id": "cli", "platform": "cli"}))
-        if result.get("success"):
-            print(f"Created: {result['job_id']}  schedule={result.get('schedule', '')}  "
-                  f"next={result.get('next_run_at', '-')}")
+        })
+        if status == 200 and data.get("ok"):
+            print(f"Created: {data['job_id']}  schedule={data.get('schedule', '')}  "
+                  f"next={data.get('next_run_at', '-')}")
         else:
-            print(f"Error: {result.get('error', 'unknown')}", file=sys.stderr)
+            print(f"Error: {data.get('error', 'unknown')}", file=sys.stderr)
             return 1
         return 0
 
     if action in ("remove", "delete", "rm"):
         job_id = getattr(args, "job_id", "")
-        result = json.loads(registry.dispatch("cronjob", json.dumps({
-            "action": "delete", "job_id": job_id,
-        })))
-        if result.get("success"):
+        status, data = _api("DELETE", f"/cron/{job_id}")
+        if status == 200 and data.get("ok"):
             print(f"Removed: {job_id}")
         else:
-            print(f"Error: {result.get('error', 'unknown')}", file=sys.stderr)
+            print(f"Error: {data.get('error', 'unknown')}", file=sys.stderr)
             return 1
         return 0
 
     if action == "run":
         job_id = getattr(args, "job_id", "")
-        # The run executes the job's prompt through a full agent turn — the
-        # bare CLI process has no SharedContext/agent factory/channels unless
-        # bootstrapped (running this dispatch cold made every prompt job fail
-        # with "agent not available" while the CLI printed "Triggered").
-        from core.context import SharedContext, bootstrap_process
-        from core.config import load_config
-        # start_scheduler=False: the inline run executes the job itself — the
-        # recurring loop would re-fire it (or unrelated due jobs) in this
-        # process, which exits right after the run completes.
-        bootstrap_process(SharedContext(load_config(getattr(args, "config", None))),
-                          start_scheduler=False)
-        result = json.loads(registry.dispatch("cronjob", json.dumps({
-            "action": "run", "job_id": job_id,
-        }), context={"chat_id": "cli", "platform": "cli"}))
-        if result.get("success") and result.get("tail"):
-            print(f"--- output tail ---\n{result['tail']}")
-        if not result.get("success"):
-            print(f"Error: {result.get('error') or 'job failed'}", file=sys.stderr)
-            return 1
-        print(f"Finished: {job_id}")
+        status, data = _api("POST", f"/cron/{job_id}/run")
+        if status == 200 and data.get("ok"):
+            print(f"Triggered: {job_id} — {data.get('message', '')}")
+            print(f"输出经交付目标送达；`xihe cron runs {job_id}` 查看最近输出")
+            return 0
+        print(f"Error: {data.get('error') or 'job failed'}", file=sys.stderr)
+        return 1
+
+    if action == "runs":
+        job_id = getattr(args, "job_id", "")
+        status, data = _api("GET", f"/cron/{job_id}/runs?limit=10")
+        runs = (data.get("runs") or []) if status == 200 else []
+        if not runs:
+            print("No runs recorded.")
+            return 0
+        for r in runs:
+            print(f"  {r.get('run_at') or '?'}  {r.get('status') or ''}")
         return 0
 
-    print(f"Unknown action: {action}. Use: list, create, remove, run", file=sys.stderr)
+    print(f"Unknown action: {action}. Use: list, create, remove, run, runs",
+          file=sys.stderr)
     return 1
 
 
@@ -289,8 +318,10 @@ def main():
     p_create.add_argument("--deliver", default="origin", help="origin, local, or platform:chat_id")
     p_rm = cron_sub.add_parser("remove", aliases=["delete", "rm"], help="Remove a job")
     p_rm.add_argument("job_id", help="Job ID")
-    p_run = cron_sub.add_parser("run", help="Trigger a job immediately")
+    p_run = cron_sub.add_parser("run", help="Trigger a job immediately (serve runs it)")
     p_run.add_argument("job_id", help="Job ID")
+    p_runs = cron_sub.add_parser("runs", help="Show recent run outputs of a job")
+    p_runs.add_argument("job_id", help="Job ID")
     p_cron.set_defaults(func=cmd_cron)
 
     p_serve = sub.add_parser(

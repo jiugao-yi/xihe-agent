@@ -11,14 +11,12 @@ import uuid
 from datetime import datetime
 
 from tools import registry, tool_error, tool_result
-from core.support.process_lock import CrossProcessLock
 
 logger = logging.getLogger(__name__)
 
 from core.services import scheduler
 from core.services.scheduler import (  # noqa: F401 - legacy import paths
     SILENT_MARKER,
-    _JOBS_LOCK_FILE,
     _compute_next_run,
     _inject_agent,
     _interrupt_job_run,
@@ -104,7 +102,7 @@ def _create_job(args: dict, **kw) -> str:
         "last_error": None,
     }
 
-    with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+    with _lock:
         _load_jobs()
         # Auto-replace existing jobs with the same name to prevent duplicates
         if job_name:
@@ -136,7 +134,7 @@ def _delete_job(args: dict) -> str:
     if not job_id:
         return tool_error("job_id is required")
 
-    with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+    with _lock:
         _load_jobs()
         # Try by ID first, then by name — delete ALL matching jobs
         deleted_ids = []
@@ -206,10 +204,9 @@ def _run_job_manual(args: dict, **kw) -> str:
 
     Works regardless of enabled state (paused jobs can be test-fired) and
     does NOT touch next_run_at: the recurring schedule is unaffected, this
-    is a one-off execution just like the scheduler's own dispatch. The CLI
-    entry (context platform == "cli") runs the job INLINE: its bare process
-    would tear a daemon thread down mid-turn the moment cmd_cron returned,
-    killing the job after its first LLM call."""
+    is a one-off execution just like the scheduler's own dispatch. Runs in a
+    serve daemon thread — the result arrives at the job's delivery target
+    (and is queryable via the runs history)."""
     job_id = args.get("job_id", args.get("name", ""))
     if not job_id:
         return tool_error("job_id is required")
@@ -227,27 +224,6 @@ def _run_job_manual(args: dict, **kw) -> str:
             return tool_error(f"Job not found: {job_id}")
         snapshot = dict(job)
 
-    # Inline when the host process cannot run the recurring loop (CLI cron
-    # run sets _scheduler_allowed=False) OR is the CLI entry itself — a
-    # daemon thread here would be killed when that process exits.
-    if not scheduler._scheduler_allowed or \
-            str((kw.get("context") or {}).get("platform") or "") == "cli":
-        # (ok, err) comes from the inline run itself — reading jobs.json
-        # post-hoc would report a false failure for a repeat-exhausted job
-        # (the once-kind self-deletes on success).
-        ok, err = scheduler._execute_job(snapshot, wait_memory=True)
-        tail = ""
-        try:
-            job_dir = scheduler._OUTPUT_DIR / job_id
-            files = sorted(job_dir.glob("*.md"))
-            if files:
-                tail = files[-1].read_text(encoding="utf-8")[-800:]
-        except Exception:
-            pass
-        return tool_result(success=ok, job_id=job_id,
-                           message="Job finished (ran inline for the CLI)",
-                           error=err, tail=tail)
-
     import threading
     t = threading.Thread(target=scheduler._execute_job, args=(snapshot,),
                          daemon=True, name=f"cron-manual-{job_id}")
@@ -260,7 +236,7 @@ def _pause_job(args: dict) -> str:
     job_id = args.get("job_id", "")
     if not job_id:
         return tool_error("job_id is required")
-    with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+    with _lock:
         _load_jobs()
         if job_id not in scheduler._jobs:
             return tool_error(f"Job not found: {job_id}")
@@ -280,7 +256,7 @@ def _resume_job(args: dict) -> str:
     job_id = args.get("job_id", "")
     if not job_id:
         return tool_error("job_id is required")
-    with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+    with _lock:
         _load_jobs()
         if job_id not in scheduler._jobs:
             return tool_error(f"Job not found: {job_id}")
@@ -296,12 +272,8 @@ def _resume_job(args: dict) -> str:
 
 
 def _check_cronjob() -> bool:
-    # Auto-restart scheduler if thread died — unless this process opted out
-    # of the loop entirely (bootstrap start_scheduler=False, e.g. `xihe cron
-    # run`): restarting it there would re-fire due jobs while dying. Read
-    # _running live off the module (a from-import snapshot never updates).
-    if not scheduler._scheduler_allowed:
-        return True
+    # Auto-restart the scheduler loop if the thread died. Read _running live
+    # off the module (a from-import snapshot never updates).
     if not scheduler._running:
         start_scheduler()
     return True

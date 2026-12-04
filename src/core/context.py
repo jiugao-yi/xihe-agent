@@ -111,16 +111,14 @@ class SharedContext:
         )
 
 
-def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None,
-                      start_scheduler: bool = True) -> None:
+def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None) -> None:
     """Process-level composition root — every mode entrypoint calls this
     once, explicitly (SharedContext construction is side-effect-free, so
     tests can build one without spawning threads).
 
     Order: static tool registry → background MCP discovery → specialist
-    dispatch tools → cron (agent factory + scheduler). The scheduler's file
-    lock keeps a gateway and a serve on one agent_home from double-firing
-    jobs; the loser just lists. All imports function-level: none of this may
+    dispatch tools → cron (agent factory + scheduler). 单 serve 实例：本进程
+    就是 jobs.json 的唯一写者。All imports function-level: none of this may
     fire at core import time (before the api_key gate has its say).
     """
     from tools import load_all_tools, start_mcp_discovery
@@ -130,17 +128,9 @@ def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None,
     sync_specialist_agent_tools()
 
     from core.services.scheduler import (
-        set_agent_factory, set_platform_adapter, set_scheduler_allowed,
-        start_scheduler,
+        set_agent_factory, set_platform_adapter, start_scheduler,
     )
     set_agent_factory(ctx.create_agent)
-    # start_scheduler=False for entrypoints that must NOT run the recurring
-    # loop: `xihe cron run` bootstraps only for the agent factory — its loop
-    # thread would re-fire the inline job (or unrelated due jobs) in a
-    # process that dies mid-turn when cmd_cron returns. The flag also gates
-    # the cronjob tool's check_fn auto-restart.
-    set_scheduler_allowed(start_scheduler)
-    if start_scheduler:
-        start_scheduler()
+    start_scheduler()
     if adapter is not None:
         set_platform_adapter(adapter)

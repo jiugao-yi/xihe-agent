@@ -1,7 +1,6 @@
 """Cron scheduling subsystem (service).
 
-Jobs store (cron/jobs.json), the scheduler loop + cross-process ownership
-(CrossProcessLock),
+Jobs store (cron/jobs.json), the scheduler loop,
 the three execution modes (no_agent script / script-feeding-prompt /
 prompt-only with a fresh agent per run), delivery resolution, and the
 approval-callback wiring. The agent-facing tool surface stays in
@@ -29,23 +28,19 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 from core.config import AGENT_HOME
-from core.support.process_lock import CrossProcessLock
 _CRON_DIR = AGENT_HOME / "cron"
 _JOBS_FILE = _CRON_DIR / "jobs.json"
 _OUTPUT_DIR = _CRON_DIR / "output"
 # Reusable script home . A cron job's
 # `script` field resolves a name against here, then the project ./scripts/.
 _SCRIPTS_DIR = _CRON_DIR / "scripts"
-# Scheduler-loop dedup across processes is NOT an ownership lock — the
-# jobs.json transaction (load+advance+save under CrossProcessLock) already makes it
-# atomic, so two loops on one agent_home cannot double-dispatch a job (they
-# just poll in parallel). Accepted trade: cancel/interrupt only reaches
-# executions in the calling process.
+# Scheduler-loop dedup: the jobs.json transaction (load+advance+save under
+# the threading lock) is atomic —— 双调度循环已不可能（单 serve 实例，CLI
+# cron 子命令走 REST），线程锁只管本进程内工具回调与循环的交错。
 
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 _running = False
-_scheduler_allowed = True  # False: bootstrap opted out of the loop (xihe cron run)
 _agent = None
 _platform_adapter = None
 _last_tick: float = 0  # Timestamp of last scheduler tick for health checks
@@ -111,16 +106,6 @@ def _inject_agent(agent):
 _agent_factory = None
 
 
-def set_scheduler_allowed(allowed: bool) -> None:
-    """Opt this process out of the recurring scheduler loop entirely
-    (bootstrap start_scheduler=False). start_scheduler() and the cronjob
-    tool's check_fn auto-restart both honor the flag — without it, a
-    `xihe cron run` process would gain a loop and re-fire due jobs while
-    dying."""
-    global _scheduler_allowed
-    _scheduler_allowed = allowed
-
-
 def set_agent_factory(factory):
     """Register an agent factory (e.g. SharedContext.create_agent).
 
@@ -184,15 +169,9 @@ def _save_jobs():
     os.replace(tmp, _JOBS_FILE)
 
 
-# jobs.json multi-process writes serialize on this lock. The transaction
-# pattern at every mutation site is explicit (no wrapper class — the hidden
-# save confused readers):   with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
-# _load_jobs(); ...mutate...; _save_jobs().  Load INSIDE the lock (fresh
-# snapshot — interleaved load→save spans across processes silently drop
-# each other's writes, 2026-09-07 incident) and save before release. The
-# atomic due-check+advance inside one transaction is also what keeps two
-# scheduler loops from double-dispatching a job.
-_JOBS_LOCK_FILE = _CRON_DIR / "jobs.lock"
+# jobs.json 写者 = 本进程（单 serve；CLI cron 子命令走 REST）——线程锁只管
+# 本进程内 cronjob 工具回调与调度循环的交错。事务模式显式（无包装类）：
+#   with _lock:  _load_jobs(); ...mutate...; _save_jobs()
 
 
 _KEEP_OUTPUTS = 20
@@ -783,7 +762,7 @@ def _get_due_jobs() -> list[dict]:
 def _mark_job_run(job_id: str, success: bool, error: Optional[str] = None) -> None:
     """Mark a job as having been run, update next_run_at, auto-delete if repeat limit reached."""
     try:
-        with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+        with _lock:
             _load_jobs()
             if job_id not in _jobs:
                 return
@@ -993,7 +972,7 @@ def _scheduler_loop():
             if not _has_agent():
                 continue
 
-            with _lock, CrossProcessLock(_JOBS_LOCK_FILE):
+            with _lock:
                 _load_jobs()
                 due_jobs = _get_due_jobs()
                 # Eagerly advance next_run_at BEFORE spawning threads. Otherwise
@@ -1041,18 +1020,10 @@ def _scheduler_loop():
 def start_scheduler():
     """Start the scheduler loop in this process (idempotent).
 
-    No ownership lock by design: at-most-once dispatch is enforced by the
-    jobs.json transaction (due-check + advance + save under CrossProcessLock are atomic), so
-    two loops on one agent_home just poll in parallel and cannot double-fire
-    a job. Accepted trade: cancel/interrupt only reaches executions in the
-    calling process.
+    单 serve 实例：本进程是 jobs.json 的唯一写者，at-most-once dispatch 由
+    jobs.json 事务（due-check + advance + save）与唯一循环保证。
     """
     global _running
-    if not _scheduler_allowed:
-        # bootstrap_process(start_scheduler=False) entrypoints (`xihe cron
-        # run`) must never gain a loop — not even via the cronjob tool's
-        # check_fn auto-restart, or a dying process re-fires due jobs.
-        return
     if _running:
         return
     _running = True

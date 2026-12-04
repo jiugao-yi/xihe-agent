@@ -19,7 +19,6 @@ import core.services.scheduler as sched
 def _isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(sched, "_CRON_DIR", tmp_path)
     monkeypatch.setattr(sched, "_JOBS_FILE", tmp_path / "jobs.json")
-    monkeypatch.setattr(sched, "_JOBS_LOCK_FILE", tmp_path / "jobs.lock")
 
 
 def _ids_on_disk():

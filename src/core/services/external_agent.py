@@ -50,7 +50,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from core.support.proc_utils import kill_tree, list_process_command_line, process_alive
-from core.support.process_lock import CrossProcessLock
 from core.support.safe_env import build_safe_env, sanitize_error
 
 logger = logging.getLogger(__name__)
@@ -202,18 +201,15 @@ def _read_pids() -> List[dict]:
 
 
 _pids_lock = threading.Lock()
-_pids_cross_lock = _data_dir() / "external-agent-pids.lock"
 
 
 def _write_pids(entries: List[dict]) -> None:
     # Best-effort: failure only affects next-startup sweep, not this process.
-    # Cross-process locked: serve/gateway/CLI share one AGENT_HOME, and an
-    # unlocked add/remove read-modify-write loses the other side's entry →
-    # the startup sweep misses an orphaned engine child.
+    # 单 serve 后写者唯一——线程锁只管本进程内工具回调的交错。
     try:
         d = _data_dir()
         d.mkdir(parents=True, exist_ok=True)
-        with _pids_lock, CrossProcessLock(_pids_cross_lock, timeout=5):
+        with _pids_lock:
             with open(_pids_path(), "w", encoding="utf-8") as f:
                 json.dump(entries, f, ensure_ascii=False, indent=2)
     except Exception:
@@ -221,7 +217,7 @@ def _write_pids(entries: List[dict]) -> None:
 
 
 def _add_pid(entry: dict) -> None:
-    with _pids_lock, CrossProcessLock(_pids_cross_lock, timeout=5):
+    with _pids_lock:
         entries = [e for e in _read_pids() if e.get("pid") != entry.get("pid")]
         entries.append(entry)
         try:
@@ -235,7 +231,7 @@ def _add_pid(entry: dict) -> None:
 def _remove_pid(pid: Any) -> None:
     if not pid:
         return
-    with _pids_lock, CrossProcessLock(_pids_cross_lock, timeout=5):
+    with _pids_lock:
         entries = [e for e in _read_pids() if e.get("pid") != pid]
         try:
             _data_dir().mkdir(parents=True, exist_ok=True)
