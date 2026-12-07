@@ -59,7 +59,7 @@ CREATE TABLE messages (
                                    -- rewrite_messages 的 DELETE+re-INSERT 撕断引用）
     session_id TEXT NOT NULL,      -- 轮次标签（换轮后旧行的 id 不再出现在 sessions 表）
     role TEXT NOT NULL,            -- user / assistant / tool（system 不再持久化——prompt
-                                   -- 每轮从代码+config+skills 重建，_chat_turn 无条件插头部）
+                                   -- 每轮从代码+config+skills 重建，run_turn 无条件插头部）
     content TEXT,                  -- 用户原文 / 助手文本 / 工具输出（附件提示块、审批判决
                                    -- 等应用数据一律不混入）
     tool_calls TEXT,               -- JSON 数组，仅 assistant 行

@@ -54,7 +54,7 @@ superseded_by: []
 **核心收益**：
 1. serve 重启不掉 bot——桥进程持有平台连接，hub 断开自动重连（serve 是频繁迭代对象，这是刚需）
 2. 故障隔离——桥崩溃不伤 hub，反之亦然
-3. 协议归一——桌面/CLI/桥全说同一套 serve WS 协议（桌面已用，`conversations.py:328-364` 命令分发），不发明新协议；远程服务器网关 = 同一桥进程把 serve 地址换成远程（本期不做，架构留好）
+3. 协议归一——桌面/CLI/桥全说同一套 serve WS 协议（桌面已用，命令分发现为 commands.py 的注册表 + turn_engine.py 的 /command 壳），不发明新协议；远程服务器网关 = 同一桥进程把 serve 地址换成远程（本期不做，架构留好）
 4. 单例资源归一——浏览器登录态（module-global）/ OCR worker(~600MB) / MCP / 工具 schema 只此一份
 5. cron 跨进程防双跑锁（scheduler CrossProcessLock）从日常防御退化为安全网
 
@@ -80,7 +80,7 @@ superseded_by: []
 
 ### Phase 0：会话语义层（1~1.5 天，与进程形态无关、永不吃亏）
 - serve `GET /convs` 加 `?scope=all`：透传 `list_sessions(platform=None)`（session.py:1127 已支持），返回带 platform 来源标注
-- `POST /convs` 接受可选 `bind_session_key`；conv 元数据存绑定；`_source()`（conversations.py:219）有绑定时用 `SessionSource.from_dict` 从该 session 的 origin_json 重建源
+- `POST /convs` 接受可选 `bind_session_key`；conv 元数据存绑定；（旧设计：`_source()` 按绑定重建源——0077 已废弃 source 派生，key-direct 寻址）
 - transcript/trace 按 session_key 工作、平台无关（`load_transcript_bubbles` / `get_trace`），直接复用
 - CLI 会话切换（cli.py:326 列表、:384 切换）放开 `platform="cli"` 过滤；`--session <key>` 直达
 

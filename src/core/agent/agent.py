@@ -2,7 +2,7 @@
 
 import contextlib
 from concurrent.futures import as_completed
-from core.session import message_store, session_store, trace_store, usage_store, SessionSource, INTERNAL_USER_PREFIX, SessionDB, get_db
+from core.session import message_store, session_store, trace_store, usage_store, SessionSource, INTERNAL_USER_PREFIX
 import json
 import logging
 import threading
@@ -20,7 +20,6 @@ from core.agent.compressor import ContextCompressor
 from core.agent.trace import TraceCollector
 from core.agent.turn_layers import (
     PLAN_MODE_LAYER,
-    REGENERATE_HINT,
 )
 from core.config import load_config
 from core.support.llm_payload_log import llm_http_client
@@ -66,6 +65,31 @@ class TurnCallbacks:
     # Live span frames (phase start/end) — the desktop timing card grows
     # during the turn. CLI/gateway don't wire it (declared degradation).
     span_event: Callable[[dict], None] | None = None
+
+
+class TurnState:
+    """Per-turn state — created fresh at every chat(), held on
+    ``self._turn`` for the turn's lifetime.
+
+    Why a state object instead of instance fields: the callbacks used to be
+    copied onto ``self._active_*_cb`` so long-running tools (external_agent,
+    delegation) could stream progress mid-turn — which meant getattr-reading
+    private fields across module boundaries (delegation.py,
+    external_agent_tool.py) and a fresh agent's fields silently shadowing a
+    long-lived one's. TurnState is the one sanctioned handle: pass it, don't
+    steal it.
+
+    All fields are turn-scoped: callbacks, usage tallies, exit reason,
+    in-loop compression bookkeeping.
+    """
+
+    def __init__(self, callbacks: TurnCallbacks):
+        self.callbacks = callbacks
+        self.usage = {"prompt": 0, "completion": 0, "total": 0, "calls": 0}
+        self.exit_reason: str | None = None
+        self.last_prompt_tokens = 0
+        self.compress_noop_count = 0
+        self.memory_inject: str | None = None
 
 
 
@@ -192,6 +216,10 @@ class XiheAgent:
         self._trace: TraceCollector | None = None
         self._trace_pending: list = []   # buffered span events → flushed at iteration boundaries
         self._current_turn_id: str | None = None
+        # The active turn's state (TurnState) — None between turns. Tools
+        # needing the live callbacks read it via active_turn_state(), never
+        # by reaching into private fields.
+        self._turn: TurnState | None = None
         # The streaming response currently being consumed by _streaming_call
         # (None outside one). interrupt() closes it to abort a thinking-phase
         # request instead of waiting minutes for the next chunk.
@@ -478,6 +506,12 @@ class XiheAgent:
             msgs = self._steer_messages[:]
             self._steer_messages.clear()
             return msgs
+
+    def active_turn_state(self) -> "TurnState | None":
+        """The running turn's state — the sanctioned handle for tools that
+        need the live callbacks mid-turn (external_agent stream forwarding,
+        delegation child bridging). None outside a turn."""
+        return self._turn
 
     @property
     def pending_approval(self) -> Optional[dict]:
@@ -802,8 +836,8 @@ class XiheAgent:
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),
                     "content": json.dumps({
-                        "error": f"Tool execution was interrupted (agent restarted). "
-                                 f"Please retry if needed.",
+                        "error": "Tool execution was interrupted (agent restarted). "
+                                 "Please retry if needed.",
                         "tool": tool_name,
                         "interrupted": True,
                     }),
@@ -870,7 +904,7 @@ class XiheAgent:
         a source) or ``source`` (natural derivation, builds the key). Exactly
         one of the two is required.
 
-        Thin entry: arms the plan-mode roster swap, then runs _chat_turn (the
+        Thin entry: arms the plan-mode roster swap, then runs run_turn (the
         turn body — context preparation, the tool-call loop, finalize). The
         turn-scoped prompt layer (plan layer / regenerate hint) is injected at
         the API boundary, never persisted. ``attachments`` (serve/desktop
@@ -900,7 +934,7 @@ class XiheAgent:
                                on_event=self._trace_event_sink(cb))
         self._trace = trace
         try:
-            final = self._chat_turn(
+            final = self.run_turn(
                 session_key, user_message,
                 callbacks=cb,
                 max_iterations=max_iterations,
@@ -917,6 +951,7 @@ class XiheAgent:
                 self.enabled_toolsets = saved_toolsets
             self._finalize_trace(trace, cb)
             self._trace = None
+            self._turn = None
 
     def _trace_event_sink(self, cb: TurnCallbacks):
         """WS delivery stays immediate (the live timeline must not wait for a
@@ -980,25 +1015,17 @@ class XiheAgent:
             except Exception:
                 logger.warning("turn_complete callback failed", exc_info=True)
 
-    def _chat_turn(self, session_key: str, user_message: str,
-                   callbacks: TurnCallbacks | None = None,
-                   max_iterations: int | None = None,
-                   approval_key: str | None = None,
-                   attachments: list | None = None) -> str:
-        """The turn body — context preparation, the tool-call loop, finalize.
-
-        Split from chat() so the plan-mode roster swap can wrap it; every
-        return path persists the in-progress messages first (crash/interrupt
-        safety).
+    def run_turn(self, session_key: str, user_message: str,
+                 callbacks: TurnCallbacks | None = None,
+                 max_iterations: int | None = None,
+                 approval_key: str | None = None,
+                 attachments: list | None = None) -> str:
+        """The turn body — phases in order: prepare context, assemble the
+        prompt, run the tool-call loop, finish. Split from chat() so the
+        plan-mode roster swap can wrap it; every return path persists the
+        in-progress messages first (crash/interrupt safety).
         """
         cb = callbacks
-        # Stash the active callbacks so long-running tools (e.g. external_agent)
-        # can stream their progress back to the user mid-turn. Only read inside
-        # this loop; overwritten on the next chat() call, so no finally needed.
-        self._active_stream_delta_cb = cb.stream_delta
-        self._active_tool_call_cb = cb.tool_call
-        self._active_tool_call_start_cb = cb.tool_call_start
-        self._active_tool_result_cb = cb.tool_result
         # 审批回调进 shared dict（子代理与其共享同一引用）。只在传入非 None
         # 时覆盖：delegate/specialist 子代理的 chat() 不带回调，不能把父代理
         # 已注入的回调清掉。
@@ -1010,6 +1037,30 @@ class XiheAgent:
             self._clarify_shared["request_cb"] = cb.clarify_request
         if cb.clarify_result is not None:
             self._clarify_shared["result_cb"] = cb.clarify_result
+
+        ctx = self._prepare_turn(session_key, user_message, cb,
+                                 approval_key, attachments)
+        session_id = ctx["session_id"]
+        messages = ctx["messages"]
+        turn = ctx["turn"]
+        effective_model = ctx["model"]
+        _tool_context = ctx["tool_context"]
+        turn_base = ctx["turn_base"]
+
+        return self._tool_loop(session_key, session_id, messages, cb, turn,
+                               effective_model, _tool_context, turn_base,
+                               max_iterations)
+
+    def _prepare_turn(self, session_key: str, user_message: str,
+                      cb: TurnCallbacks, approval_key: str | None,
+                      attachments: list | None) -> dict:
+        """Phase 1 — context preparation: create/bind the session, arm the
+        turn state (TraceCollector + TurnState), load and repair history,
+        auto-title, build the system prompt, append the user row, run
+        turn-entry compression. Returns the loop's inputs.
+        """
+        turn = TurnState(cb)
+        self._turn = turn
 
         session_id = session_store.get_or_create_session_by_key(
             session_key, kind=self._session_kind)
@@ -1072,8 +1123,6 @@ class XiheAgent:
             except Exception:
                 logger.debug("auto title skipped", exc_info=True)
 
-        # Todo 状态持久于 todos 表（随会话删除清扫）——无需从历史水合
-
         if self.system_prompt_override:
             system_prompt = self.system_prompt_override
         else:
@@ -1091,11 +1140,11 @@ class XiheAgent:
         # Recalled memory for this turn, injected into the system message at the
         # API boundary and never persisted — the stored user message must remain
         # the user's literal input.
-        self._turn_memory_inject = None
+        turn.memory_inject = None
         if not self.is_subagent:
             try:
                 from core.services.memory import build_memory_prompt
-                self._turn_memory_inject = build_memory_prompt() or None
+                turn.memory_inject = build_memory_prompt() or None
             except Exception:
                 logger.debug("memory prompt inject skipped", exc_info=True)
         messages.append({"role": "user", "content": user_message,
@@ -1128,11 +1177,25 @@ class XiheAgent:
         # the widened window can't over-spill).
         turn_base = len(messages)
 
-        self._turn_usage = {"prompt": 0, "completion": 0, "total": 0, "calls": 0}
+        # Per-turn tallies reset: serve/gateway build a fresh agent per
+        # message but CLI reuses one across turns — clear the accumulators.
+        self._turn_usage = turn.usage
         self._last_prompt_tokens = 0
         self._last_exit_reason = None
         self._compress_noop_count = 0  # per-turn gate state
 
+        return {"session_id": session_id, "messages": messages, "turn": turn,
+                "model": effective_model, "tool_context": _tool_context,
+                "turn_base": turn_base}
+
+    def _tool_loop(self, session_key: str, session_id: str,
+                   messages: list[dict], cb: TurnCallbacks, turn: TurnState,
+                   effective_model: str, _tool_context: dict,
+                   turn_base: int, max_iterations: int | None) -> str:
+        """Phase 2 — the tool-call loop: per-iteration checks (cancel,
+        interrupt, steer), model call, tool dispatch, mid-loop compression,
+        empty-response escalation. Loop body ≈ one model call + its fallout.
+        """
         iteration = 0
         empty_retries = 0
         iter_limit = max_iterations if max_iterations is not None else self.max_iterations
@@ -1151,7 +1214,7 @@ class XiheAgent:
                 toolsets=_effective_ts,
                 subagent=self.is_subagent,
             )
-            
+
             if session_key.startswith("agent:main:cron:"):
                 from core.services.scheduler import is_session_cancelled, clear_cancel_flag
                 if is_session_cancelled(session_key):
@@ -1181,28 +1244,16 @@ class XiheAgent:
                 self._persist_messages(session_id, messages)
                 logger.info("Injected %d steered message(s) at iteration %d",
                             len(_steered), iteration)
-            
-            _mspan = self._trace.begin("model_call", "model") if self._trace else None
-            _u0 = dict(self._turn_usage) if _mspan is not None else None
+
             try:
-                if use_streaming:
-                    content, tool_calls, reasoning = self._streaming_call(
-                        effective_model, messages, tool_schemas, cb.stream_delta,
-                        span=_mspan)
-                else:
-                    content, tool_calls, reasoning = self._non_streaming_call(
-                        effective_model, messages, tool_schemas,
-                        cb.stream_delta, span=_mspan)
+                content, tool_calls, reasoning = self._model_turn(
+                    effective_model, messages, tool_schemas, cb.stream_delta)
             except TimeoutError as e:
-                if _mspan is not None:
-                    self._trace.close_span(_mspan, error="timeout")
                 logger.error("API call timed out: %s", e)
                 self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_timeout"
                 return f"API timeout: {e}"
             except Exception as e:
-                if _mspan is not None:
-                    self._trace.close_span(_mspan, error=str(e)[:300])
                 # A user interrupt mid-stream can surface here as a transport
                 # error (the aborted connection) — check the flag BEFORE
                 # settling on api_error, or a manually stopped turn gets
@@ -1215,11 +1266,6 @@ class XiheAgent:
                 self._persist_messages(session_id, messages)
                 self._last_exit_reason = "api_error"
                 return f"API error: {e}"
-
-            if _mspan is not None:
-                u = self._turn_usage
-                self._trace.close_span(_mspan, prompt_tokens=u["prompt"] - _u0["prompt"],
-                                       completion_tokens=u["completion"] - _u0["completion"])
 
             content = content or ""
             if content.strip().startswith("[System:") and content.strip().endswith("]"):
@@ -1293,103 +1339,29 @@ class XiheAgent:
                 from core.support.tool_result_storage import enforce_turn_budget
                 enforce_turn_budget(messages[turn_base:])
 
-                # Budget pressure injection — nudge at 70%, warn at 90%
-                if iter_limit > 0:
-                    progress = iteration / iter_limit
-                    if progress >= 0.9:
-                        budget_msg = (
-                            f"[BUDGET WARNING: Iteration {iteration}/{iter_limit}. "
-                            f"Only {iter_limit - iteration} iteration(s) left. "
-                            "Provide your final response NOW. No more tool calls unless absolutely critical.]"
-                        )
-                    elif progress >= 0.7:
-                        budget_msg = (
-                            f"[BUDGET: Iteration {iteration}/{iter_limit}. "
-                            f"{iter_limit - iteration} iterations left. Start consolidating your work.]"
-                        )
-                    else:
-                        budget_msg = None
-                    if budget_msg and messages and messages[-1].get("role") == "tool":
-                        # Top-level ephemeral key: folded into the API view by
-                        # _prepare_api_messages, never persisted — a JSON-
-                        # embedded nudge used to become a permanent transcript
-                        # row replayed into later turns as a standing "no more
-                        # tool calls" instruction.
-                        messages[-1]["_budget_warning"] = budget_msg
+                self._apply_budget_pressure(messages, iteration, iter_limit)
 
                 # Persist messages after each tool iteration so that
                 # crash/interrupt doesn't lose in-progress work.
                 self._persist_messages(session_id, messages)
 
-                if self._should_compress(messages, session_key) \
-                        and self._compress_noop_count < 2:
-                    self._notify_compressing(cb.stream_delta)
-                    with self._traced("compression", "compress") as _csp:
-                        compressed = self._compressor_for(session_key).compress(
-                            messages, session_key=session_key, session_id=session_id)
-                        if _csp is not None and compressed is messages:
-                            _csp.attrs["noop"] = True
-                    if compressed is messages:
-                        # No-op (≤7 rows / head≥tail / summary-only middle) —
-                        # bounded: after two fruitless attempts, stop
-                        # re-notifying every remaining iteration.
-                        self._compress_noop_count += 1
-                    else:
-                        messages = compressed
-                        turn_base = 0
-                        self._compress_noop_count = 0
-                        # Strip stale budget warnings from compressed history
-                        _strip_budget_warnings(messages)
-                        if not self.system_prompt_override:
-                            new_prompt = self._build_system_prompt(session_key)
-                            if messages and messages[0].get("role") == "system":
-                                messages[0]["content"] = new_prompt
+                turn_base = self._maybe_compress_midloop(
+                    session_key, session_id, messages, cb, turn_base)
+
             else:
                 # Empty content with no tool calls is a gateway/model hiccup,
-                # not a completion — two known shapes: thinking models burning
-                # the whole completion budget on reasoning (content starves),
-                # and over-long prompts the gateway answers with empties.
-                # Escalate: nudge once, then compress the context and retry
-                # once more, and only then give up — persisting the warning so
-                # a reloaded transcript shows the same ending the live client
-                # saw (the internal nudge rows are display-filtered).
-                if not content.strip() and empty_retries == 0:
-                    empty_retries += 1
-                    logger.warning(
-                        "empty model response at iteration %d/%d — nudging to "
-                        "continue (last prompt tokens=%d, reasoning chars=%d)",
-                        iteration, iter_limit, self._last_prompt_tokens,
-                        len(reasoning or ""))
-                    messages.append(assistant_msg)
-                    messages.append({"role": "user", "content": _EMPTY_NUDGE})
-                    self._persist_messages(session_id, messages)
+                # not a completion — escalate (nudge once, compress + retry
+                # once, then give up). See _handle_empty_response.
+                handled = self._handle_empty_response(
+                    messages, assistant_msg, content, reasoning, empty_retries,
+                    iteration, iter_limit, cb, session_key, session_id,
+                    turn_base)
+                if handled is not None:
+                    empty_retries, turn_base = handled
                     continue
-                if not content.strip() and empty_retries == 1:
-                    empty_retries += 1
-                    logger.warning(
-                        "second empty model response at iteration %d/%d — "
-                        "compressing context before final retry (last prompt "
-                        "tokens=%d)", iteration, iter_limit,
-                        self._last_prompt_tokens)
-                    messages.append(assistant_msg)
-                    self._notify_compressing(cb.stream_delta)
-                    with self._traced("compression", "compress"):
-                        messages = self._compressor_for(session_key).compress(
-                            messages, session_key=session_key, session_id=session_id)
-                    turn_base = 0
-                    _strip_budget_warnings(messages)
-                    messages.append({"role": "user", "content": _EMPTY_NUDGE})
-                    self._persist_messages(session_id, messages)
-                    continue
-                if not content.strip() and empty_retries:
-                    content = _EMPTY_RESPONSE_WARNING
-                    assistant_msg["content"] = content
-                messages.append(assistant_msg)
-                self._persist_messages(session_id, messages)
-
-                self._log_turn_usage(effective_model, session_key,
-                                     session_id=session_id)
-                self._last_exit_reason = "completed"
+                content = assistant_msg["content"] or ""
+                self._finish_turn(session_id, messages, effective_model,
+                                  session_key)
                 return content or ""
 
         self._persist_messages(session_id, messages)
@@ -1397,6 +1369,164 @@ class XiheAgent:
         self._last_exit_reason = "max_iterations"
         return (f"已达到单轮处理上限（本轮共 {iter_limit} 次迭代，任务可能未完成）。"
                 f"中间过程已保存，可让我继续，或换个思路重试。")
+
+    def _model_turn(self, model: str, messages: list[dict],
+                    tool_schemas: list[dict], stream_delta) \
+            -> "tuple[str, list[dict], str]":
+        """Phase 2a — one model call (streaming when a delta callback
+        exists), with its trace span and usage accounting. Raises through on
+        API failure (timeout / error); the caller classifies the exit reason.
+        """
+        _mspan = self._trace.begin("model_call", "model") if self._trace else None
+        _u0 = dict(self._turn_usage) if _mspan is not None else None
+        try:
+            if stream_delta is not None:
+                content, tool_calls, reasoning = self._streaming_call(
+                    model, messages, tool_schemas, stream_delta,
+                    span=_mspan)
+            else:
+                content, tool_calls, reasoning = self._non_streaming_call(
+                    model, messages, tool_schemas,
+                    stream_delta, span=_mspan)
+        except Exception as e:
+            if _mspan is not None:
+                err = "timeout" if isinstance(e, TimeoutError) else str(e)[:300]
+                self._trace.close_span(_mspan, error=err)
+            raise
+
+        if _mspan is not None:
+            u = self._turn_usage
+            self._trace.close_span(_mspan, prompt_tokens=u["prompt"] - _u0["prompt"],
+                                   completion_tokens=u["completion"] - _u0["completion"])
+        return content, tool_calls, reasoning
+
+    def _apply_budget_pressure(self, messages: list[dict],
+                               iteration: int, iter_limit: int) -> None:
+        """Budget pressure injection — nudge at 70%, warn at 90% of the
+        iteration budget. Top-level ephemeral key: folded into the API view
+        by _prepare_api_messages, never persisted — a JSON-embedded nudge
+        used to become a permanent transcript row replayed into later turns
+        as a standing "no more tool calls" instruction.
+        """
+        if iter_limit <= 0:
+            return
+        progress = iteration / iter_limit
+        if progress >= 0.9:
+            budget_msg = (
+                f"[BUDGET WARNING: Iteration {iteration}/{iter_limit}. "
+                f"Only {iter_limit - iteration} iteration(s) left. "
+                "Provide your final response NOW. No more tool calls unless absolutely critical.]"
+            )
+        elif progress >= 0.7:
+            budget_msg = (
+                f"[BUDGET: Iteration {iteration}/{iter_limit}. "
+                f"{iter_limit - iteration} iterations left. Start consolidating your work.]"
+            )
+        else:
+            budget_msg = None
+        if budget_msg and messages and messages[-1].get("role") == "tool":
+            messages[-1]["_budget_warning"] = budget_msg
+
+    def _maybe_compress_midloop(self, session_key: str, session_id: str,
+                                messages: list[dict], cb: TurnCallbacks,
+                                turn_base: int) -> int:
+        """Mid-loop compression after a tool batch. Returns the (possibly
+        reset) turn_base — a compressed list invalidates the budget index,
+        so the caller re-binds it to 0."""
+        if not self._should_compress(messages, session_key) \
+                or self._compress_noop_count >= 2:
+            return turn_base
+        self._notify_compressing(cb.stream_delta)
+        with self._traced("compression", "compress") as _csp:
+            compressed = self._compressor_for(session_key).compress(
+                messages, session_key=session_key, session_id=session_id)
+            if _csp is not None and compressed is messages:
+                _csp.attrs["noop"] = True
+        if compressed is messages:
+            # No-op (≤7 rows / head≥tail / summary-only middle) — bounded:
+            # after two fruitless attempts, stop re-notifying every
+            # remaining iteration.
+            self._compress_noop_count += 1
+            return turn_base
+        messages[:] = compressed
+        # Strip stale budget warnings from compressed history
+        _strip_budget_warnings(messages)
+        if not self.system_prompt_override:
+            new_prompt = self._build_system_prompt(session_key)
+            if messages and messages[0].get("role") == "system":
+                messages[0]["content"] = new_prompt
+        # A successful compression re-arms the noop budget: without the
+        # reset, two early noops keep the gate shut for the rest of the
+        # turn even after compression becomes fruitful again.
+        self._compress_noop_count = 0
+        return 0
+
+    def _handle_empty_response(self, messages: list[dict],
+                               assistant_msg: dict, content: str,
+                               reasoning: str, empty_retries: int,
+                               iteration: int, iter_limit: int,
+                               cb: TurnCallbacks, session_key: str,
+                               session_id: str, turn_base: int):
+        """Empty content with no tool calls is a gateway/model hiccup, not a
+        completion — two known shapes: thinking models burning the whole
+        completion budget on reasoning (content starves), and over-long
+        prompts the gateway answers with empties. Escalate: nudge once, then
+        compress the context and retry once more, and only then give up —
+        persisting the warning so a reloaded transcript shows the same
+        ending the live client saw (the internal nudge rows are
+        display-filtered).
+
+        Returns (new empty_retries, new turn_base) when the loop should
+        continue (the nudge/append side effects are done); None when the
+        turn settles here (assistant_msg finalized, ready to persist +
+        return). The compression retry path returns turn_base=0 — the
+        in-place compression invalidates the budget index.
+        """
+        if content.strip():
+            # A real reply: finalize the assistant row; the caller persists
+            # and returns it.
+            messages.append(assistant_msg)
+            return None
+        if empty_retries == 0:
+            empty_retries += 1
+            logger.warning(
+                "empty model response at iteration %d/%d — nudging to "
+                "continue (last prompt tokens=%d, reasoning chars=%d)",
+                iteration, iter_limit, self._last_prompt_tokens,
+                len(reasoning or ""))
+            messages.append(assistant_msg)
+            messages.append({"role": "user", "content": _EMPTY_NUDGE})
+            self._persist_messages(session_id, messages)
+            return empty_retries, turn_base
+        if empty_retries == 1:
+            empty_retries += 1
+            logger.warning(
+                "second empty model response at iteration %d/%d — "
+                "compressing context before final retry (last prompt "
+                "tokens=%d)", iteration, iter_limit,
+                self._last_prompt_tokens)
+            messages.append(assistant_msg)
+            self._notify_compressing(cb.stream_delta)
+            with self._traced("compression", "compress"):
+                messages[:] = self._compressor_for(session_key).compress(
+                    messages, session_key=session_key, session_id=session_id)
+            _strip_budget_warnings(messages)
+            messages.append({"role": "user", "content": _EMPTY_NUDGE})
+            self._persist_messages(session_id, messages)
+            return empty_retries, 0
+        # Both retries burned: settle with the warning so a reloaded
+        # transcript shows the same ending the live client saw.
+        assistant_msg["content"] = _EMPTY_RESPONSE_WARNING
+        messages.append(assistant_msg)
+        return None
+
+    def _finish_turn(self, session_id: str, messages: list[dict],
+                     model: str, session_key: str) -> None:
+        """Phase 3 — the turn settled with a final reply: persist, log
+        usage, mark completed."""
+        self._persist_messages(session_id, messages)
+        self._log_turn_usage(model, session_key, session_id=session_id)
+        self._last_exit_reason = "completed"
 
     @staticmethod
     def _tool_goal_names(tool_schemas: list[dict]) -> set[str]:
@@ -1734,7 +1864,7 @@ class XiheAgent:
             # each stripped message reads its metadata from its source twin.
             messages = [{k: v for k, v in m.items() if not k.startswith("_")}
                         for m in messages]
-            for m, src_m in zip(messages, _src):
+            for m, src_m in zip(messages, _src, strict=False):
                 warn = src_m.get("_budget_warning")
                 if warn and m.get("role") == "tool":
                     m["content"] = f"{m.get('content', '')}\n\n{warn}"
@@ -1746,7 +1876,8 @@ class XiheAgent:
                     if hint:
                         m["content"] = f"{hint}\n{m['content']}" if m.get("content") else hint
 
-        memory_block = self._turn_memory_inject
+        _turn = getattr(self, "_turn", None)
+        memory_block = _turn.memory_inject if _turn else None
         # The turn-scoped layer rides the SAME boundary injection as memory:
         # it must never touch messages[0] — that dict gets persisted, and a
         # turn-scoped hint leaking into history lets later turns read it as

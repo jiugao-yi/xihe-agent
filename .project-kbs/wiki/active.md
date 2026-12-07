@@ -3,6 +3,25 @@
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
 
+## 已完成：可读性重构——回合分相 + turn_engine 收编（2026-12-07，pytest 全量绿）
+
+[[0080_readability-refactor-turn-phases-and-turn-engine]] 承载实现，走读图见
+[[0079_conversation-code-walk]]。**两刀**：agent 侧 `_chat_turn`(417行) 分相为
+`run_turn → _prepare_turn/_tool_loop/_finish_turn` + 轮内状态外提 `TurnState`
+（`active_turn_state()` 公开句柄，delegation/external_agent 的 getattr 偷回调归零）；
+serve 侧 conversations/control/commands 三 mixin 私有三角环收编为
+`turn_engine.py`（回合全生命周期一模块，`_handle_send` 定义与调用同文件，
+IDEA 可追），conversations.py 退化为历史/CRUD 视图，control.py 删除，commands.py
+撤 mixin。顺带：ruff 守门（E,F,B,C901）+ test_architecture（core 禁模块级
+import tools）+ 死状态 `_sub_fails` 删除。review 修回两处压缩路径行为回归
+（noop 计数重置 / empty 二级 turn_base）。需重启 serve/gateway。
+
+
+## 已完成：审批聚组 + 多端 serve 认领协调 + 单 serve 收敛（2026-12-04，pytest 全量绿 + tsc 0 错）
+
+[[0078_approval-grouping-claim-mode-single-serve]] 承载整批实现（mock 模式逼出四个真实缺陷驱动的收敛）。**五条主线**：①审批聚组（同批同规则并发 ask 聚一张组卡，组裁决整组生效/桌面逐成员覆盖，修并行 Wave×ask 规则的卡片洪水）；②多端 serve 认领协调（桌面 always-fresh→认领制+boot 单飞，gateway/CLI 缺位 watchdog，`-restart` 统一）；③单 serve 收敛（`xihe cron` 子命令走 admin REST，CrossProcessLock 全部退役、process_lock.py 删除，`xihe cron run` 内联内核冷启动删除）；④CLI 端点统一（常驻 pump+reconnect_loop、主提示符直答、行状态模型、会话 key 本地派生修空会话堆积）；⑤协议快照契约（tests/protocol_snapshots.json 权威帧样例，Python/TS 双端对齐）+ 截断契约入档。**已知边界**：桥直连 conv_bindings 维持（绑定语义归桥，部署形态变化时再改造）；review 高/中危遗留 9 项未排期（approvals 记忆桶并发竞态、TurnFeed CancelledError 逃逸、feishu 无审批通道等——见 review 报告）。需重启 serve/gateway/CLI + 桌面重开。
+
+
 ## 已完成：三端会话打通——0060 hub-and-spoke 全量实施（2026-11-26，全量 pytest 绿）
 
 [[0077_unified-session-hub-implementation]] 承载实现（设计见 [[0060]]，三轮定稿：sessions 删五列 / conv_bindings 映射 / 指认后归一）。**核心**：企微消息经 conv_bindings 路由到任意会话跑轮（跨端收敛同历史）；serve 事件订阅组广播（多端同看）；桥进程独立存活（serve 重启不掉平台线，POST/DELETE /platforms 热插拔）；CLI 客户端模式（探测 serve 优先，回退嵌入式）；企微 /bind 命令（仅私聊）。**已知边界**：审批卡桥翻译/桌面 UI 适配/交互式 REPL 客户端化为余项；sessions.db 结构变更需重建旧库。需重启 serve。

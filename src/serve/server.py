@@ -7,7 +7,6 @@ mixins (system / conversations / admin / browser), each owning its add_routes.""
 
 import asyncio
 import logging
-import threading
 
 from aiohttp import web
 
@@ -19,16 +18,15 @@ try:
 except ImportError:  # aiohttp < 3.10 kept it in helpers
     from aiohttp.helpers import AccessLogger
 
-from serve import (admin, browser, commands, conversations, knowledge, system,
-                              terminal, timing, platforms_admin, control)
+from serve import (admin, browser, conversations, knowledge, system,
+                              terminal, timing, platforms_admin, turn_engine)
 from serve._common import _PLATFORM
 from serve.admin import AdminMixin
 from serve.browser import BrowserMixin
-from serve.commands import CommandsMixin
 from serve.conversations import ChatMixin
 from serve.system import SystemMixin
 from serve.platforms_admin import PlatformsMixin
-from serve.control import ControlMixin
+from serve.turn_engine import TurnEngineMixin
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +64,11 @@ def _capabilities(toolsets) -> list[str]:
     return caps
 
 
-class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin,
-               PlatformsMixin, CommandsMixin):
+class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin,
+               TurnEngineMixin, PlatformsMixin):
     """Mixin-composition shell: shared state only. Business behavior comes
-    from the business mixins; _source/_turn_lock live on ChatMixin."""
+    from the business mixins — turn lifecycle in TurnEngineMixin
+    (turn_engine.py), history/CRUD views in ChatMixin (conversations.py)."""
 
     def __init__(self, shared_ctx, version: str):
         self.ctx = shared_ctx
@@ -82,7 +81,7 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin,
         from core.agent import turn_control
         self._tc = turn_control
         # conv_id → asyncio.Lock (the dict itself is event-loop-thread only;
-        # the lock guards the await span) — see ChatMixin._turn_lock.
+        # the lock guards the await span) — see TurnEngineMixin._turn_lock (turn_engine.py).
         self._turn_locks: dict[str, asyncio.Lock] = {}
         # conv_ids with a turn actually running (queued-behind-lock sends are
         # NOT here — the flag flips only once the turn starts draining). Feeds
@@ -96,10 +95,6 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin, ControlMixin,
         # Control frames (interrupt/steer/approve) route by conv_id via
         # _active, not through this table. Event-loop thread only.
         self._subscribers: dict[str, set] = {}
-        # Fanout send-failure counts per subscriber socket — a half-open
-        # zombie (client gone, TCP still ESTABLISHED) never reports closed;
-        # repeated fanout failures evict it (else the set grows forever).
-        self._sub_fails: dict = {}
         # Event replay ring state (A-only delivery): per-conv seq counters,
         # bounded rings, touch times for idle sweep.
         self._event_seqs: dict = {}
@@ -218,11 +213,10 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
     aio.router.add_route("OPTIONS", "/{tail:.*}", _options)
     system.add_routes(aio.router, app_obj)
     conversations.add_routes(aio.router, app_obj)
-    commands.add_routes(aio.router, app_obj)
+    turn_engine.add_routes(aio.router, app_obj)
     admin.add_routes(aio.router, app_obj)
     browser.add_routes(aio.router, app_obj)
     platforms_admin.add_routes(aio.router, app_obj)
-    control.add_routes(aio.router, app_obj)
     timing.add_routes(aio.router, app_obj)
     knowledge.add_routes(aio.router)
     terminal.add_routes(aio.router)
@@ -243,8 +237,8 @@ def run_serve(config: dict, host: str = "127.0.0.1", port: int = 7788,
           f"  put  /specialists/{{slug}}               (专家 agents 编辑)\n"
           f"  del  /specialists/{{slug}} /convs/{{conv_id}}")
     if mock_enabled(config):
-        banner += (f"  ⚠ LLM mock 已启用 — 所有模型应答均为假数据（脚本+兜底），"
-                   f"勿用于真实任务\n")
+        banner += ("  ⚠ LLM mock 已启用 — 所有模型应答均为假数据（脚本+兜底），"
+                   "勿用于真实任务\n")
     print(banner)
     web.run_app(aio, host=host, port=port, print=None,
                 access_log_class=_ServeAccessLogger)

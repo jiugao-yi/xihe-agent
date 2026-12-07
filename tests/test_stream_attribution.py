@@ -84,15 +84,25 @@ class FakeChild:
         return "summary"
 
 
+def _fake_parent_agent(rec):
+    """A stand-in parent agent wiring the recorder's fns as the live turn's
+    callbacks (the shape delegation/external_agent read via
+    active_turn_state())."""
+    from core.agent.agent import TurnCallbacks
+    turn = SimpleNamespace(callbacks=TurnCallbacks(
+        stream_delta=rec.fn("stream"),
+        tool_call_start=rec.fn("start"),
+        tool_call=rec.fn("done"),
+        tool_result=rec.fn("result"),
+    ))
+    return SimpleNamespace(active_turn_state=lambda: turn,
+                           _trace=None)
+
+
 def test_bridge_labels_child_events(monkeypatch):
     import core.services.delegation as delegation
     rec = _Rec()
-    parent = SimpleNamespace(
-        _active_stream_delta_cb=rec.fn("stream"),
-        _active_tool_call_start_cb=rec.fn("start"),
-        _active_tool_call_cb=rec.fn("done"),
-        _active_tool_result_cb=rec.fn("result"),
-    )
+    parent = _fake_parent_agent(rec)
     monkeypatch.setattr(delegation, "_extract_tool_trace", lambda child, source: [])
 
     entry = dt._run_single_child(0, "tool_goal", FakeChild(), parent,
@@ -117,10 +127,7 @@ def test_bridge_labels_child_events(monkeypatch):
 def _run_external(rec, monkeypatch):
     parent = SimpleNamespace(
         config={},
-        _active_stream_delta_cb=rec.fn("stream"),
-        _active_tool_call_start_cb=rec.fn("start"),
-        _active_tool_call_cb=rec.fn("done"),
-        _active_tool_result_cb=rec.fn("result"),
+        **vars(_fake_parent_agent(rec)),
     )
 
     class FakeDriver:
@@ -157,12 +164,16 @@ def test_forwarder_routes_result_to_result_stash(monkeypatch):
 def test_forwarder_falls_back_to_done_stash_for_cli(monkeypatch):
     # CLI wires only tool_call_callback (tool_finish) — no result stash set.
     rec = _Rec()
+    from core.agent.agent import TurnCallbacks
+    turn = SimpleNamespace(callbacks=TurnCallbacks(
+        stream_delta=rec.fn("stream"),
+        tool_call_start=rec.fn("start"),
+        tool_call=rec.fn("done"),
+        tool_result=None,
+    ))
     parent = SimpleNamespace(
         config={},
-        _active_stream_delta_cb=rec.fn("stream"),
-        _active_tool_call_start_cb=rec.fn("start"),
-        _active_tool_call_cb=rec.fn("done"),
-        _active_tool_result_cb=None,
+        active_turn_state=lambda: turn,
     )
 
     class FakeDriver:
@@ -184,13 +195,9 @@ def test_prompt_carries_language_and_windows_encoding_directives(monkeypatch):
     import os as _os
 
     prompts = []
-    rec = _Rec()
     parent = SimpleNamespace(
         config={},
-        _active_stream_delta_cb=None,
-        _active_tool_call_start_cb=None,
-        _active_tool_call_cb=None,
-        _active_tool_result_cb=None,
+        active_turn_state=lambda: None,
     )
 
     class FakeDriver:

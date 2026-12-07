@@ -284,7 +284,8 @@ src/
 │                  feature domains (store, specialists, diagnostics, external agents)
 │                  + support/ zero-dep machinery
 ├── tools/         tool modules — each self-registers into the registry at import
-├── gateway/       bot.py (messaging gateway) · platforms/ (WeCom & Feishu adapters) · serve/ (HTTP+WS service, one module per business: conversations/admin/browser/terminal/knowledge) · stream consumer · slash commands
+├── gateway/       endpoint domain: platform bridges (wecom/feishu) + the terminal CLI client
+├── serve/         the hub — turn_engine.py (turn lifecycle: /stream + /control WS, send pipeline, fan-out/replay, bridge protocol) · conversations.py (history/CRUD views) · admin/browser/terminal/knowledge panels · emitter.py (worker→WS bridge)
 ├── cli/           cli.py REPL + doctor (CLI mode)
 ├── app/           the xihe launcher — argparse dispatch into the three run modes
 └── skills/        bundled skills
@@ -293,7 +294,7 @@ tests/             pytest suite — L0 pure functions, L1 tools w/ mocked IO,
                   L2 agent-loop invariants via a fake model client
 ```
 
-Agent-loop invariants worth knowing before contributing: read-only tool calls run concurrently, any write tool forces sequential dispatch; messages persist to SQLite after every iteration; a nudge/warning injects at 70%/90% of `max_iterations`; oversized tool results spill to a side-store instead of inline history; `agent.interrupt()` stops the loop from another thread and propagates to children.
+Agent-loop invariants worth knowing before contributing: every tool call in a batch runs concurrently (no read/write ordering — same-batch independence is the prompt contract's job, per-command danger is the approval gate's job); messages persist to SQLite after every iteration; a nudge/warning injects at 70%/90% of `max_iterations`; oversized tool results spill to a side-store instead of inline history; `agent.interrupt()` stops the loop from another thread and propagates to children.
 
 The three run modes share one orchestration layer: each entrypoint parses its own protocol into an `AgentTurnParams` + `TurnCallbacks` pair and hands them to `AgentTurnRunner` (core/agent/turn_runner.py), which builds the per-turn agent from `SharedContext` and runs `XiheAgent.chat`. Turn-scoped prompt layers (plan mode, the regenerate hint) are injected at the API boundary and never persisted. Plan mode physically restricts the turn's tool surface to the read-only floor; the user approves the plan on a clarify card and the execution turn starts automatically.
 

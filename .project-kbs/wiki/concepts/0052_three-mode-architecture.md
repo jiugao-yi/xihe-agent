@@ -36,7 +36,7 @@ AgentTurnRunner（core/agent/turn_runner.py，147 行）
    │  build_agent / run
    ▼
 XiheAgent（core/agent/agent.py）
-   │  chat() 门面 → _chat_turn() 轮体 → _dispatch_tools()
+   │  chat() 门面 → run_turn() 分相（_prepare_turn/_tool_loop/_finish_turn）→ _dispatch_tools()
    ▼
 SharedContext（core/context.py）
    （重状态持有 + create_agent 工厂；bootstrap_process 进程组合根）
@@ -54,7 +54,7 @@ SharedContext（core/context.py）
 ### XiheAgent（core/agent/agent.py）——一轮的执行机器
 
 - `chat()`：25 行门面——plan 轮物理切换 roster 至 base 只读面（try/finally 恢复）+ 转发。
-- `_chat_turn()`：turn 体——上下文准备（载入/修复悬空调用/auto-title/todo 水合/system 组装/轮前压缩）→ 工具循环（cron 取消检查/中断检查/steer 注入/API 调用/空响应三级升级）→ 收尾（usage 记账/持久化）。**每条 return 路径自行持久化**。
+- `run_turn()`（0080 后由 `_chat_turn` 分相而来）：`_prepare_turn`（载入/修复悬空调用/auto-title/system 组装/轮前压缩）→ `_tool_loop`（cron 取消检查/中断检查/steer 注入/`_model_turn` 调用/工具派发/空响应三级升级/中途压缩）→ `_finish_turn`（usage 记账/持久化）。**每条 return 路径自行持久化**。轮内状态（callbacks/usage/memory_inject）由每轮新建的 `TurnState` 承载，`agent.active_turn_state()` 是公开句柄。
 - `_dispatch_tools()`：批次调度——连续只读调用并组并行，写调用单跑（读写顺序保证）。
 - `_apply_api_transforms()`：**API 边界注入**——turn 层（plan layer/regenerate hint）与 memory 快照在发往 LLM 前拼进 system 副本，`messages[0]` 原件不动。不变式：**messages 列表是账本（落库），API 形态是快照（用完即弃）**；轮中途压缩重建 messages[0] 后，边界注入自动补回 turn 层。
 - 回调经 `TurnCallbacks` dataclass（8 可选字段）传入，`chat` 签名收窄为 7 参数。
@@ -71,7 +71,7 @@ SharedContext（core/context.py）
 
 | | serve | CLI | gateway |
 |---|---|---|---|
-| 入口文件 | serve/conversations.py（`_handle_send`） | cli/cli.py（`run_turns_threaded`） | gateway/bot.py（`_handle_message`） |
+| 入口文件 | serve/turn_engine.py（`_handle_send`，0080 收编） | cli/cli.py（`run_turns_threaded`） | gateway/bot.py（`_handle_message`） |
 | 回调载体 | Emitter（→队列→WS） | _CliEmitter（→console） | 闭包（→跨线程适配器投递） |
 | turn 串行化 | `_turn_lock` | 单线程 | `_get_session_lock` |
 | 流式 | Emitter→WS 帧 | 缓冲→markdown 渲染 | StreamConsumer→平台消息编辑 |

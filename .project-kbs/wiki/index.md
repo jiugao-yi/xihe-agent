@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 73 · 原始快照: 10
+- 页面数: 75 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -40,7 +40,8 @@
 - [0046 共享会话终端](concepts/0046_shared-session-terminal.md) — agent 终端面板（2026-09-15 [[0050]] 订正：三源→双源，本地 shell 移独立面板、快速连接删）的双源通道架构：**一个通道一个环一个真相源**，agent 工具与桌面用户都是生产者/观察者——agent 本地命令（serve 的 conv/proc 通道注册表，Ring 单调 offset 寻址，活进程永不逐出 + atexit 树杀；一行头 `—— $ cmd` cwd 变化才显 + LineTap 行纪律 + StreamDecoder GBK 回退）/ SSH 会话（共享注册表 + tap，桌面是第二键盘，连接只由 agent 发起）；帧自带结束 offset 客户端 cursor 只被服务端推进、同 key 复活删旧 cursor、**viewer 永不创建频道**、tab 可见性 = 当前对话 ∨ 活跃运行、conv tab 存在才播种；**自动打开状态链**（ssh_connect/process start 立即、terminal 5s 延时且审批挂起、静音粘性、selOwnerRef 不抢 tab）；含"agent 命令没显示在面板"排查顺序
 - [0048 会话数据模型](concepts/0048_sessions-messages-reset.md) — sessions/messages/message_meta/compactions 表结构与三个 ID 分工（session_key 确定性键 / session_id 轮次 / chat_id 平台侧）、消息逐迭代持久化（**append-only：_id 幂等跳过只插新尾部**，2026-09-23 起，见 [[0057_context-compression-v32]]；旧增量前缀 hash 已删）、**content 纯净通道 + uuid 主键 + ord 会话序锚 + FTS 内容表模式**（2026-09-20 重构，见 [[0054_messages-uuid-meta-refactor]]）、压缩视图 load_context_messages（head+摘要+tail，锚点失效退全量）、附件提示块 API 边界注入、中断部分文本带标记落库、ResetPolicy 重置（换 session_id 不删旧消息；默认 none）、_reshape_history 折叠、桌面端完整数据流、关键不变量 11 条。收录时误编号 0030 撞号，2026-09-14 重编号并补登记
 - [0049 能力商店](concepts/0049_capability-store.md) — `core/services/store.py` 的**薄目录 + 安装器 + 挂载台账**三层：skill 装 `skills/<id>/`（zip-slip/布局白名单防线，装完立即可见）、MCP 只写 `store/installed.json` 台账经 `_load_mcp_config` 合并（config 手写同名优先；仅远程 streamable-http；secrets 只写不读）；「给谁用」= 台账挂载（token：mcp-<id> / skill frontmatter name，替换语义），**main 重启生效 / specialist 热生效**；绝不程序改写 config.yaml/agents yaml；/store* REST + 桌面 StorePage（手动配置/源已下架/手动放置/可升级徽章体系）；信任模型=内网无签名校验
-- [0052 三模式调用架构](concepts/0052_three-mode-architecture.md) — 入口/Runner/核心三层：**SharedContext**（应用装配——重状态持有 + `create_agent` 唯一构造实现 + bootstrap_process 组合根）/ **XiheAgent**（一轮执行机器——chat 门面 + _chat_turn 轮体 + _dispatch_tools 调度；messages=账本落库，API 形态=快照含 turn 层）/ **AgentTurnRunner**（轮装配调度——Params+Callbacks 进、TurnResult+PlanOutcome 出；构造即就绪传 agent 复用未传自建）+ 入口只剩协议/串行化/投递；plan mode（roster 物理只读+clarify 结构化批准）、regenerate 遗忘语义、CLI 长生命周期 vs 其他 per-message 的理由
+- [0052 三模式调用架构](concepts/0052_three-mode-architecture.md) — 入口/Runner/核心三层：**SharedContext**（应用装配——重状态持有 + `create_agent` 唯一构造实现 + bootstrap_process 组合根）/ **XiheAgent**（一轮执行机器——chat 门面 + run_turn 分相（_prepare_turn/_tool_loop/_finish_turn，0080）+ _dispatch_tools 调度 + TurnState 轮内状态；messages=账本落库，API 形态=快照含 turn 层）/ **AgentTurnRunner**（轮装配调度——Params+Callbacks 进、TurnResult+PlanOutcome 出；构造即就绪传 agent 复用未传自建）+ 入口只剩协议/串行化/投递；plan mode（roster 物理只读+clarify 结构化批准）、regenerate 遗忘语义、CLI 长生命周期 vs 其他 per-message 的理由
+- [0079 一次对话的代码走读](concepts/0079_conversation-code-walk.md) — send 帧到 WS 回帧的完整调用链（turn_engine 收编后的形态）：control 入口 → _handle_send 五阶段 → AgentTurnRunner → run_turn 三阶段 → registry.dispatch → Emitter/_NotifyQueue 排空 → _fanout；模块地图 + 机制性跳转路标 + 检索锚点
 
 ## Entities (实体)
 
@@ -101,6 +102,8 @@ _暂无_
 - [0069 网络抓包能力——设计结论与回退复盘](insights/0069_network-capture-capability-design.md) — **已回退搁置（2026-11-17，需求错位：用户要传输层+全量报文，HTTP 面不覆盖）**，结论保留作重启蓝图：supervisor/worker 子进程模型（修 mitmproxy ctx.master 进程全局单例）、session-dir 文件协议（proxy.json/stats.json/flows.jsonl/stop.flag）、三模式矩阵（proxy/local+WinDivert/reverse；wireguard/tun/transparent defer）、local spec 语法真相（进程匹配：名后缀/pid/正则/!排除，无 host/port 过滤；@后缀=监听地址）、DNS 三层修法（dns_name_servers ctor 期未注册的 KeyError 坑 + addon 自动探测 + Chrome --disable-async-dns）、CA 仅 CurrentUser\Root 即可、全机拦截事故（远程桌面/内网中断）、孤儿防护双保险、传输层 TCP 观测评估结论（payload 需求未定而搁置）。重启路径与验收基线在页内（2026-11-17）
 - [0072 可选 meta 字段的模型遵从](insights/0072_optional-meta-field-emission.md)
 - [0076 派发信任模型定调——威胁模型修正、假设必须核实、跨会话盘点方法](insights/0076_dispatch-trust-model-lessons.md) — **命令内部危险性与并行无关**（串行时代照样执行，归审批门）——并行新增的只有同批兄弟竞态，归模型纪律契约；内容白名单/结构解析防错了轴（枚举防不住 + powershell 习惯使覆盖率趋 0）；**机械约束必须经代码核实**（browser 队列/MidturnHub 共存两个"硬阻塞"假设被读码推翻）；跨会话盘点定式（入口并发模型 + 全局状态三列表 → 真问题收敛为无会话键共享队列与单实例语义资源）；**活动性用在飞标志表达而非时间戳外推**（长操作绕过空闲 TTL）；**分桶键 = 消费方持有的标识**（媒体桶按 chat_id 不按 session_key）（2026-11-25）
+- [0078 审批聚组 + 多端 serve 认领协调 + 单 serve 收敛](changes/0078_approval-grouping-claim-mode-single-serve.md) — 同批同规则并发 ask 聚组卡（组裁决/逐成员覆盖）+ 桌面认领制/boot 单飞 + `xihe cron` 子命令走 admin REST（CrossProcessLock 退役）+ CLI 常驻 pump/主提示符直答/行状态模型 + 协议帧快照契约 + 截断契约（2026-12-04）
+- [0080 可读性重构——回合分相 + turn_engine 收编](changes/0080_readability-refactor-turn-phases-and-turn-engine.md) — agent `_chat_turn` 417 行分相 + TurnState 轮内状态外提（active_turn_state() 句柄，getattr 偷回调归零）+ serve 三 mixin 私有三角环收编 turn_engine.py（conversations 退化历史视图，control 删除，commands 纯函数化注册表）+ ruff 守门 + test_architecture；review 修回两处压缩路径行为回归（2026-12-07）
 - [0074 进程级资源访问器、机械 sweep 吞行与签名重排盲区](insights/0074_db-access-singleton-and-sweep-lessons.md) — **注入模式在模块数增长时劣化，进程级资源用 get_xxx 单例（双检锁）**；**sweep 删除正则禁止 continuation 组**（吞函数体 ×4 文件，py_compile 全过运行全坏）+ sweep 后必须 grep 被删名残余；**签名重排后映射式 sweep 保留旧实参列表 = 静默写坏数据**（usage_daily 参数序错位实测）（2026-11-25） — **schema 声明 ≠ 模型遵从**：可选 meta 字段（tool_goal）的提示词教学段是承重的（删后全 NULL、恢复后回归，A/B 被长驻进程生命周期掩盖一轮）；回放历史剥离该字段导致模型几轮内停止输出（行为漂移）；改名扫 keyword 失配与结构截断教训（2026-11-24）
 
 ## Candidates (候选 / 待验证)

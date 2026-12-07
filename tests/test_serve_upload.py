@@ -38,14 +38,15 @@ class FakeCtx:
 
 
 def _client(tmp_path, monkeypatch):
-    # Redirect uploads off the real AGENT_HOME — ChatMixin._upload_dir imports
+    # Redirect uploads off the real AGENT_HOME — the upload handler imports
     # AGENT_HOME from core.config, so patch that import target's attribute.
     import core.config as cfg
     monkeypatch.setattr(cfg, "AGENT_HOME", Path(tmp_path))
-    from serve import conversations as conv_mod
+    from serve import conversations as conv_mod, turn_engine
     app_obj = ServeApp(FakeCtx({"api_key": "sk-x", "model": "m"}), version="test")
     app = web.Application()
     conv_mod.add_routes(app.router, app_obj)
+    turn_engine.add_routes(app.router, app_obj)
     return TestClient(TestServer(app))
 
 

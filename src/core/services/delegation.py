@@ -7,7 +7,7 @@ extraction. Tool faces keep only their schemas and agent construction.
 import logging
 from core.session import message_store, session_store, SessionSource
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
 
@@ -99,10 +99,17 @@ def run_single_child(
         # Events are tagged by=<label>; an inner ``by`` (claude nested inside
         # a specialist) wins over the outer label — innermost source is the
         # more precise attribution.
-        parent_stream = getattr(parent_agent, "_active_stream_delta_cb", None)
-        parent_tool_start = getattr(parent_agent, "_active_tool_call_start_cb", None)
-        parent_tool_done = getattr(parent_agent, "_active_tool_call_cb", None)
-        parent_tool_result = getattr(parent_agent, "_active_tool_result_cb", None)
+        parent_turn = parent_agent.active_turn_state() \
+            if parent_agent is not None else None
+        if parent_turn is not None:
+            pcb = parent_turn.callbacks
+            parent_stream = pcb.stream_delta
+            parent_tool_start = pcb.tool_call_start
+            parent_tool_done = pcb.tool_call
+            parent_tool_result = pcb.tool_result
+        else:
+            parent_stream = parent_tool_start = parent_tool_done = \
+                parent_tool_result = None
 
         def _tag(inner):
             return inner or label

@@ -457,7 +457,7 @@ class WeComAdapter(BasePlatformAdapter):
                 "content": content[:MAX_MESSAGE_LENGTH],
             },
         }
-        logger.info("[WeCom] TRACE send_stream: chat=%s stream=%s "
+        logger.debug("[WeCom] TRACE send_stream: chat=%s stream=%s "
                     "finish=%s reply=%r", chat_id, stream_id[-8:], finish,
                     reply_req_id)
         try:
@@ -1185,13 +1185,12 @@ class WeComAdapter(BasePlatformAdapter):
             await self._on_event_callback(payload)
         else:
             # 未知 cmd 此前静默丢弃——协议能力探测（spike/新事件类型）时这
-            # 是抓瞎点。无 cmd 无 body 的帧是心跳 ack，降到 debug。
+            # 是抓瞎点。无 cmd 无 body 的帧是心跳 ack（30s ping 的回包），
+            # 已知且无信息量，不打日志。
             if cmd or isinstance(payload.get("body"), dict):
                 logger.info("[WeCom] Unhandled cmd '%s' (keys=%s)",
                             cmd, sorted((payload.get("body") or {}).keys())
                             if isinstance(payload.get("body"), dict) else "-")
-            else:
-                logger.debug("[WeCom] Frame without cmd (heartbeat ack?)")
 
     async def _send_json(self, payload: dict):
         if not self._ws or self._ws.closed:

@@ -3,6 +3,15 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-12-07
+
+- **新增 Change + Concept** [[0080_readability-refactor-turn-phases-and-turn-engine]] [[0079_conversation-code-walk]] — **可读性重构：agent 回合分相 + serve mixin 三角环收编 turn_engine**（"跟着代码读完一次对话"目标驱动）。agent 侧：`_chat_turn`(417行) 拆 `run_turn → _prepare_turn/_tool_loop/_finish_turn`（函数名即阶段路标）+ `_model_turn` 提方法 + 轮内状态外提 `TurnState`（每轮新建，`active_turn_state()` 公开句柄——delegation/external_agent 的 4 处 getattr 偷父回调归零，并发覆盖隐患结构性排除）；serve 侧：conversations/control/commands 三 mixin 互相摸私有方法的三角环（control↔conversations 双向 + commands 借 4 私有件 + IDE Find Usages 全跟丢）收编为一个 `turn_engine.py`（回合全生命周期 967 行，`_handle_send` 3 个调用点与定义同文件），conversations.py 退化纯历史/CRUD（783 行），control.py 删除，commands.py 撤 mixin 剩注册表纯函数（/help 从注册表渲染）。守门：ruff（E,F,B,C901，tools+三重构文件复杂度豁免）+ test_architecture（AST 断言 core 无模块级 import tools）+ 死状态 `_sub_fails` 删除。review 抓回两处压缩路径行为回归（`_maybe_compress_midloop` 成功后未重置 noop 计数→门永久关闭；empty 二级压缩 turn_base 未归 0——返 `(retries, turn_base)` 元组修复）。745 passed + 重构文件 ruff 零问题。需重启 serve/gateway。
+
+## 2026-12-03/04
+
+- **新增 Change** [[0078_approval-grouping-claim-mode-single-serve]] — **审批聚组 + 多端 serve 认领协调 + 单 serve 收敛 + CLI 端点统一 + 协议快照契约**（mock 模式逼出四个真实缺陷驱动的收敛批）。①审批聚组：同批同 bucket（evaluate 返回命中策略身份）并发 ask 聚一张组卡（组 id+members 整卡重推幂等），组裁决整组生效/桌面逐成员覆盖，事件带 members/resolved 带 group——修并行 Wave×ask 规则的卡片洪水与桌面 pendingApproval 单槽互踩。②多端 serve 认领协调：桌面 always-fresh→认领制（探活到即采用、自动路径零 kill、显式「重启xihe」才杀换）+ boot 单飞令牌（并发 boot 双 spawn 绑定赛跑=WS 重连风暴根因，日志 14132 次 serve 退出）+ gateway/CLI 缺位 watchdog（30s 探活失败升级 ensure_serve）。③单 serve 收敛：`xihe cron` 子命令全走 admin REST（新增 POST /cron create + runs 子命令）、`xihe cron run` 内联内核冷启动删除、CrossProcessLock 全部退役（process_lock.py 删除，净 -223 行）。④CLI 端点：ReplClient 换桥同款 reconnect_loop + 常驻 pump（跨端 turn 实时渲染、死链自愈）、主提示符直答（审批 y/n/a + 澄清编号→选项原文映射）、跨端裁决回显 self 过滤、跨端输入同款提示符行、行状态模型（画提示符前断行/可见期断行/流式不断行）、会话 key 本地派生（修 CLI 重启堆积 0 消息空会话）。⑤mock 增强 + TurnFeed 跨端静默降级（live=False 修企微逐帧 N 连刷）+ proc 行错误感知。**/bind 订阅传播修复**（改绑后新会话 turn 推不到企微的根因——bind/unbind 现推 subscribe/unsubscribe 帧）。**协议快照契约**（tests/protocol_snapshots.json，防 conv_id 类漂移重演）+ **截断契约入档**（CLAUDE.md + serve/_common 硬顶一览表：内核不做显示性裁剪，显示归端点）。pytest 全量绿 + tsc 0 错。需重启 serve/gateway/CLI + 桌面重开。
+
+
 ## 2026-11-25
 
 - **新增 Change + Insight** [[0075_tool-dispatch-wave-and-cross-session-resources]] [[0076_dispatch-trust-model-lessons]] — **工具派发全并行 Wave + 跨会话资源修复**（用户三轮质询锤炼的设计收敛 + 双探查盘点 + code review 10 项闭环）。**两层职责定调**：调用内容危险性归审批门（与并行无关——`cat a && rm b` 串行时也执行）、同批独立性归提示词契约（TOOL_DISPATCH_GUIDANCE 全局层，信任模式）；派发器 `_dispatch_tools` 单池 Wave 零分组（registry 删 parallel_ok/kind 系统，58 处标注清扫；children-sink 逐调用浅拷贝使 delegate 进池；逐调用失败隔离）。机械约束下沉工具自身：browser 跨会话租约（30s TTL + worker in-flight 标志——纯时间戳外推被 60s 慢操作绕过，review 抓出）、录制单飞 gate、web_record 限时锁、媒体桶 chat_id 化（子会话媒体静默丢失修复）。review 10 项：clarify busy→not_delivered / 审批等待 span fork 化（并发等待互 pop 共享栈）/ transaction 异常回滚 / knowledge rename 单事务 / write_file 保持目标权限 / /resume 死分支清理。**明示放弃批内一切执行顺序**（写后读观察序、browser navigate→snapshot 提交序——契约管，自愈）。多会话盘点：除本轮 4 项外无错投/崩溃级风险，剩余=computer _last_shot 串档、skill TOCTOU（低危接受）。pytest 全量绿。需重启 serve/gateway。

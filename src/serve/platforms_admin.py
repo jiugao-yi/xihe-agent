@@ -18,7 +18,7 @@ def add_routes(router, app):
 
 
 class PlatformsMixin:
-    """Mixin into ServeApp — the registry is _bridge_links (ChatMixin)."""
+    """Mixin into ServeApp — the registry is _bridge_links (turn_engine's bridge protocol writes it)."""
 
     async def list_platforms(self, request):
         cfg = self.config.get("platforms") or {}

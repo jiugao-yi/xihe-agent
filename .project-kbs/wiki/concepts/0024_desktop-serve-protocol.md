@@ -131,18 +131,18 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 
 **为什么不用 `asyncio.Queue`？** 工作线程是 ThreadPoolExecutor 线程，**没有 running loop**，`asyncio.Queue.put` 既非线程安全、也无 loop 可用。stdlib `queue.Queue` 是唯一不需要 loop 的线程安全原语——这是 load-bearing 选择，不是风格偏好。
 
-**与 gateway 的对比**：[[0011_gateway-architecture]] 的 `StreamConsumer` 是一个**独立 asyncio task**，agent 线程把 delta 推给它。serve **没有**单独的 consumer task——排空发生在 **WS handler 协程内**（`_handle_send` 里的 while 循环）。两者都是「同步工作线程回调 → 事件循环」的桥，但 serve 把桥并进了 handler。
+**与 gateway 的对比**：[[0011_gateway-architecture]] 的 `StreamConsumer` 是一个**独立 asyncio task**，agent 线程把 delta 推给它。serve **没有**单独的 consumer task——排空发生在 **WS handler 协程内**（turn_engine.py `_handle_send` → `_send_run_turn` 的 while 循环）。两者都是「同步工作线程回调 → 事件循环」的桥，但 serve 把桥并进了 handler。
 
 **`on_delta` 的 `None` 哨兵**：agent 在工具分派前会用 `text is None` 标记段落边界（`core/agent/agent.py`）。Emitter 见 `None` 直接 skip——不产生 WS 事件，因为紧随其后的 `tool_call` 事件本身已承载了阶段切换。
 
 ## 并发与中断
 
-serve 用 `loop.run_in_executor(None, _worker)` 跑 agent 回合，事件循环在排空间隙**完全空闲**——可以收新 WS 帧、发心跳、处理别的会话。（gateway 的 `thread.join` 阻塞问题也已用 `asyncio.to_thread` 修复，见 [[0011_gateway-architecture]]；两模式的差异现在主要是协议面而非循环健康度。）Emitter 内置 **delta 合并**（0.2s / 160 字符窗口 + flusher 线程），长流不逐 chunk 发帧。
+serve 用 `loop.run_in_executor(None, _run_turn_worker)`（turn_engine.py）跑 agent 回合，事件循环在排空间隙**完全空闲**——可以收新 WS 帧、发心跳、处理别的会话。（gateway 的 `thread.join` 阻塞问题也已用 `asyncio.to_thread` 修复，见 [[0011_gateway-architecture]]；两模式的差异现在主要是协议面而非循环健康度。）Emitter 内置 **delta 合并**（0.2s / 160 字符窗口 + flusher 线程），长流不逐 chunk 发帧。
 
 两条锁：
 
 - **`_turn_locks`**（`conv_id → asyncio.Lock`）：同一会话的回合**串行**，防止历史被并发写坏 / 回复交错。仅在单事件循环线程访问，dict 变更无需额外锁；`asyncio.Lock` 守的是 await 区间。
-- **`_active`**（`conv_id → 当前 XiheAgent`）+ `threading.Lock`：给 `/interrupt` 用。`_handle_send` 开回合时登记 agent、结束时按身份比对 `pop`（防把后一轮的 agent 误删）。
+- **`_active`**（`conv_id → 当前 XiheAgent`）+ `threading.Lock`：给 `/interrupt` 用。`_handle_send`（turn_engine.py）开回合时登记 agent、结束时按身份比对 `pop`（防把后一轮的 agent 误删）。
 
 中断路径（两条）：
 1. **客户端主动**：WS 收 `{type:"interrupt","conv_id":...}` → `_interrupt()` 从 `_active` 取 agent → `agent.interrupt()`。

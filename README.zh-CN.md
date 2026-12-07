@@ -279,7 +279,8 @@ src/
 ├── core/          根层契约(配置 · 会话 · 注册表 · 工具集)+ agent/ 引擎(循环、提示词、
 │                  压缩器)+ services/ 特性域(商店、专家、体检、外置 agent)+ support/ 零依赖公共机器
 ├── tools/         工具模块 —— 每个 import 时自注册进注册表
-├── gateway/       bot.py(消息网关)· platforms/(企微、飞书适配器)· serve/(HTTP+WS 服务,按业务分模块)· 流式消费 · 斜杠命令
+├── gateway/       端点域:平台桥(企微/飞书)+ 终端 CLI 客户端
+├── serve/         hub —— turn_engine.py(回合全生命周期:/stream + /control WS、send 管线、事件扇出/重放、桥协议)· conversations.py(历史/CRUD 视图)· admin/browser/terminal/knowledge 面板 · emitter.py(worker→WS 桥)
 ├── cli/           chat REPL + doctor(CLI 模式)
 ├── app/           xihe 启动器 —— argparse 分发到三种运行模式
 └── skills/        内置技能
@@ -288,7 +289,7 @@ tests/             pytest 套件 —— L0 纯函数、L1 工具(mock IO)、
                   L2 agent 循环不变式(注入假模型客户端)
 ```
 
-贡献前值得了解的 agent 循环不变式:只读工具调用并发执行,任一写工具强制串行;消息在每次迭代后持久化到 SQLite;在 `max_iterations` 的 70%/90% 处注入催促/警告;超限的工具结果溢出到旁路存储而非内联进历史;`agent.interrupt()` 可从另一线程停止循环并传播到子代理。
+贡献前值得了解的 agent 循环不变式:同一批工具调用全并行执行(无读写排序——同批独立性是提示词契约的职责,单条命令的危险性是审批门的职责);消息在每次迭代后持久化到 SQLite;在 `max_iterations` 的 70%/90% 处注入催促/警告;超限的工具结果溢出到旁路存储而非内联进历史;`agent.interrupt()` 可从另一线程停止循环并传播到子代理。
 
 ## 开发
 

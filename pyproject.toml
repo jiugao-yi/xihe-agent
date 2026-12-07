@@ -44,6 +44,28 @@ xihe = "app.main:main"
 where = ["src"]
 include = ["app*", "core*", "gateway*", "tools*", "skills*", "agents*"]
 
+# 守门（防回弹）：只查 E,F,B,C90（错误/ pyflakes / bugbear / 复杂度）。
+# E501 行宽存量太大（多为 tool 层 schema 字符串），全仓静音——按需分文件
+# 打开。白名单机制：新增违规必须在同一提交里修复或显式登记，只减不增。
+[tool.ruff]
+line-length = 88
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "C901"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# tool 层是大函数/深嵌套的重灾区，行为不动（用户约束），复杂度豁免、
+# 只保持错误级检查。
+"src/tools/*" = ["C901"]
+# agent 回合体/serve 折叠循环天然分支多——分相重构后已可读，复杂度阈值
+# 不再作为这些文件的手段（其他检查仍生效）。
+"src/core/agent/agent.py" = ["C901"]
+"src/serve/conversations.py" = ["C901"]
+"src/serve/turn_engine.py" = ["C901"]
+"src/core/services/delegation.py" = ["C901"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]

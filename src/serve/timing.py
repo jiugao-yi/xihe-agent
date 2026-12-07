@@ -6,7 +6,7 @@ Aggregation is a plain SQL SUM over the flat turn_traces rows.
 """
 
 import asyncio
-from core.session import session_store, trace_store
+from core.session import trace_store
 import logging
 
 from aiohttp import web

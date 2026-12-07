@@ -150,7 +150,7 @@ class Bridge:
         async def _on_events(ws, ev):
             self._ws = ws
             self._connected.set()
-            logger.info("TRACE bridge %s: serve event %s key=%s",
+            logger.debug("TRACE bridge %s: serve event %s key=%s",
                         self.name, ev.get("type"),
                         (ev.get("session_key") or "")[-16:])
             try:

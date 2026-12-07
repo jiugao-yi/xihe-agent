@@ -488,7 +488,7 @@ def rewrite_messages(session_id: str, messages: list[dict]) -> None:
 
     system rows are NOT persisted: the prompt is rebuilt every turn from
     code/config/skills and re-inserted at the API-boundary copy's head
-    (agent._chat_turn). Meta annotations (``_reasoning``/``_usage``/
+    (agent.run_turn). Meta annotations (``_reasoning``/``_usage``/
     ``_attachments``) go to message_meta, written once at row creation.
     Tool rows carrying an ``approval_record`` in their result JSON have it
     stripped here into message_meta.approval — content stays pure tool

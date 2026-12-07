@@ -9,8 +9,10 @@ fresh ``XiheAgent`` per turn; worker-thread deltas bridge to the event loop
 via a stdlib ``queue.Queue`` (emitter.py).
 
 Layout: one file per business module, each owning its routes. ``system.py``
-(system probes), ``conversations.py`` (the /stream turn engine + sessions/history),
-``admin.py`` (management panel + specialists + store), ``browser.py``
+(system probes), ``turn_engine.py`` (the turn lifecycle: /stream + /control
+WS, send pipeline, fanout/replay, bridge, commands shell), ``conversations.py``
+(history/CRUD views + trace folds), ``commands.py`` (pure-function slash
+executor), ``admin.py`` (management panel + specialists + store), ``browser.py``
 (browser panel), ``terminal.py`` (ssh terminal panel), ``knowledge.py``
 (memory + KBS) — the last two stateless, the rest mixins on ServeApp.
 ``_common.py`` (identity/wire limits/plain helpers) and ``emitter.py``

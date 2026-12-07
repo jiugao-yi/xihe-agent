@@ -238,14 +238,20 @@ def _external_agent(args: dict, **kw) -> str:
     # `(text, **kw)` and reads `kw["kind"]`; a positional second arg raises
     # TypeError (silently swallowed here), which is why streaming didn't work
     # before. agent.py itself always calls with kind=.
-    stream_cb = getattr(parent_agent, "_active_stream_delta_cb", None)
-    tool_start_cb = getattr(parent_agent, "_active_tool_call_start_cb", None)
-    tool_done_cb = getattr(parent_agent, "_active_tool_call_cb", None)
-    # Result events belong on the result stash — the done stash is completion-
-    # without-payload and serve never sets it, which is why claude's tool rows
-    # used to spin forever with no result. CLI wires only the done variant
-    # (tool_finish), so fall back to it there.
-    tool_result_cb = getattr(parent_agent, "_active_tool_result_cb", None) or tool_done_cb
+    parent_turn = parent_agent.active_turn_state() \
+        if parent_agent is not None else None
+    if parent_turn is not None:
+        pcb = parent_turn.callbacks
+        stream_cb = pcb.stream_delta
+        tool_start_cb = pcb.tool_call_start
+        tool_done_cb = pcb.tool_call
+        # Result events belong on the result stash — the done stash is
+        # completion-without-payload and serve never sets it, which is why
+        # claude's tool rows used to spin forever with no result. CLI wires
+        # only the done variant (tool_finish), so fall back to it there.
+        tool_result_cb = pcb.tool_result or tool_done_cb
+    else:
+        stream_cb = tool_start_cb = tool_done_cb = tool_result_cb = None
 
     def on_event(event: dict) -> None:
         et = event.get("type")

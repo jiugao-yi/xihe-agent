@@ -35,10 +35,10 @@ Important implementation files:
 - `src/core/agent/agent.py`: `XiheAgent`, tool-call loop, streaming, interrupts, approval requests, and context-budget handling.
 - `src/app/main.py`: the `xihe` launcher — argparse and subcommand dispatch into the three run modes.
 - `src/core/context.py`: `SharedContext`, which reuses SQLite, auxiliary clients, compressor, scheduler, and loaded registry across gateway/serve messages.
-- `src/core/session.py`: deterministic platform/chat session keys, reset policies, and SQLite persistence.
+- `src/core/session/`: deterministic platform/chat session keys, reset policies, and SQLite persistence (store modules over one `get_db()` singleton).
 - `src/core/toolsets.py`: roster resolution from `toolsets` and `skills` configuration.
 - `src/core/registry.py`: the tool-registry contract — registration, schema resolution, and dispatch (approval gate, path rewriting). `src/tools/__init__.py` re-exports it and owns `load_all_tools()` auto-discovery.
-- `src/gateway/serve/`: HTTP/WS service, one module per business — `app.py` (ServeApp state + system probes), `chat.py` (/stream turn engine + sessions/history), `admin.py` (management panel + specialists + store), `browser.py` (+ `browser_window.py` Win32 snap), `terminal.py` (ssh panel), `knowledge.py` (memory + KBS); `_common.py` + `emitter.py` (worker→WS bridge) are plumbing; `server.py` assembles. Each module owns its `add_routes`.
+- `src/serve/`: the HTTP/WS hub, one module per business — `server.py` (ServeApp assembles the mixins), `turn_engine.py` (TurnEngineMixin: the turn lifecycle — `/stream` + `/control` WS endpoints, the `_handle_send` pipeline, event fan-out/replay, the bridge protocol, slash-command shell, uploads), `conversations.py` (ChatMixin: history/CRUD views — /sessions, /convs read/reset/truncate, trace folds), `emitter.py` (worker-thread→WS event bridge), `commands.py` (pure-function slash-command executor, registry-dispatched), `admin.py` / `knowledge.py` / `browser.py` / `terminal.py` / `timing.py` (business panels), `_common.py` (shared WS limits). Each module owns its `add_routes`.
 
 ## Run Modes & Commands
 
