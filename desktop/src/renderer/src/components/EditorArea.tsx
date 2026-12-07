@@ -3,7 +3,7 @@ import { FileDiff, Play, X } from 'lucide-react'
 import { desktop, type ReadResult } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
-import { docxToHtml } from '../lib/docxPreview'
+import { DocxView } from './DocxView'
 import { useStore } from '../appStore'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
@@ -40,7 +40,7 @@ type Content =
   | { state: 'ok'; text: string; truncated: boolean }
   | { state: 'image' }
   | { state: 'pdf' }
-  | { state: 'docx'; html: string }
+  | { state: 'docx' }
   | { state: 'binary' }
   | { state: 'error' }
 
@@ -131,15 +131,7 @@ export function EditorArea({ className }: { className?: string }) {
         continue
       }
       if (isDocxPath(p)) {
-        setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
-        void desktop.readAttachment(p).then(async (buf) => {
-          if (!buf) {
-            setFiles((f) => ({ ...f, [p]: { state: 'error' } }))
-            return
-          }
-          const { html } = await docxToHtml(buf)
-          setFiles((f) => ({ ...f, [p]: html ? { state: 'docx', html } : { state: 'error' } }))
-        })
+        setFiles((f) => ({ ...f, [p]: { state: 'docx' } }))
         continue
       }
       setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
@@ -400,17 +392,10 @@ function FileBody({
   if (!content || content.state === 'loading') {
     return <div className="p-3 text-xs text-ink-4">读取中…</div>
   }
-  // Word docs preview via mammoth HTML (content-faithful, not layout) —
-  // no text pipeline, no draft/save.
+  // Word docs render via docx-preview into a live DOM node — styles and
+  // page geometry survive. No text pipeline, no draft/save.
   if (content.state === 'docx') {
-    return (
-      <div className="h-full overflow-auto">
-        <div
-          className="mx-auto max-w-3xl px-8 py-6 text-ink [&_img]:max-w-full [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_th]:py-1"
-          dangerouslySetInnerHTML={{ __html: content.html }}
-        />
-      </div>
-    )
+    return <DocxView path={path} />
   }
   // PDFs render in Chromium's built-in viewer inside an iframe, fed by the
   // same xfile:// protocol — no text pipeline, no draft/save.

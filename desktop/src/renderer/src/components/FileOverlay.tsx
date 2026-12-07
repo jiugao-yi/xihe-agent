@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import { desktop } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
-import { docxToHtml } from '../lib/docxPreview'
+import { DocxView } from './DocxView'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
 
@@ -20,7 +20,7 @@ type State =
   | { s: 'loading' }
   | { s: 'img' }
   | { s: 'pdf' }
-  | { s: 'docx'; html: string }
+  | { s: 'docx' }
   | { s: 'text'; text: string; truncated: boolean }
   | { s: 'binary' }
   | { s: 'error' }
@@ -55,20 +55,8 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
       return
     }
     if (isDocx) {
-      setSt({ s: 'loading' })
-      let cancelled = false
-      void desktop.readAttachment(path).then(async (buf) => {
-        if (cancelled) return
-        if (!buf) {
-          setSt({ s: 'error' })
-          return
-        }
-        const { html, error } = await docxToHtml(buf)
-        if (cancelled) return
-        setSt(html ? { s: 'docx', html } : { s: 'error' })
-        if (error) console.warn('docx preview failed:', error)
-      })
-      return () => { cancelled = true }
+      setSt({ s: 'docx' })
+      return
     }
     setSt({ s: 'loading' })
     let cancelled = false
@@ -123,13 +111,7 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
             // the bytes (no JS access needed from our side).
             <iframe src={localImgUrl(path)} title={name} className="h-full w-full border-0" />
           )}
-          {st.s === 'docx' && (
-            // Mammoth HTML is our own build (no scripts), rendered directly.
-            <div
-              className="docx-preview mx-auto max-w-3xl px-8 py-6 text-ink [&_img]:max-w-full [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_th]:py-1"
-              dangerouslySetInnerHTML={{ __html: st.html }}
-            />
-          )}
+          {st.s === 'docx' && <DocxView path={path} />}
           {st.s === 'text' && isMd && (
             <div className="px-8 py-6 text-ink">
               <Markdown content={st.text} />

@@ -24,7 +24,7 @@ import { guessRunCommand } from './EditorArea'
 import { desktop, type DirEntry, type FsResult, type GitStatus } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
-import { docxToHtml } from '../lib/docxPreview'
+import { DocxView } from './DocxView'
 import { useStore, type Workspace } from '../appStore'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
@@ -68,7 +68,7 @@ type Content =
   | { state: 'idle' }
   | { state: 'loading' }
   | { state: 'pdf' }
-  | { state: 'docx'; html: string }
+  | { state: 'docx' }
   | { state: 'ok'; text: string; size: number; truncated: boolean; name: string }
   | { state: 'binary'; name: string; size?: number }
   | { state: 'error'; name: string }
@@ -1018,14 +1018,7 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
       return
     }
     if (DOCX_EXT.test(entry.path)) {
-      setContent({ state: 'loading' })
-      const buf = await desktop.readAttachment(entry.path)
-      if (!buf) {
-        setContent({ state: 'error', name: entry.name })
-        return
-      }
-      const { html } = await docxToHtml(buf)
-      setContent(html ? { state: 'docx', html } : { state: 'error', name: entry.name })
+      setContent({ state: 'docx' })
       return
     }
     setContent({ state: 'loading' })
@@ -1224,14 +1217,7 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
                 className="h-full w-full border-0"
               />
             )}
-            {content.state === 'docx' && (
-              <div className="h-full overflow-auto">
-                <div
-                  className="mx-auto max-w-3xl px-4 py-3 text-ink [&_img]:max-w-full [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_th]:py-1"
-                  dangerouslySetInnerHTML={{ __html: content.html }}
-                />
-              </div>
-            )}
+            {content.state === 'docx' && <DocxView path={selectedFile} />}
             {content.state === 'binary' && (
               <div className="px-3 py-2 text-xs text-ink-4">
                 二进制文件
