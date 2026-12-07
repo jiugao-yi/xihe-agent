@@ -23,6 +23,7 @@ import {
 import { guessRunCommand } from './EditorArea'
 import { desktop, type DirEntry, type FsResult, type GitStatus } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
+import { localImgUrl } from '../lib/localImage'
 import { useStore, type Workspace } from '../appStore'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
@@ -59,9 +60,12 @@ function readCompactMode(): boolean {
   }
 }
 
+const PDF_EXT = /\.pdf$/i
+
 type Content =
   | { state: 'idle' }
   | { state: 'loading' }
+  | { state: 'pdf' }
   | { state: 'ok'; text: string; size: number; truncated: boolean; name: string }
   | { state: 'binary'; name: string; size?: number }
   | { state: 'error'; name: string }
@@ -1005,8 +1009,12 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
 
   async function openFile(entry: DirEntry): Promise<void> {
     setSelectedFile(entry.path)
-    setContent({ state: 'loading' })
     setFormError(null)
+    if (PDF_EXT.test(entry.path)) {
+      setContent({ state: 'pdf' })
+      return
+    }
+    setContent({ state: 'loading' })
     const r = await desktop.readFile(entry.path)
     if (!r.ok) {
       setContent(
@@ -1154,7 +1162,7 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
               <X className="h-3 w-3" />
             </button>
           </div>
-          <div className="min-h-0 flex-1">
+          <div className="min-h-0 flex-1 overflow-hidden">
             {formError && (
               <div className="flex items-center gap-1 border-b border-danger/40 bg-danger/10 px-3 py-1 text-[11px] text-danger">
                 <span className="flex-1">{formError}</span>
@@ -1195,6 +1203,13 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
                   />
                 </Suspense>
               ))}
+            {content.state === 'pdf' && (
+              <iframe
+                src={localImgUrl(selectedFile)}
+                title={selectedFile}
+                className="h-full w-full border-0"
+              />
+            )}
             {content.state === 'binary' && (
               <div className="px-3 py-2 text-xs text-ink-4">
                 二进制文件

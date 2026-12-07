@@ -12,21 +12,25 @@ const MonacoPane = lazy(() =>
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
 const MD_EXT = /\.md$/i
+const PDF_EXT = /\.pdf$/i
 
 type State =
   | { s: 'loading' }
   | { s: 'img' }
+  | { s: 'pdf' }
   | { s: 'text'; text: string; truncated: boolean }
   | { s: 'binary' }
   | { s: 'error' }
 
 /** Full-content-area overlay viewer for a workspace file — the non-workbench
  *  layout's answer to "the drawer is too small". Read-only quick look with a
- *  big surface: images via xfile, markdown rendered, everything else in a
- *  Monaco pane (read-only). Esc / ✕ / backdrop click closes. */
+ *  big surface: images via xfile, pdf in Chromium's built-in viewer, markdown
+ *  rendered, everything else in a Monaco pane (read-only). Esc / ✕ / backdrop
+ *  click closes. */
 export function FileOverlay({ path, onClose }: { path: string; onClose: () => void }) {
   const [st, setSt] = useState<State>({ s: 'loading' })
   const isImg = IMAGE_EXT.test(path)
+  const isPdf = PDF_EXT.test(path)
   const isMd = MD_EXT.test(path)
 
   useEffect(() => {
@@ -42,6 +46,10 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
       setSt({ s: 'img' })
       return
     }
+    if (isPdf) {
+      setSt({ s: 'pdf' })
+      return
+    }
     setSt({ s: 'loading' })
     let cancelled = false
     void desktop.readFile(path).then((r) => {
@@ -50,7 +58,7 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
       else setSt({ s: 'text', text: r.content, truncated: r.truncated })
     })
     return () => { cancelled = true }
-  }, [path, isImg])
+  }, [path, isImg, isPdf])
 
   const name = path.replace(/\\/g, '/').split('/').pop() ?? path
   return (
@@ -89,6 +97,11 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
             >
               <img src={localImgUrl(path)} alt={name} className="h-full w-full object-contain" draggable={false} />
             </div>
+          )}
+          {st.s === 'pdf' && (
+            // Chromium's built-in PDF viewer inside an iframe; xfile serves
+            // the bytes (no JS access needed from our side).
+            <iframe src={localImgUrl(path)} title={name} className="h-full w-full border-0" />
           )}
           {st.s === 'text' && isMd && (
             <div className="px-8 py-6 text-ink">

@@ -31,11 +31,13 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock()
 // http pages. URLs carry a dummy host (`xfile://local/`) + one percent-
 // encoded path segment (see lib/localImage.ts): standard schemes reject
 // empty hosts, and a raw drive letter would be misparsed as the host.
-// Must be registered before app ready; images only.
+// Must be registered before app ready; images + pdf (Chromium's built-in
+// PDF viewer renders inside an iframe via xfile).
 protocol.registerSchemesAsPrivileged([
   { scheme: 'xfile', privileges: { standard: true, secure: true, supportFetchAPI: false, stream: true } },
 ])
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
+const PDF_EXT = /\.pdf$/i
 if (!gotSingleInstanceLock) {
   app.exit(0)
 }
@@ -852,13 +854,13 @@ app.whenReady().then(async () => {
   registerIpc()
   createWindow() // hidden — revealed by maybeShowMain when serve is ready
 
-  // xfile:///<percent-encoded absolute path> → the local file (images only).
+  // xfile:///<percent-encoded absolute path> → the local file (images + pdf).
   // The renderer encodes the whole path as one segment — a raw drive letter
   // (`C:`) would otherwise be swallowed as the URL host.
   protocol.handle('xfile', (req) => {
     const path = decodeURIComponent(new URL(req.url).pathname).replace(/^\//, '')
-    if (!IMAGE_EXT.test(path))
-      return new Response('images only', { status: 403 })
+    if (!IMAGE_EXT.test(path) && !PDF_EXT.test(path))
+      return new Response('images and pdf only', { status: 403 })
     return net.fetch(pathToFileURL(path).toString())
   })
 

@@ -26,14 +26,17 @@ export function guessRunCommand(path: string): string | null {
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
 const MD_EXT = /\.md$/i
+const PDF_EXT = /\.pdf$/i
 
 function isImagePath(p: string): boolean { return IMAGE_EXT.test(p) }
+function isPdfPath(p: string): boolean { return PDF_EXT.test(p) }
 function isMdPath(p: string): boolean { return MD_EXT.test(p) }
 
 type Content =
   | { state: 'loading' }
   | { state: 'ok'; text: string; truncated: boolean }
   | { state: 'image' }
+  | { state: 'pdf' }
   | { state: 'binary' }
   | { state: 'error' }
 
@@ -117,6 +120,10 @@ export function EditorArea({ className }: { className?: string }) {
       if (p in filesRef.current) continue
       if (isImagePath(p)) {
         setFiles((f) => ({ ...f, [p]: { state: 'image' } }))
+        continue
+      }
+      if (isPdfPath(p)) {
+        setFiles((f) => ({ ...f, [p]: { state: 'pdf' } }))
         continue
       }
       setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
@@ -376,6 +383,11 @@ function FileBody({
   const [mdPreview, setMdPreview] = useState(true)
   if (!content || content.state === 'loading') {
     return <div className="p-3 text-xs text-ink-4">读取中…</div>
+  }
+  // PDFs render in Chromium's built-in viewer inside an iframe, fed by the
+  // same xfile:// protocol — no text pipeline, no draft/save.
+  if (content.state === 'pdf') {
+    return <iframe src={localImgUrl(path)} title={path} className="h-full w-full border-0" />
   }
   // Local images render via the privileged xfile:// protocol (chat attachments
   // use the same path) — no text pipeline, no draft/save.
