@@ -1,19 +1,27 @@
 import { useEffect, useRef, useState } from 'react'
+import { Minus, Plus, RotateCcw } from 'lucide-react'
 import { renderAsync } from 'docx-preview'
 import { desktop } from '../lib/desktop'
 
 /** .docx preview via docx-preview: renders the real Word document into a
- *  container DOM node — styles, table looks, page width, headers/footers all
- *  survive (mammoth-level semantic-only HTML was the previous, flatter
- *  option). Needs a live DOM, hence a component rather than a string
- *  transform. Images as base64 URLs (no blob-URL leak on unmount). */
+ *  container DOM node — styles, table looks, page geometry, headers/footers
+ *  all survive. The lib renders pages at Word's declared width (A4 ≈ 794px)
+ *  with no fitting of its own, so this wrapper measures the rendered page
+ *  and CSS-scales it to the host width on first render; the +/- controls
+ *  then re-scale from that fit baseline (100% = Word's native size).
+ *  Needs a live DOM, hence a component rather than a string transform. */
 export function DocxView({ path }: { path: string }) {
   const ref = useRef<HTMLDivElement | null>(null)
+  const hostRef = useRef<HTMLDivElement | null>(null)
   const [err, setErr] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [scale, setScale] = useState(1)
 
   useEffect(() => {
     let cancelled = false
     setErr(false)
+    setReady(false)
+    setScale(1)
     void desktop.readAttachment(path).then(async (buf) => {
       if (cancelled || !buf || !ref.current) {
         if (!buf && !cancelled) setErr(true)
@@ -26,6 +34,16 @@ export function DocxView({ path }: { path: string }) {
           useBase64URL: true,
           ignoreLastRenderedPageBreak: false,
         })
+        if (cancelled) return
+        // Fit to host width: the first rendered page's declared width is the
+        // document's native width (pages share geometry in practice).
+        const page = ref.current.querySelector<HTMLElement>('section.docx')
+        const host = hostRef.current
+        if (page && host) {
+          const fit = (host.clientWidth - 8) / page.offsetWidth
+          if (fit > 0) setScale(Math.min(1, fit))
+        }
+        setReady(true)
       } catch {
         if (!cancelled) setErr(true)
       }
@@ -34,11 +52,62 @@ export function DocxView({ path }: { path: string }) {
   }, [path])
 
   if (err) return <div className="p-4 text-xs text-ink-4">文档解析失败(旧版 .doc 或损坏文件)</div>
-  // docx-preview injects its own scoped styles (.docx wrapper = Word page
-  // width, white background) — the page look is the point, so no restyling.
+
+  const zoom = (d: number) =>
+    setScale((s) => Math.min(2, Math.max(0.3, Math.round((s + d) * 20) / 20)))
+
   return (
-    <div className="h-full overflow-auto bg-elevated p-4">
-      <div ref={ref} />
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1">
+        <button
+          onClick={() => zoom(-0.1)}
+          disabled={!ready || scale <= 0.3}
+          className="rounded p-1 text-ink-4 transition hover:bg-elevated hover:text-ink disabled:opacity-30"
+          title="缩小"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+        <span className="w-10 text-center text-[11px] tabular-nums text-ink-3">
+          {Math.round(scale * 100)}%
+        </span>
+        <button
+          onClick={() => zoom(0.1)}
+          disabled={!ready || scale >= 2}
+          className="rounded p-1 text-ink-4 transition hover:bg-elevated hover:text-ink disabled:opacity-30"
+          title="放大"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+        <button
+          onClick={() => {
+            const host = hostRef.current
+            const page = ref.current?.querySelector<HTMLElement>('section.docx')
+            if (host && page) {
+              const fit = (host.clientWidth - 8) / page.offsetWidth
+              if (fit > 0) setScale(Math.min(1, fit))
+            }
+          }}
+          disabled={!ready}
+          className="rounded p-1 text-ink-4 transition hover:bg-elevated hover:text-ink disabled:opacity-30"
+          title="适应宽度"
+        >
+          <RotateCcw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      <div ref={hostRef} className="min-h-0 flex-1 overflow-auto bg-elevated">
+        {/* transform scale (not width %): page geometry and inner text stay
+            at Word's native metrics; scaling from top-left keeps pages
+            aligned while zooming. transform doesn't affect layout size, so
+            width/height compensate for correct scrolling. */}
+        <div
+          ref={ref}
+          style={{
+            transform: `scale(${scale})`,
+            transformOrigin: 'top left',
+            width: `${100 / scale}%`,
+          }}
+        />
+      </div>
     </div>
   )
 }
