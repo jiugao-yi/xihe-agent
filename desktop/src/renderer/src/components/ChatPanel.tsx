@@ -583,7 +583,7 @@ interface UserRowCbs {
   onCancelEdit: () => void
   onCopy: (m: Message) => void
   onResend: (index: number) => void
-  onPreviewPdf: (path: string) => void
+  onPreviewFile: (path: string) => void
 }
 
 interface AssistantRowCbs {
@@ -677,14 +677,14 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
               <div className="flex max-w-full flex-wrap justify-end gap-1">
                 {m.attachments.map((a, idx) => {
                   const isImg = /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.path)
-                  const isPdf = /\.pdf$/i.test(a.path)
+                  const isPdf = /\.(pdf|docx)$/i.test(a.path)
                   if (isPdf)
                     return (
                       <button
                         key={`${a.path}:${idx}`}
                         className="group inline-flex cursor-pointer items-center gap-1 rounded-lg border border-line bg-panel px-2 py-1 text-xs text-ink-3 transition hover:bg-elevated hover:text-ink"
                         title={`${a.path} — 点击预览`}
-                        onClick={() => cbs.onPreviewPdf(a.path)}
+                        onClick={() => cbs.onPreviewFile(a.path)}
                       >
                         <FileText className="h-3.5 w-3.5 shrink-0" />
                         <span className="max-w-[180px] truncate">{a.name}</span>
@@ -1022,7 +1022,7 @@ export function ChatPanel() {
     const wid = cid ? s.convWorkspace[cid] : undefined
     return wid ? s.workspaces.find((w) => w.id === wid) : undefined
   })
-  const [pdfOverlayPath, setPdfOverlayPath] = useState<string | null>(null)
+  const [previewPath, setPreviewPath] = useState<string | null>(null)
   // Flat file+dir index per workspace (relPath lists; dirs carry a trailing
   // '/'), cached for the picker; rebuilt on open when fsVersion moved.
   const mentionIndexRef = useRef<{
@@ -1264,7 +1264,7 @@ export function ChatPanel() {
     },
     onCopy: (m) => void copyMessage(m),
     onResend: (index) => void resendMessage(index),
-    onPreviewPdf: setPdfOverlayPath,
+    onPreviewFile: setPreviewPath,
   }), [editAndResendMessage, resendMessage, copyMessage])
 
   const assistantCbs = useMemo<AssistantRowCbs>(() => ({
@@ -1801,8 +1801,8 @@ export function ChatPanel() {
           )}
         </div>
       </div>
-      {pdfOverlayPath && (
-        <FileOverlay path={pdfOverlayPath} onClose={() => setPdfOverlayPath(null)} />
+      {previewPath && (
+        <FileOverlay path={previewPath} onClose={() => setPreviewPath(null)} />
       )}
     </div>
   )

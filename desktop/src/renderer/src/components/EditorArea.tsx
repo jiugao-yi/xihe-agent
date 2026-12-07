@@ -3,6 +3,7 @@ import { FileDiff, Play, X } from 'lucide-react'
 import { desktop, type ReadResult } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
+import { docxToHtml } from '../lib/docxPreview'
 import { useStore } from '../appStore'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
@@ -27,9 +28,11 @@ export function guessRunCommand(path: string): string | null {
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
 const MD_EXT = /\.md$/i
 const PDF_EXT = /\.pdf$/i
+const DOCX_EXT = /\.docx$/i
 
 function isImagePath(p: string): boolean { return IMAGE_EXT.test(p) }
 function isPdfPath(p: string): boolean { return PDF_EXT.test(p) }
+function isDocxPath(p: string): boolean { return DOCX_EXT.test(p) }
 function isMdPath(p: string): boolean { return MD_EXT.test(p) }
 
 type Content =
@@ -37,6 +40,7 @@ type Content =
   | { state: 'ok'; text: string; truncated: boolean }
   | { state: 'image' }
   | { state: 'pdf' }
+  | { state: 'docx'; html: string }
   | { state: 'binary' }
   | { state: 'error' }
 
@@ -124,6 +128,18 @@ export function EditorArea({ className }: { className?: string }) {
       }
       if (isPdfPath(p)) {
         setFiles((f) => ({ ...f, [p]: { state: 'pdf' } }))
+        continue
+      }
+      if (isDocxPath(p)) {
+        setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
+        void desktop.readAttachment(p).then(async (buf) => {
+          if (!buf) {
+            setFiles((f) => ({ ...f, [p]: { state: 'error' } }))
+            return
+          }
+          const { html } = await docxToHtml(buf)
+          setFiles((f) => ({ ...f, [p]: html ? { state: 'docx', html } : { state: 'error' } }))
+        })
         continue
       }
       setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
@@ -383,6 +399,18 @@ function FileBody({
   const [mdPreview, setMdPreview] = useState(true)
   if (!content || content.state === 'loading') {
     return <div className="p-3 text-xs text-ink-4">读取中…</div>
+  }
+  // Word docs preview via mammoth HTML (content-faithful, not layout) —
+  // no text pipeline, no draft/save.
+  if (content.state === 'docx') {
+    return (
+      <div className="h-full overflow-auto">
+        <div
+          className="mx-auto max-w-3xl px-8 py-6 text-ink [&_img]:max-w-full [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_th]:py-1"
+          dangerouslySetInnerHTML={{ __html: content.html }}
+        />
+      </div>
+    )
   }
   // PDFs render in Chromium's built-in viewer inside an iframe, fed by the
   // same xfile:// protocol — no text pipeline, no draft/save.

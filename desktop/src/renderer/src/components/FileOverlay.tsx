@@ -3,6 +3,7 @@ import { X } from 'lucide-react'
 import { desktop } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
+import { docxToHtml } from '../lib/docxPreview'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
 
@@ -13,11 +14,13 @@ const MonacoPane = lazy(() =>
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
 const MD_EXT = /\.md$/i
 const PDF_EXT = /\.pdf$/i
+const DOCX_EXT = /\.docx$/i
 
 type State =
   | { s: 'loading' }
   | { s: 'img' }
   | { s: 'pdf' }
+  | { s: 'docx'; html: string }
   | { s: 'text'; text: string; truncated: boolean }
   | { s: 'binary' }
   | { s: 'error' }
@@ -31,6 +34,7 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
   const [st, setSt] = useState<State>({ s: 'loading' })
   const isImg = IMAGE_EXT.test(path)
   const isPdf = PDF_EXT.test(path)
+  const isDocx = DOCX_EXT.test(path)
   const isMd = MD_EXT.test(path)
 
   useEffect(() => {
@@ -50,6 +54,22 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
       setSt({ s: 'pdf' })
       return
     }
+    if (isDocx) {
+      setSt({ s: 'loading' })
+      let cancelled = false
+      void desktop.readAttachment(path).then(async (buf) => {
+        if (cancelled) return
+        if (!buf) {
+          setSt({ s: 'error' })
+          return
+        }
+        const { html, error } = await docxToHtml(buf)
+        if (cancelled) return
+        setSt(html ? { s: 'docx', html } : { s: 'error' })
+        if (error) console.warn('docx preview failed:', error)
+      })
+      return () => { cancelled = true }
+    }
     setSt({ s: 'loading' })
     let cancelled = false
     void desktop.readFile(path).then((r) => {
@@ -58,7 +78,7 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
       else setSt({ s: 'text', text: r.content, truncated: r.truncated })
     })
     return () => { cancelled = true }
-  }, [path, isImg, isPdf])
+  }, [path, isImg, isPdf, isDocx])
 
   const name = path.replace(/\\/g, '/').split('/').pop() ?? path
   return (
@@ -102,6 +122,13 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
             // Chromium's built-in PDF viewer inside an iframe; xfile serves
             // the bytes (no JS access needed from our side).
             <iframe src={localImgUrl(path)} title={name} className="h-full w-full border-0" />
+          )}
+          {st.s === 'docx' && (
+            // Mammoth HTML is our own build (no scripts), rendered directly.
+            <div
+              className="docx-preview mx-auto max-w-3xl px-8 py-6 text-ink [&_img]:max-w-full [&_table]:w-full [&_table]:border-collapse [&_td]:border [&_td]:border-line [&_td]:px-2 [&_td]:py-1 [&_th]:border [&_th]:border-line [&_th]:px-2 [&_th]:py-1"
+              dangerouslySetInnerHTML={{ __html: st.html }}
+            />
           )}
           {st.s === 'text' && isMd && (
             <div className="px-8 py-6 text-ink">
