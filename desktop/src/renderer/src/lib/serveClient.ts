@@ -13,7 +13,7 @@ export interface TurnUsage {
 
 export type ServeEventBase = { seq?: number }
 export type ServeEvent =
-  | { type: 'hello'; version: string; mode: string; model: string; capabilities: string[] }
+  | { type: 'hello'; version: string; channel: 'stream' | 'control'; model?: string; capabilities?: string[] }
   | { type: 'attached'; session_key: string; running: boolean }
   /** 定时任务结果推送（DesktopChannel）：投递目标会话 + 文本（[定时任务: …] 前缀） */
   | { type: 'cron_result'; session_key: string; text: string }
@@ -44,7 +44,7 @@ export type ServeEvent =
 export interface ServeHealth {
   ok: boolean
   version: string
-  mode: string
+  service: string
   model: string
   capabilities: string[]
 }

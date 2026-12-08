@@ -20,7 +20,9 @@ class SystemMixin:
         return web.json_response({
             "ok": True,
             "version": self.version,
-            "mode": "serve",
+            # Process identity — automation (xihe's port-kill, supervisors)
+            # confirms this before killing a port holder.
+            "service": "xihe-serve",
             "model": self.config.get("model"),
             "capabilities": self.capabilities(),
         })

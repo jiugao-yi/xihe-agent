@@ -238,7 +238,7 @@ def _kill_serve_on_port(url: str) -> bool:
         # confirm it's xihe, not an unrelated process on the port
         with urllib.request.urlopen(url + "/health", timeout=2) as r:
             body = json.loads(r.read())
-        if body.get("mode") != "serve":
+        if body.get("service") != "xihe-serve":
             return False
     except Exception:
         return False

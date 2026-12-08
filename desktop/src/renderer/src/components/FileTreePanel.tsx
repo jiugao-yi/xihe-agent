@@ -372,8 +372,12 @@ export function FileTree({
   // Re-fetch whatever the active mode shows. Runs on manual refresh and on
   // fsVersion bumps (agent writes / desktop-side CRUD) — no fs.watch in MVP.
   // Git status rides along so the manual button refreshes decorations too.
-  async function refresh(): Promise<void> {
-    const paths = [workspace.workdir, ...Object.keys(expanded)]
+  async function refresh(extra?: string): Promise<void> {
+    // extra: a dir to re-read even when collapsed (e.g. the source parent of
+    // a move — its cached children still list the moved-away entry).
+    const base = new Set<string>([workspace.workdir, ...Object.keys(expanded)])
+    if (extra) base.add(extra)
+    const paths = [...base]
     const lists = await Promise.all(paths.map((p) => desktop.listDir(p)))
     const updates: Record<string, DirEntry[]> = {}
     paths.forEach((p, i) => {
@@ -449,28 +453,58 @@ export function FileTree({
     return activeDir
   }
 
+  /** The cached DirEntry for a path (Del/F2 operate on the selection). */
+  function findEntry(path: string): DirEntry | null {
+    const direct = tree[parentDir(path)]?.find((e) => e.path === path)
+    if (direct) return direct
+    // compact-mode chains hide the real parent — scan every loaded dir.
+    for (const list of Object.values(tree)) {
+      const hit = list?.find((e) => e.path === path)
+      if (hit) return hit
+    }
+    return null
+  }
+
   async function pasteClip(): Promise<void> {
     const dir = pasteTargetDir()
     if (!dir) return
-    const files = await desktop.clipReadFiles()
+    const { paths: files, move } = await desktop.clipReadFiles()
     if (files.length === 0) return
     for (const f of files) {
-      const r = await desktop.copyPath(f, dir)
+      // Copying a dir into itself (root selected, root on clipboard) would
+      // make fs.cp recurse into its own destination — skip silently.
+      if (dir === f || dir.startsWith(f + '\\') || dir.startsWith(f + '/')) continue
+      const r = move ? await desktop.movePath(f, dir) : await desktop.copyPath(f, dir)
       if (!r.ok) {
-        showFormError(failText('create', r.reason, baseName(f)))
+        showFormError(failText(move ? 'rename' : 'create', r.reason, baseName(f)))
         return
       }
+      if (move) syncMoved(f, dir)
     }
     setFormError(null)
     useStore.getState().bumpFsVersion()
-    // Show the copy: expand the destination if it isn't already.
+    // Show the paste: expand the destination if it isn't already.
     setExpanded((e) => ({ ...e, [dir]: true }))
     await refresh()
   }
 
   async function onCopyClip(): Promise<boolean> {
     if (!selected) return false
-    return desktop.clipWriteFiles([selected.path])
+    return desktop.clipWriteFiles([selected.path], 'copy')
+  }
+
+  async function onCutClip(): Promise<boolean> {
+    if (!selected) return false
+    return desktop.clipWriteFiles([selected.path], 'move')
+  }
+
+  /** Shared post-move bookkeeping (drag + cut-paste): retarget open tabs and
+   *  the viewer, expand the destination, refresh the tree. */
+  function syncMoved(src: string, targetDir: string): void {
+    const newName = baseName(src)
+    const sep = targetDir.includes('\\') ? '\\' : '/'
+    const newPath = targetDir.endsWith(sep) ? targetDir + newName : targetDir + sep + newName
+    onPathRenamed?.(src, newPath)
   }
 
   async function onDragMove(src: string, targetDir: string): Promise<void> {
@@ -480,13 +514,80 @@ export function FileTree({
       return
     }
     setFormError(null)
-    const newName = baseName(src)
-    const sep = targetDir.includes('\\') ? '\\' : '/'
-    const newPath = targetDir.endsWith(sep) ? targetDir + newName : targetDir + sep + newName
-    onPathRenamed?.(src, newPath)
+    syncMoved(src, targetDir)
     setExpanded((e) => ({ ...e, [targetDir]: true }))
     useStore.getState().bumpFsVersion()
+    // Source parent re-read even when collapsed: its cached children still
+    // list the moved-away entry (root + expanded dirs come via refresh()).
+    await refresh(parentDir(src))
+  }
+
+  /** Files dropped FROM Explorer (text/uri-list). Explorer's own default is
+   *  move on the same volume, copy across volumes — mirror that. */
+  async function onExternalDrop(srcs: string[], targetDir: string, copyHint: boolean): Promise<void> {
+    let movedAny = false
+    for (const src of srcs) {
+      if (src === targetDir || targetDir.startsWith(src + '\\') || targetDir.startsWith(src + '/'))
+        continue
+      const sameVolume =
+        src.slice(0, 3).toLowerCase() === targetDir.slice(0, 3).toLowerCase()
+      const r = sameVolume && !copyHint
+        ? await desktop.movePath(src, targetDir)
+        : await desktop.copyPath(src, targetDir)
+      if (!r.ok) {
+        showFormError(failText(sameVolume && !copyHint ? 'rename' : 'create', r.reason, baseName(src)))
+        continue
+      }
+      if (sameVolume && !copyHint) syncMoved(src, targetDir)
+      movedAny = true
+    }
+    if (!movedAny) return
+    setFormError(null)
+    useStore.getState().bumpFsVersion()
     await refresh()
+  }
+
+  /** Unified drop for tree drop zones (dir rows + workspace header): internal
+   *  drag (x-xihe-path) moves — or copies with Ctrl held, Explorer-style;
+   *  Explorer drag (uri-list) moves same-volume / copies cross-volume. */
+  function handleTreeDrop(e: React.DragEvent, targetDir: string, opts?: { src?: string; self?: string }): void {
+    const dt = e.dataTransfer
+    if (dt.types.includes('application/x-xihe-path')) {
+      const src = opts?.src ?? dt.getData('application/x-xihe-path')
+      const self = opts?.self ?? targetDir
+      if (!src || src === self) return
+      if (self.startsWith(src + '\\') || self.startsWith(src + '/')) return
+      e.preventDefault()
+      if (e.ctrlKey) {
+        void desktop.copyPath(src, targetDir).then((r) => {
+          if (!r.ok) return showFormError(failText('create', r.reason, baseName(src)))
+          setExpanded((en) => ({ ...en, [targetDir]: true }))
+          void refresh()
+        })
+      } else {
+        void onDragMove(src, targetDir)
+      }
+      return
+    }
+    if (dt.types.includes('text/uri-list') || dt.types.includes('Files')) {
+      e.preventDefault()
+      const toPath = (u: string): string => {
+        const s = u.trim()
+        if (s.startsWith('file://')) {
+          try {
+            return decodeURIComponent(s.replace(/^file:\/\/(localhost)?\//, ''))
+          } catch {
+            return ''
+          }
+        }
+        return s
+      }
+      const srcs = (dt.getData('text/uri-list') || dt.getData('text/plain') || '')
+        .split(/\r?\n/)
+        .map(toPath)
+        .filter((p) => /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\'))
+      if (srcs.length) void onExternalDrop(srcs, targetDir, e.ctrlKey)
+    }
   }
 
   // Ctrl+C / Ctrl+V on the tree. Skip while an inline input has focus — those
@@ -501,6 +602,10 @@ export function FileTree({
         void onCopyClip().then((did) => {
           if (did) e.preventDefault()
         })
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
+        void onCutClip().then((did) => {
+          if (did) e.preventDefault()
+        })
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         e.preventDefault()
         void pasteClip()
@@ -510,6 +615,21 @@ export function FileTree({
         e.preventDefault()
         void refresh()
         void loadGit()
+      } else if (e.key === 'Delete' && selected) {
+        // Explorer parity: Del removes the selected file/dir (onDelete keeps
+        // its confirm; the trash bin makes it undoable anyway).
+        const entry = findEntry(selected.path)
+        if (entry) {
+          e.preventDefault()
+          void onDelete(entry)
+        }
+      } else if (e.key === 'F2' && selected) {
+        const entry = findEntry(selected.path)
+        if (entry) {
+          e.preventDefault()
+          setRenaming({ path: entry.path, dir: entry.dir, name: entry.name })
+          setRenameValue(entry.name)
+        }
       }
     }
     window.addEventListener('keydown', onKey)
@@ -517,7 +637,7 @@ export function FileTree({
     // `selected` MUST be in the deps — a stale closure copies the previous
     // selection (the "Ctrl+C does nothing / pastes the wrong file" bug).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDir, selected, creating, renaming, expanded])
+  }, [activeDir, selected, creating, renaming, expanded, tree])
 
   async function confirmRename(): Promise<void> {
     if (!renaming) return
@@ -550,8 +670,8 @@ export function FileTree({
 
   async function onDelete(entry: DirEntry): Promise<void> {
     const msg = entry.dir
-      ? `删除「${entry.name}」及其所有内容？此操作不可撤销。`
-      : `删除「${entry.name}」？此操作不可撤销。`
+      ? `删除「${entry.name}」及其所有内容？（移入回收站）`
+      : `删除「${entry.name}」？（移入回收站）`
     if (!window.confirm(msg)) return
     setFormError(null)
     const r = await desktop.deletePath(entry.path)
@@ -611,26 +731,22 @@ export function FileTree({
           <div
             key={entry.path}
             className="group relative"
-            draggable={!isRenaming}
-            onDragStart={(e) => {
-              e.dataTransfer.setData('application/x-xihe-path', nodePath)
-              e.dataTransfer.effectAllowed = 'move'
-            }}
             onDragOver={(e) => {
               if (!entry.dir) return
-              if (e.dataTransfer.types.includes('application/x-xihe-path')) {
+              // OS file drags report just 'Files' at dragover; uri-list is
+              // only readable at drop — must accept on 'Files'.
+              if (
+                e.dataTransfer.types.includes('application/x-xihe-path') ||
+                e.dataTransfer.types.includes('text/uri-list') ||
+                e.dataTransfer.types.includes('Files')
+              ) {
                 e.preventDefault()
-                e.dataTransfer.dropEffect = 'move'
+                e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
               }
             }}
             onDrop={(e) => {
               if (!entry.dir) return
-              const src = e.dataTransfer.getData('application/x-xihe-path')
-              if (!src || src === nodePath) return
-              // Drop into self or a descendant is a no-op.
-              if (nodePath.startsWith(src + '\\') || nodePath.startsWith(src + '/')) return
-              e.preventDefault()
-              void onDragMove(src, nodePath)
+              handleTreeDrop(e, nodePath)
             }}
           >
             {isRenaming ? (
@@ -656,6 +772,11 @@ export function FileTree({
             ) : (
               <>
                 <button
+                  draggable={!isRenaming}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/x-xihe-path', nodePath)
+                    e.dataTransfer.effectAllowed = 'copyMove'
+                  }}
                   onClick={() => {
                     setSelected({ path: nodePath, dir: entry.dir })
                     if (entry.dir) {
@@ -754,7 +875,31 @@ export function FileTree({
           side === 'left' ? 'right-0 translate-x-1/2' : 'left-0 -translate-x-1/2'
         )}
       />
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
+      <div
+        className={cn(
+          'flex items-center gap-2 border-b border-line px-3 py-2',
+          selected?.path === workspace.workdir && 'bg-elevated'
+        )}
+        onClick={() => {
+          setSelected({ path: workspace.workdir, dir: true })
+          setActiveDir(workspace.workdir)
+        }}
+        onDragOver={(e) => {
+          const t = e.dataTransfer.types
+          if (
+            !t.includes('application/x-xihe-path') &&
+            !t.includes('text/uri-list') &&
+            !t.includes('Files')
+          )
+            return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = e.ctrlKey ? 'copy' : 'move'
+        }}
+        onDrop={(e) => {
+          handleTreeDrop(e, workspace.workdir, { self: workspace.workdir })
+        }}
+        title="工作空间根目录 — 点击选中（Ctrl+C/V 目标）· 拖入文件移动到根"
+      >
         <Folder className="h-3.5 w-3.5 shrink-0 text-accent" />
         <span className="flex-1 truncate text-xs font-medium" title={workspace.workdir}>
           {workspace.name}

@@ -182,11 +182,12 @@ export interface DesktopAPI {
   /** User-initiated move of a file/directory into *targetDir* (not sandboxed). */
   movePath: (src: string, targetDir: string) => Promise<FsResult>
   /** Windows Explorer clipboard interop: file paths currently on the system
-   *  clipboard (CF_HDROP), [] when it holds no files. */
-  clipReadFiles: () => Promise<string[]>
+   *  clipboard (CF_HDROP) + whether the clipboard intent is MOVE (cut) —
+   *  [] paths when it holds no files. */
+  clipReadFiles: () => Promise<{ paths: string[]; move: boolean }>
   /** Write file paths to the system clipboard (CF_HDROP) so Explorer and other
-   *  apps can paste them. */
-  clipWriteFiles: (paths: string[]) => Promise<boolean>
+   *  apps can paste them. effect='move' marks a cut (paste moves). */
+  clipWriteFiles: (paths: string[], effect?: 'copy' | 'move') => Promise<boolean>
   /** Plain-text read of the system clipboard — terminal paste. */
   clipReadText: () => Promise<string>
   /** Load the workspace store file (empty on missing/corrupt). */

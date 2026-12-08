@@ -141,7 +141,7 @@ class TurnEngineMixin:
         ws = web.WebSocketResponse(heartbeat=_GRACE_SECONDS)
         await ws.prepare(request)
         await self._safe_send(ws, {
-            "type": "hello", "version": self.version, "mode": "serve",
+            "type": "hello", "version": self.version, "channel": "stream",
             "model": self.config.get("model"),
             "capabilities": self.capabilities(),
         })
@@ -671,7 +671,7 @@ class TurnEngineMixin:
         ws = web.WebSocketResponse(heartbeat=60)
         await ws.prepare(request)
         await self._safe_send(ws, {
-            "type": "hello", "version": self.version, "mode": "control",
+            "type": "hello", "version": self.version, "channel": "control",
         })
         try:
             async for msg in ws:

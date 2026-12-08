@@ -596,10 +596,17 @@ function registerIpc(): void {
     const r = await resolveInsideWorkspace(target)
     if (!r.ok) return r
     try {
-      const st = await fs.stat(r.real)
-      if (st.isDirectory()) await fs.rm(r.real, { recursive: true })
-      else await fs.unlink(r.real)
-      return { ok: true }
+      // Explorer parity: delete goes to the recycle bin (undoable), not a
+      // hard rm. rm only as fallback when the trash refuses.
+      try {
+        await shell.trashItem(r.real)
+        return { ok: true }
+      } catch {
+        const st = await fs.stat(r.real)
+        if (st.isDirectory()) await fs.rm(r.real, { recursive: true })
+        else await fs.unlink(r.real)
+        return { ok: true }
+      }
     } catch (e) {
       return fsFail(reasonOf(e))
     }
@@ -621,25 +628,26 @@ function registerIpc(): void {
     } catch {
       return fsFail('notFound')
     }
-    // Explorer behavior on collision: copy appends " - 副本" to whatever
-    // destination name is taken (a - 副本, a - 副本 - 副本, …) — each retry
-    // re-checks the CURRENT directory state, not the original name. Move
-    // still refuses (same-name move would clobber).
-    let dest = join(targetDir, basename(src))
+    const dest0 = join(targetDir, basename(src))
+    // Explorer semantics: dropping a file where it already is = no-op, not
+    // an error (dragging back to the origin dir must not fail).
+    if (dest0.toLowerCase() === src.toLowerCase()) return { ok: true }
+    // Explorer collision behavior ("保留两者"): a taken destination name
+    // chains another " - 副本" (131.docx → 131 - 副本 → 131 - 副本 - 副本) —
+    // for BOTH copy and move (move keep-both moves the source to the
+    // suffixed name; nothing is lost). Each retry re-checks the CURRENT
+    // directory state, not the original name.
+    let dest = dest0
     const dot = dest.lastIndexOf('.')
     const ext = dot > dest.lastIndexOf('\\') && dot > dest.lastIndexOf('/') ? dest.slice(dot) : ''
     const stem = () => (ext ? dest.slice(0, dest.length - ext.length) : dest)
     try {
-      while (copy) {
+      for (;;) {
         await fs.access(dest)
         dest = `${stem()} - 副本${ext}`
       }
-      if (!copy) {
-        await fs.access(dest)
-        return fsFail('exists')
-      }
     } catch {
-      /* target free — proceed */
+      /* name free — proceed */
     }
     try {
       if (copy) {
@@ -663,14 +671,14 @@ function registerIpc(): void {
   // (CF_HDROP on Windows) in BOTH directions, so Explorer / WeCom / tree all
   // speak one format. Windows paths round-trip via pathToFileURL/fileURLToPath
   // (drive letters, percent-encoding, CJK names).
-  ipcMain.handle('clip:readFiles', async (): Promise<string[]> => {
+  ipcMain.handle('clip:readFiles', async (): Promise<{ paths: string[]; move: boolean }> => {
     try {
       const items = await clipboard.read()
       for (const item of items) {
         if (!item.types.includes('text/uri-list')) continue
         const blob = await item.getType('text/uri-list')
         const text = await blob.text()
-        return text
+        const paths = text
           .split(/\r?\n/)
           .map((u) => u.trim())
           .filter((u) => u.startsWith('file://'))
@@ -682,25 +690,43 @@ function registerIpc(): void {
             }
           })
           .filter((p): p is string => isAbsolute(p))
+        // Cut-intent tracking is app-side (Electron 44 has no clipboard
+        // readBuffer/writeBuffer for the OS 'Preferred DropEffect' format):
+        // honor our own Ctrl+X only when the clipboard still holds exactly
+        // what we put there — anything pasted over it (Explorer etc.) reads
+        // as a plain copy.
+        const same =
+          clipEffectPaths.length === paths.length &&
+          clipEffectPaths.every((p, i) => p.toLowerCase() === paths[i]?.toLowerCase())
+        return { paths, move: clipEffect === 'move' && same }
       }
-      return []
+      return { paths: [], move: false }
     } catch {
-      return []
+      return { paths: [], move: false }
     }
   })
-  ipcMain.handle('clip:writeFiles', async (_e, paths: unknown): Promise<boolean> => {
-    if (!Array.isArray(paths)) return false
-    const list = paths.filter((p): p is string => typeof p === 'string' && isAbsolute(p))
-    if (list.length === 0) return false
-    try {
-      await clipboard.write([
-        new ClipboardItem({ 'text/uri-list': list.map((p) => pathToFileURL(p).href).join('\r\n') }),
-      ])
-      return true
-    } catch {
-      return false
+  // Cut-intent tracker for clip:readFiles (see its comment for why this is
+  // app-side rather than an OS clipboard format).
+  let clipEffect: 'copy' | 'move' = 'copy'
+  let clipEffectPaths: string[] = []
+  ipcMain.handle(
+    'clip:writeFiles',
+    async (_e, paths: unknown, effect: unknown): Promise<boolean> => {
+      if (!Array.isArray(paths)) return false
+      const list = paths.filter((p): p is string => typeof p === 'string' && isAbsolute(p))
+      if (list.length === 0) return false
+      try {
+        await clipboard.write([
+          new ClipboardItem({ 'text/uri-list': list.map((p) => pathToFileURL(p).href).join('\r\n') }),
+        ])
+        clipEffect = effect === 'move' ? 'move' : 'copy'
+        clipEffectPaths = list
+        return true
+      } catch {
+        return false
+      }
     }
-  })
+  )
   // Terminal paste. Read goes through main: it doesn't depend on the
   // renderer's clipboard permission/activation semantics, and it keeps the
   // text-clipboard surface beside clip:readFiles/clip:writeFiles.
