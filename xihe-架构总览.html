@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>xihe 架构总览 · hub-and-spoke 与内核全景（2026-12-03）</title>
+<title>xihe 架构总览 · hub-and-spoke 与内核全景（2026-12-08）</title>
 <style>
   :root{
     --ink:#1f2733; --sub:#5b6675; --line:#d9e0ea; --bg:#f4f6fa;
@@ -107,7 +107,7 @@
 <body>
 <div class="wrap">
 
-  <h1>xihe · 架构总览（2026-12-03）</h1>
+  <h1>xihe · 架构总览（2026-12-08）</h1>
   <p class="lead">单内核多端点：serve 是<b>唯一持有对话内核的常驻进程</b>，桌面 / 企微 / 飞书 / CLI 为接入端点（hub-and-spoke）。本文档 = <b>解耦架构</b>（端点 ↔ hub 协议与投递）+ <b>内核能力全景</b>（工具/多代理/知识/记忆/交互）+ <b>三端能力降级矩阵</b>。谁先启动谁拉起 serve（detached）；桥独立进程持有平台连接，serve 重启不掉线。</p>
   <p class="legend">
     <span class="tag">本文档 = 当前实现快照（协议与能力均为正式实现，非待收敛差异）</span>
@@ -140,7 +140,7 @@
     <div class="client">
       <h3>CLI <small>xihe chat</small></h3>
       <ul>
-        <li><b>纯客户端（无嵌入式内核）</b>：serve 不可达自拉起（serve_spawn，同桥模式）；分层 client.py=链接 / cli.py=终端呈现</li>
+        <li><b>纯客户端（无嵌入式内核）</b>：serve 不可达自拉起（serve_spawn，同桥模式）+ 缺位 30s watchdog 自愈（CLI 内建，与 gateway 同语义）；分层 client.py=链接 / cli.py=终端呈现</li>
         <li><b>常驻 pump</b>：ReplClient 双通道跑桥同款 reconnect_loop（死链自愈、attach 帧随重连重发）；<b>跨端 turn 实时渲染</b>（空闲事件走 idle 渲染回调）；one-shot 与交互 REPL 共用（steer/interrupt/approve/clarify 控制帧；/plan 经 send 帧 plan 字段）</li>
         <li><b>主提示符直答</b>：pending 审批 y/n/a、pending 澄清任意文本（编号→选项原文映射）；跨端输入渲染成同款提示符行 · 斜杠命令 <b>POST /command 转发 serve 执行</b>（/resume /clear /quit /plan 为 CLI 本地）· /resume 全端会话列表（GET /sessions）· key 直达续聊</li>
       </ul>
@@ -155,12 +155,12 @@
   <div class="proto">
     <div class="band">
       <h4>WS 双通道（CQRS 形拆分：<b>/stream 事件流 + /control 命令面</b>）</h4>
-      <p><b>GET /stream</b>（conversations.py）— 会话亲和事件流，握手 hello → 帧分发（纯订阅面：上行只有 attach）：</p>
+      <p><b>GET /stream</b>（turn_engine.py）— 会话亲和事件流，握手 hello → 帧分发（纯订阅面：上行只有 attach）：</p>
       <table>
         <tr><th>上行帧</th><th>作用</th></tr>
         <tr><td>attach</td><td>订阅会话事件（conv + session_key + subscribe 列表 + <b>last_seq</b>）——<b>事件路由的唯一入口</b>：send 不再自动注册订阅者；重连同义，领养 detached turn 流；<b>mid-turn attach 按 last_seq 重放错过的事件</b>（A-only 事件驱动：缺什么补什么，不查 transcript 渲染）</td></tr>
       </table>
-      <p style="margin-top:8px"><b>GET /control</b>（control.py）— 命令与桥协议，互发独立帧无排序要求：</p>
+      <p style="margin-top:8px"><b>GET /control</b>（turn_engine.py）— 命令与桥协议，互发独立帧无排序要求：</p>
       <table>
         <tr><th>上行帧</th><th>作用</th></tr>
         <tr><td>send</td><td>发起 turn（session_key 直入；后台任务派发，不阻塞读循环）</td></tr>
@@ -172,7 +172,7 @@
       <p style="margin-top:6px">/control <b>下行帧</b>（桥方向的推送；桌面/CLI 的控制连接只消费 hello/error）：</p>
       <table>
         <tr><th>下行帧</th><th>作用</th></tr>
-        <tr><td>hello</td><td>握手（mode: control）</td></tr>
+        <tr><td>hello</td><td>握手（channel: control）</td></tr>
         <tr><td>error</td><td>协议错（invalid_json / unknown_command / empty_text / missing_session_key——send 帧校验失败原路退回）</td></tr>
         <tr><td>deliver</td><td>agent 主动投递（BridgeChannel 组帧 → 桥执行平台发送，kind: text/image/document，<b>字段=delivery 契约名</b>——kind_dispatch 单源）</td></tr>
         <tr><td>deliver_card</td><td>交互卡（审批/澄清）→ 桥发平台卡；<b>点击回传 approve/clarify 上行帧</b>（task_id 编码路由，选项 id 桥侧映射回原文）</td></tr>
@@ -221,37 +221,37 @@
   <div class="kernel">
     <div class="kernel-head">
       serve 常驻进程（唯一对话内核 · 平台无关 · src/serve/ 顶层包）
-      <small>职责与目标图 L1-L4 一致；L1/L2 合居于 conversations.py + control.py（拆分待协议稳定后）</small>
+      <small>职责与目标图 L1-L4 一致；L1/L2 合居于 turn_engine.py（0080 收编：回合全生命周期单文件，control.py 已删，conversations.py 退化为历史/CRUD 视图）</small>
     </div>
 
     <div class="krow l1">
       <div class="row-title">L1 传输层 <span>双通道 WS 分发 · 帧路由 · REST add_routes</span></div>
       <div class="chips">
-        <div class="chip"><b>stream() 事件流分发</b><small>attach / approve / clarify <code>conversations.py</code></small></div>
-        <div class="chip"><b>control() 命令面</b><small>send / interrupt / steer / approve / clarify / bridge_* / deliver / deliver_card <code>control.py</code></small></div>
+        <div class="chip"><b>stream() 事件流分发</b><small>attach / approve / clarify <code>turn_engine.py</code></small></div>
+        <div class="chip"><b>control() 命令面</b><small>send / interrupt / steer / approve / clarify / bridge_* / deliver / deliver_card <code>turn_engine.py</code></small></div>
         <div class="chip"><b>REST 路由</b><small>conversations / admin / knowledge / terminal / timing / platforms_admin · POST /convs</small></div>
         <div class="chip"><b>帧编解码</b><small>共享 SDK core/protocols/serve_client.py（CLI/桥复用，channel 参数区分双通道）</small></div>
-        <div class="chip"><b>桥注册登记</b><small>_bridge_links（attach 帧驱动，serve 只登记；BridgeChannel 同帧注册进投递表）<code>control.py</code></small></div>
+        <div class="chip"><b>桥注册登记</b><small>_bridge_links（attach 帧驱动，serve 只登记；BridgeChannel 同帧注册进投递表）<code>turn_engine.py</code></small></div>
         <div class="chip"><b>投递通道家</b><small>DesktopChannel / BridgeChannel <code>channels.py</code>（serve 侧注册表的全部两端）</small></div>
         <div class="chip"><b>事件重放环</b><small>per-conv seq + bounded ring（400 条）——attach 带 last_seq 补发错过事件；僵尸订阅者（半开连接）fanout 连败 3 次逐出</small></div>
       </div>
     </div>
 
     <div class="krow l2">
-      <div class="row-title">L2 会话编排层 <span>turn 调度 · 事件广播 · 会话 REST（现居 ChatMixin）</span></div>
+      <div class="row-title">L2 会话编排层 <span>turn 调度 · 事件广播（现居 turn_engine.py）· 会话 REST（conversations.py）</span></div>
       <div class="chips">
         <div class="chip"><b>_handle_send</b><small>turn 编排：锁 → 订阅注册 → AgentTurnRunner → 事件扇出</small></div>
         <div class="chip"><b>_conv_turn_lock</b><small>按 session_key 的跨端回合锁（多端同发排队串行）</small></div>
         <div class="chip"><b>_fanout（EventBus）</b><small>_subscribers{key: set(ws)} 单表投递 · 发起端=订阅者之一</small></div>
         <div class="chip"><b>_bridge_backlog</b><small>桥离线积压（terminal 事件），重连补投</small></div>
-        <div class="chip"><b>TurnOrchestrator ≈ AgentTurnRunner</b><small>每 turn 新建 agent（共享重状态，无 AgentPool 实例缓存）</small></div>
+        <div class="chip"><b>AgentTurnRunner</b><small>每 turn 新建 agent（共享重状态，无 AgentPool 实例缓存）<code>core/agent/turn_runner.py</code></small></div>
       </div>
     </div>
 
     <div class="krow l3">
       <div class="row-title">L3 领域服务层 <span>core 包 —— 本就不在 serve</span></div>
       <div class="chips">
-        <div class="chip"><b>XiheAgent / turn 层</b><small>chat(session_key) <b>key 直入</b> · Wave 并行派发 · turn_control.py（interrupt/steer）</small></div>
+        <div class="chip"><b>XiheAgent / turn 层</b><small>chat(session_key) <b>key 直入</b> · run_turn 分相（TurnState 轮内状态，0080）· Wave 并行派发 · turn_control.py（interrupt/steer）</small></div>
         <div class="chip"><b>ToolRegistry / Skills / MCP</b><small>pools.py 派发池 · 0073/0075 沉淀</small></div>
         <div class="chip"><b>ApprovalGate</b><small>判定只在内核（MidturnHub · 三端卡片=同一 hub 的 UI 面）</small></div>
         <div class="chip"><b>Memory / Kbs / Scheduler / Specialist</b><small>core/services · <b>cron 投递经 delivery 统一注册表</b>（legacy adapter 仅嵌入式兜底）</small></div>
@@ -376,7 +376,7 @@
     <h3>三端能力降级矩阵（同一内核，接入层显式给出每模式行为）</h3>
     <table>
       <tr><th>能力</th><th>桌面（serve）</th><th>企微/飞书（桥）</th><th>CLI</th></tr>
-      <tr><td>流式回复</td><td>text/thought_delta 全量渲染</td><td>StreamConsumer 时间线（<b>4000 字截断，无代码块渲染</b>）</td><td>流式 + ANSI markdown</td></tr>
+      <tr><td>流式回复</td><td>text/thought_delta 全量渲染</td><td>TurnFeed 两阶段渲染（<b>4000 字截断，无代码块渲染</b>）</td><td>流式 + ANSI markdown</td></tr>
       <tr><td>媒体投递（send_image/send_file）</td><td>✅ assistant_push 落库渲染</td><td>✅ deliver 帧 → 平台 API（大小/类型限额降级为文本+链接）</td><td>工具隐藏（check_fn）——回复文本携带路径</td></tr>
       <tr><td>审批/澄清</td><td>气泡卡片（stream approve/clarify 帧；<b>组卡：组按钮 + 逐成员覆盖</b>）</td><td>企微按钮卡/投票卡（点击回传）；飞书文本兜底</td><td>文本 y/n/a（turn 中 steer 折复 + <b>主提示符直答</b>）；澄清任意文本直答（编号→选项原文）</td></tr>
       <tr><td>附件（图入模）</td><td>/upload + attachments 元数据</td><td>media_urls 骑文本（agent 侧视觉/OCR 处理）</td><td>嵌入式路径输入</td></tr>
@@ -392,7 +392,7 @@
       <tr><td>chat（默认）</td><td>交互 REPL（serve 可达→客户端模式 ReplClient）· one-shot（-q）· -s 指定会话 · /resume 全端续聊 · /plan 规划模式 · <b>-restart 重拉 serve</b>（默认认领）</td></tr>
       <tr><td>serve</td><td>hub 常驻进程（唯一内核持有者）· <b>-restart 接管端口</b>（杀掉占位 serve 后自己绑定）</td></tr>
       <tr><td>gateway</td><td>平台桥（--platform wecom|feishu；独立进程持平台连接）· <b>-restart 重拉 serve</b>（默认认领）· serve 缺位 30s watchdog 自拉</td></tr>
-      <tr><td>cron</td><td>list / create / remove / run（触发即跑）</td></tr>
+      <tr><td>cron</td><td>list / create / remove / run / runs——全走 serve REST（无本地调度锁，8907783）</td></tr>
       <tr><td>doctor</td><td>环境体检（模型连通/能力矩阵/缺失项修复指引）</td></tr>
       <tr><td>trace</td><td>轮次耗时归因（--summary 会话聚合）</td></tr>
     </table>
@@ -435,7 +435,7 @@
       <div class="p"><b>连接卫生</b>重连关旧流（桌面）· 僵尸订阅者连败逐出（serve）· sync 请求合并——订阅集不膨胀，事件不重复扇出</div>
       <div class="p"><b>包结构按域</b>src/serve（hub + channels.py 通道）· src/gateway（<b>接入端点域</b>：桥 + cli/ 终端客户端）· core/protocols（serve_client + delivery 协议库）</div>
       <div class="p gap"><b>已知边界</b>卡片点击的就地终态更新为尽力而为（5 秒窗口 update_card，失败仅卡面不翻——决议文本仍回投）· clarify 多选答案原文逗号拼接 · 跨端用户输入以 bot 身份 echo（企微无代发用户消息 API）· sessions.db 需重建（kind/workspaces 迁移后）</div>
-      <div class="p gap"><b>待办（有意推迟）</b>ChatMixin 拆 L2（TurnOrchestrator/EventBus 独立模块，等冒烟+协议稳定）· 鉴权令牌（不做）· AgentPool 实例缓存（无需求）</div>
+      <div class="p gap"><b>待办（有意推迟）</b>鉴权令牌（不做）· AgentPool 实例缓存（无需求）——ChatMixin 拆 L2 已由 0080 完成（turn_engine.py 收编）</div>
     </div>
   </div>
 

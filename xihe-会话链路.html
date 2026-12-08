@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>xihe · 会话链路 —— 一次完整 turn 的组件时序（2026-12-03）</title>
+<title>xihe · 会话链路 —— 一次完整 turn 的组件时序（2026-12-08）</title>
 <style>
   :root{
     --ink:#1f2733; --sub:#5b6675; --line:#d9e0ea; --bg:#f4f6fa;
@@ -84,8 +84,8 @@
       <div class="actor">WecomBridge<small>adapter + TurnFeed</small></div>
       <div class="actor">桌面<small>气泡 / 组卡</small></div>
       <div class="actor">CLI<small>ReplClient pump</small></div>
-      <div class="actor">control.py<small>帧路由</small></div>
-      <div class="actor">conversations.py<small>turn 入口 · 扇出 · 事件环</small></div>
+      <div class="actor">turn_engine.py<small>/control 命令面 · 帧路由</small></div>
+      <div class="actor">turn_engine.py<small>turn 入口 · 扇出 · 事件环</small></div>
       <div class="actor">runner + emitter<small>AgentTurnRunner</small></div>
       <div class="actor">agent loop<small>上下文 · 模型调用 · Wave</small></div>
       <div class="actor">registry<br>审批门<small>evaluate · dispatch</small></div>
@@ -146,7 +146,7 @@
       <div class="selfmsg" style="--f:5">⑧ turn_control 注销 · 轮次锁释放（队列中下一条开新 turn）</div>
     </div>
     </div>
-    <p class="seqnote">裁决回传的四个来源同一条链：桌面 approve 帧 / 企微卡点击 / CLI 直答 / steer 折复——全部经 control.py 路由到 turn_control 注册表定位的 agent（resolve_approval 组 id 整组生效）。图表横向滚动查看（12 列）。</p>
+    <p class="seqnote">裁决回传的四个来源同一条链：桌面 approve 帧 / 企微卡点击 / CLI 直答 / steer 折复——全部经 turn_engine.py 的 /control 路由到 turn_control 注册表定位的 agent（resolve_approval 组 id 整组生效）。图表横向滚动查看（12 列）。</p>
   </div>
 
   <!-- ===== 参与组件速查 ===== -->
@@ -157,10 +157,10 @@
       <tr><td rowspan="3">端点</td><td>WecomAdapter <code>platforms/wecom.py</code></td><td>持平台 WSS；收用户回调（req_id）；发卡片/流式消息（stream 帧需新鲜 req_id）</td></tr>
       <tr><td>WecomBridge <code>gateway/wecom_bridge.py</code></td><td>chat→session_key 解析（conv_bindings）；TurnFeed 两阶段渲染；审批卡推送；approve 帧转发</td></tr>
       <tr><td>桌面 renderer / CLI <code>appStore.ts</code> / <code>cli.py</code></td><td>事件渲染（气泡/文本）；卡片交互；y/n/a 与澄清直答（approve/clarify 帧）</td></tr>
-      <tr><td rowspan="7">serve</td><td>control.py <code>serve/control.py</code></td><td>/control 帧路由：bridge_send / send / steer / interrupt / <b>approve / clarify</b> / bridge_attach</td></tr>
-      <tr><td>conversations.py <code>serve/conversations.py</code></td><td>/stream attach + 事件扇出 _fanout + 事件环 _event_rings；<b>_handle_send（turn 入口）</b>；_conv_turn_lock；_approve/_clarify 路由</td></tr>
-      <tr><td>AgentTurnRunner <code>serve/…/turn_runner.py</code></td><td>每 turn 新建 XiheAgent + emitter；把 TurnCallbacks 接到事件流</td></tr>
-      <tr><td>XiheAgent.loop <code>core/agent/agent.py</code></td><td>上下文组装/压缩/预算；流式模型调用；工具派发 Wave；迭代边界持久化</td></tr>
+      <tr><td rowspan="7">serve</td><td>turn_engine.py <code>serve/turn_engine.py</code></td><td>/control 帧路由：bridge_send / send / steer / interrupt / <b>approve / clarify</b> / bridge_attach（0080 收编，原 control.py 已删）</td></tr>
+      <tr><td>turn_engine.py <code>serve/turn_engine.py</code></td><td>/stream attach + 事件扇出 _fanout + 事件环 _event_rings；<b>_handle_send（turn 入口）</b>；_conv_turn_lock；_approve/_clarify 路由（conversations.py 退化为历史/CRUD 视图）</td></tr>
+      <tr><td>AgentTurnRunner <code>core/agent/turn_runner.py</code></td><td>每 turn 新建 XiheAgent + emitter；把 TurnCallbacks 接到事件流</td></tr>
+      <tr><td>XiheAgent.run_turn <code>core/agent/agent.py</code></td><td>TurnState 轮内状态；_prepare_turn/_tool_loop/_model_turn/_finish_turn 分相：上下文组装/压缩/预算、流式模型调用、Wave 派发、迭代边界持久化</td></tr>
       <tr><td>registry 审批门 <code>core/registry.py</code></td><td>工具执行前 evaluate → deny/allow/<b>ask（bucket）</b>；ask → request_approval（带 bucket 聚组）</td></tr>
       <tr><td>MidturnHub + approvals <code>core/support/</code></td><td>等待骨架（id 键 coexist）；<b>聚组注册表</b>（组 id→members）；审批记忆/规则；try_resolve_steer</td></tr>
       <tr><td>session/message/trace_store <code>core/session/</code></td><td>消息每迭代落库、trace/usage、标题、会话列表</td></tr>
@@ -176,8 +176,8 @@
       <tr><th>#</th><th>链路</th><th>说明</th></tr>
       <tr><td>1.1</td><td>用户 → WecomAdapter</td><td>企微平台 WSS 回调（带 req_id——后续 stream/卡片的回复锚点）</td></tr>
       <tr><td>1.2</td><td>WecomAdapter → WecomBridge</td><td>回调进桥；<code>is_stop_intent</code> 命中则走打断（不发 turn）</td></tr>
-      <tr><td>1.3</td><td>WecomBridge → serve control.py</td><td>conv_bindings 解析 chat→session_key（未命中自然派生，不回写）→ <b>bridge_send 帧</b>（/control）</td></tr>
-      <tr><td>1.4</td><td>control.py → conversations.py</td><td>serve 侧定位会话 → <b>_handle_send（turn 入口）</b></td></tr>
+      <tr><td>1.3</td><td>WecomBridge → serve turn_engine.py</td><td>conv_bindings 解析 chat→session_key（未命中自然派生，不回写）→ <b>bridge_send 帧</b>（/control）</td></tr>
+      <tr><td>1.4</td><td>turn_engine._dispatch_control</td><td>serve 侧定位会话 → <b>_handle_send（turn 入口，同文件）</b></td></tr>
     </table>
 
     <div class="phase">P2 turn 装配</div>
@@ -199,7 +199,7 @@
       <tr><td>3.3</td><td>evaluate → ask</td><td>决策链：deny → 直接拒；allow/记忆 → 放行；<b>ask（bucket="ask:{rule}"）</b>→ 聚组等待</td></tr>
       <tr><td>3.4</td><td>request_approval（bucket）</td><td>同批同 bucket 的并发 ask <b>聚成一张组卡</b>：组 id + 成员列表（成员加入整卡重推）；每个成员挂 MidturnQuestion 等待</td></tr>
       <tr><td>3.5</td><td>approval_request 事件扇出</td><td>{组id, name, summary, args, members} ——桌面组卡（组按钮+逐成员覆盖）、企微按钮卡、CLI 文本卡</td></tr>
-      <tr><td>3.6</td><td>用户在桌面点「批准」</td><td>serveClient approve 帧（/control）→ conversations._approve → turn_control 定位 agent → <b>resolve_approval(组id)</b> → MidturnHub 逐成员放行</td></tr>
+      <tr><td>3.6</td><td>用户在桌面点「批准」</td><td>serveClient approve 帧（/control）→ turn_engine._approve → turn_control 定位 agent → <b>resolve_approval(组id)</b> → MidturnHub 逐成员放行</td></tr>
       <tr><td>3.7</td><td>approval_resolved 扇出</td><td>每成员一条（approved+reason+group）；桌面结算对应行、CLI _self 过滤（自己投的不重复回显）</td></tr>
       <tr><td>3.8</td><td>拒绝路径</td><td>blocked 错误回灌模型（"不得改用其他工具实现相同效果"）；超时按 timeout_action（默认 deny）</td></tr>
     </table>
@@ -242,7 +242,7 @@
       <tr><td>C2</td><td>attach（带 last_seq）</td><td>ReplClient 流通道 attach——<b>缺什么补什么</b>（A-only 重放，replay:true 丢弃不渲染）</td></tr>
       <tr><td>C3</td><td>pump 常驻渲染</td><td>跨端 turn 实时可见：输入提示符行样式回显（turn_start origin）、思考/工具/审批卡/回复流式</td></tr>
       <tr><td>C4</td><td>直答</td><td>pending 审批：y/n/a → approve 帧（self 标记，不重复回显）；pending 澄清：任意文本 → clarify 帧（纯数字 → 选项原文映射）</td></tr>
-      <tr><td>C5</td><td>死链自愈</td><td>serve 重启/切换：reconnect_loop 重连 + attach 帧重发（当前会话自动接回）；缺位 30s watchdog 由 gateway 兜底拉起</td></tr>
+      <tr><td>C5</td><td>死链自愈</td><td>serve 重启/切换：reconnect_loop 重连 + attach 帧重发（当前会话自动接回）；serve 缺位 30s watchdog 自愈（CLI 内建，gateway 模式同语义）</td></tr>
     </table>
   </div>
 
@@ -255,7 +255,7 @@
       <tr><td>审批超时</td><td>timeout_action=deny → 自动拒（resolved 事件 reason=超时）→ 组内未决成员同样超时拒 → turn 继续</td></tr>
       <tr><td>桌面掉线期间 turn 完成</td><td>重连 attach → attached{running:false} → 强制 refetch 采纳转写（保留本地比快照新的排队气泡）</td></tr>
       <tr><td>桥掉线</td><td>complete/error 入 serve 的 _bridge_backlog → 桥重连补投（交付物不丢）</td></tr>
-      <tr><td>serve 重启</td><td>三端 reconnect_loop 重连 + attach 重发（CLI）· 桌面重连只 attach 不 refetch（按需请求）· gateway 缺位 30s watchdog 兜底拉起</td></tr>
+      <tr><td>serve 重启</td><td>三端 reconnect_loop 重连 + attach 重发（CLI）· 桌面重连只 attach 不 refetch（按需请求）· serve 缺位 30s watchdog 兜底拉起（CLI/gateway 双侧内建）</td></tr>
       <tr><td>跨端并发消息</td><td>_conv_turn_lock 串行排队；事件按会话总量有序扇出，各端按 last_seq 补缺口</td></tr>
     </table>
     <p class="note">本场景为"企微发起 + 桌面裁决"——桌面/CLI 发起时链路同构：入口换成 send 帧 / bridge_send，origin 换成对应端，turn_start 回显到其余端。审批聚组与裁决路由完全一致（turn_control 注册表统一寻址）。</p>
