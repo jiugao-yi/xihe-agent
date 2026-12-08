@@ -211,7 +211,7 @@ export function ShellPanel({ className }: { className?: string }) {
               className={cn(
                 'group flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition',
                 selected === id
-                  ? 'bg-contrast text-ink'
+                  ? 'bg-brand/15 text-brand'
                   : 'text-ink-3 hover:bg-elevated hover:text-ink'
               )}
             >

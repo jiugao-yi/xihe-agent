@@ -8,6 +8,10 @@ module.exports = {
           DEFAULT: 'rgb(var(--c-brand) / <alpha-value>)',
           soft: '#3a4a7a'
         },
+        bubble: {
+          DEFAULT: 'rgb(var(--c-bubble) / <alpha-value>)',
+          ink: 'rgb(var(--c-bubble-ink) / <alpha-value>)'
+        },
         // sky-family accent for workspace/path marks; sky-300 etc. are tuned
         // for dark surfaces, so this token flips per theme instead.
         accent: 'rgb(var(--c-accent) / <alpha-value>)',

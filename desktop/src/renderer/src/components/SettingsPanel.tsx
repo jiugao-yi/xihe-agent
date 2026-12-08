@@ -567,7 +567,7 @@ function AppearanceCard() {
                 className={cn(
                   'px-3 py-1.5 text-xs transition',
                   theme === o.id
-                    ? 'bg-contrast text-white'
+                    ? 'bg-brand text-white'
                     : 'text-ink-3 hover:bg-elevated hover:text-ink'
                 )}
               >
@@ -1697,7 +1697,7 @@ function Toggle({
         onClick={() => onChange(!checked)}
         className={cn(
           'relative h-5 w-9 shrink-0 rounded-full transition',
-          checked ? 'bg-brand' : 'bg-contrast'
+          checked ? 'bg-brand' : 'bg-strong'
         )}
       >
         <span

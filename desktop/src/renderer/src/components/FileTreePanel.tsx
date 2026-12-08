@@ -25,6 +25,7 @@ import { desktop, type DirEntry, type FsResult, type GitStatus } from '../lib/de
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
 import { DocxView } from './DocxView'
+import { XlsxView } from './XlsxView'
 import { useStore, type Workspace } from '../appStore'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
@@ -63,12 +64,14 @@ function readCompactMode(): boolean {
 
 const PDF_EXT = /\.pdf$/i
 const DOCX_EXT = /\.docx$/i
+const XLSX_EXT = /\.xlsx$/i
 
 type Content =
   | { state: 'idle' }
   | { state: 'loading' }
   | { state: 'pdf' }
   | { state: 'docx' }
+  | { state: 'xlsx' }
   | { state: 'ok'; text: string; size: number; truncated: boolean; name: string }
   | { state: 'binary'; name: string; size?: number }
   | { state: 'error'; name: string }
@@ -766,7 +769,7 @@ export function FileTree({
           className={cn(
             'rounded p-1 transition',
             compactMode
-              ? 'bg-contrast text-sky-300'
+              ? 'bg-brand/15 text-brand'
               : 'text-ink-4 hover:bg-elevated hover:text-ink'
           )}
         >
@@ -1021,6 +1024,10 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
       setContent({ state: 'docx' })
       return
     }
+    if (XLSX_EXT.test(entry.path)) {
+      setContent({ state: 'xlsx' })
+      return
+    }
     setContent({ state: 'loading' })
     const r = await desktop.readFile(entry.path)
     if (!r.ok) {
@@ -1218,6 +1225,7 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
               />
             )}
             {content.state === 'docx' && <DocxView path={selectedFile} />}
+            {content.state === 'xlsx' && <XlsxView path={selectedFile} />}
             {content.state === 'binary' && (
               <div className="px-3 py-2 text-xs text-ink-4">
                 二进制文件

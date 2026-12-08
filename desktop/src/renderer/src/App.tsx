@@ -210,7 +210,7 @@ export default function App() {
                     className={cn(
                       'rounded-lg p-1.5 transition',
                       inWorkbench
-                        ? 'bg-contrast text-sky-300'
+                        ? 'bg-brand/15 text-brand'
                         : 'text-ink-3 hover:bg-elevated hover:text-ink'
                     )}
                   >
@@ -239,7 +239,7 @@ export default function App() {
                     className={cn(
                       'rounded-lg p-1.5 transition',
                       inWorkbench ? !treeCollapsed : !rightTreeCollapsed
-                        ? 'bg-contrast text-sky-300'
+                        ? 'bg-brand/15 text-brand'
                         : 'text-ink-3 hover:bg-elevated hover:text-ink'
                     )}
                   >
@@ -306,7 +306,7 @@ export default function App() {
                   className={cn(
                     'rounded-lg p-1.5 transition',
                     showBrowser
-                      ? 'bg-contrast text-sky-300'
+                      ? 'bg-brand/15 text-brand'
                       : 'text-ink-3 hover:bg-elevated hover:text-ink'
                   )}
                 >
@@ -318,7 +318,7 @@ export default function App() {
                   className={cn(
                     'rounded-lg p-1.5 transition',
                     showTerminal
-                      ? 'bg-contrast text-sky-300'
+                      ? 'bg-brand/15 text-brand'
                       : 'text-ink-3 hover:bg-elevated hover:text-ink'
                   )}
                 >
@@ -330,7 +330,7 @@ export default function App() {
                   className={cn(
                     'rounded-lg p-1.5 transition',
                     showShell
-                      ? 'bg-contrast text-sky-300'
+                      ? 'bg-brand/15 text-brand'
                       : 'text-ink-3 hover:bg-elevated hover:text-ink'
                   )}
                 >

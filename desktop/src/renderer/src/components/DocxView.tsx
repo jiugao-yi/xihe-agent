@@ -51,6 +51,39 @@ export function DocxView({ path }: { path: string }) {
     return () => { cancelled = true }
   }, [path])
 
+  // Post-render geometry: (1) height compensation — transform leaves the
+  // layout height at native scale, so a zoomed-out doc over-scrolls into
+  // blank space at the bottom; pin the wrapper height to visual height.
+  // (2) horizontal centering when the content is NARROWER than the host
+  // (big overlay view) — via margin, never the lib's flex centering, which
+  // pushes zoomed-in overflow equally both ways where a scroll container
+  // can't reach the left part. Left-aligned once content fills/exceeds the
+  // host width (small drawer, or zoomed in).
+  useEffect(() => {
+    const el = ref.current
+    const host = hostRef.current
+    if (!el || !host) return
+    const wrapper = el.querySelector<HTMLElement>('.docx-wrapper')
+    const apply = () => {
+      if (!wrapper) return
+      el.style.height = `${Math.round(wrapper.offsetHeight * scale)}px`
+      // Horizontal centering, decided per width: the PAGE (section.docx),
+      // not the wrapper — the wrapper is a block filling el's width, so a
+      // wrapper margin never moves the pages (they sit at its flex start).
+      // Narrower than host → lib's flex centering (safe: no overflow);
+      // fills/exceeds host → pin items-start so left overflow stays
+      // scroll-reachable.
+      const page = wrapper.querySelector<HTMLElement>('section.docx')
+      const visual = (page?.offsetWidth ?? wrapper.offsetWidth) * scale
+      wrapper.style.alignItems = host.clientWidth > visual + 16 ? 'center' : 'flex-start'
+    }
+    apply()
+    // Late-arriving content (fonts, base64 images) changes wrapper size.
+    const ro = new ResizeObserver(apply)
+    if (wrapper) ro.observe(wrapper)
+    return () => ro.disconnect()
+  }, [scale, ready])
+
   if (err) return <div className="p-4 text-xs text-ink-4">文档解析失败(旧版 .doc 或损坏文件)</div>
 
   const zoom = (d: number) =>
@@ -96,9 +129,15 @@ export function DocxView({ path }: { path: string }) {
       </div>
       <div ref={hostRef} className="min-h-0 flex-1 overflow-auto bg-elevated">
         {/* transform scale (not width %): page geometry and inner text stay
-            at Word's native metrics; scaling from top-left keeps pages
-            aligned while zooming. transform doesn't affect layout size, so
-            width/height compensate for correct scrolling. */}
+            at Word's native metrics. transform doesn't affect layout size,
+            so width compensates for correct horizontal scrolling.
+            Height compensation is measured post-render: the lib's wrapper
+            grows with content; without it, zoomed-out docs keep the
+            full-height scroll range (blank over-scroll at the bottom).
+            The lib also centers pages with flex align-items:center —
+            centered overflow is unreachable from a scroll container (can't
+            scroll left of origin), so we neutralize it and center via
+            margin instead. */}
         <div
           ref={ref}
           style={{

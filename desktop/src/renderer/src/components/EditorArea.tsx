@@ -4,6 +4,7 @@ import { desktop, type ReadResult } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
 import { DocxView } from './DocxView'
+import { XlsxView } from './XlsxView'
 import { useStore } from '../appStore'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
@@ -29,10 +30,12 @@ const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i
 const MD_EXT = /\.md$/i
 const PDF_EXT = /\.pdf$/i
 const DOCX_EXT = /\.docx$/i
+const XLSX_EXT = /\.xlsx$/i
 
 function isImagePath(p: string): boolean { return IMAGE_EXT.test(p) }
 function isPdfPath(p: string): boolean { return PDF_EXT.test(p) }
 function isDocxPath(p: string): boolean { return DOCX_EXT.test(p) }
+function isXlsxPath(p: string): boolean { return XLSX_EXT.test(p) }
 function isMdPath(p: string): boolean { return MD_EXT.test(p) }
 
 type Content =
@@ -41,6 +44,7 @@ type Content =
   | { state: 'image' }
   | { state: 'pdf' }
   | { state: 'docx' }
+  | { state: 'xlsx' }
   | { state: 'binary' }
   | { state: 'error' }
 
@@ -132,6 +136,10 @@ export function EditorArea({ className }: { className?: string }) {
       }
       if (isDocxPath(p)) {
         setFiles((f) => ({ ...f, [p]: { state: 'docx' } }))
+        continue
+      }
+      if (isXlsxPath(p)) {
+        setFiles((f) => ({ ...f, [p]: { state: 'xlsx' } }))
         continue
       }
       setFiles((f) => ({ ...f, [p]: { state: 'loading' } }))
@@ -397,6 +405,9 @@ function FileBody({
   if (content.state === 'docx') {
     return <DocxView path={path} />
   }
+  if (content.state === 'xlsx') {
+    return <XlsxView path={path} />
+  }
   // PDFs render in Chromium's built-in viewer inside an iframe, fed by the
   // same xfile:// protocol — no text pipeline, no draft/save.
   if (content.state === 'pdf') {
@@ -454,14 +465,14 @@ function FileBody({
           <button
             onClick={() => setMdPreview(true)}
             className={cn('rounded-l-md px-2 py-0.5 text-[10px] transition',
-              mdPreview ? 'bg-contrast text-sky-300' : 'text-ink-4 hover:text-ink-2')}
+              mdPreview ? 'bg-brand/15 text-brand' : 'text-ink-4 hover:text-ink-2')}
           >
             预览
           </button>
           <button
             onClick={() => setMdPreview(false)}
             className={cn('rounded-r-md px-2 py-0.5 text-[10px] transition',
-              !mdPreview ? 'bg-contrast text-sky-300' : 'text-ink-4 hover:text-ink-2')}
+              !mdPreview ? 'bg-brand/15 text-brand' : 'text-ink-4 hover:text-ink-2')}
           >
             源码
           </button>

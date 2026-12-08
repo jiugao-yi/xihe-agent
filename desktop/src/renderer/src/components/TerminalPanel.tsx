@@ -457,7 +457,7 @@ export function TerminalPanel({ className }: { className?: string }) {
               className={cn(
                 'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition',
                 selected === c.key
-                  ? 'bg-contrast text-ink'
+                  ? 'bg-brand/15 text-brand'
                   : 'text-ink-3 hover:bg-elevated hover:text-ink'
               )}
             >
@@ -484,7 +484,7 @@ export function TerminalPanel({ className }: { className?: string }) {
               className={cn(
                 'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition',
                 selected === c.key
-                  ? 'bg-contrast text-ink'
+                  ? 'bg-brand/15 text-brand'
                   : 'text-ink-3 hover:bg-elevated hover:text-ink'
               )}
             >
@@ -515,7 +515,7 @@ export function TerminalPanel({ className }: { className?: string }) {
               className={cn(
                 'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs transition',
                 selected === s.key
-                  ? 'bg-contrast text-ink'
+                  ? 'bg-brand/15 text-brand'
                   : 'text-ink-3 hover:bg-elevated hover:text-ink'
               )}
               title={`${s.user}@${s.host} · ${s.mode} · agent 发起`}

@@ -634,7 +634,7 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
                 cbs.onCancelEdit()
               }
             }}
-            className="max-h-64 w-full resize-none overflow-y-auto rounded-2xl rounded-br-sm border border-line bg-contrast px-3.5 py-2 text-sm text-white outline-none focus:border-brand"
+            className="max-h-64 w-full resize-none overflow-y-auto rounded-2xl rounded-br-sm border border-line bg-panel px-3.5 py-2 text-sm text-ink outline-none focus:border-brand"
           />
           <div className="flex gap-2">
             <button
@@ -677,7 +677,7 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
               <div className="flex max-w-full flex-wrap justify-end gap-1">
                 {m.attachments.map((a, idx) => {
                   const isImg = /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.path)
-                  const isPdf = /\.(pdf|docx)$/i.test(a.path)
+                  const isPdf = /\.(pdf|docx|xlsx)$/i.test(a.path)
                   if (isPdf)
                     return (
                       <button
@@ -715,7 +715,7 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
               </div>
             )}
             {m.content && (
-              <div className="whitespace-pre-wrap rounded-2xl rounded-br-sm bg-contrast px-3.5 py-2 text-sm text-white">
+              <div className="whitespace-pre-wrap rounded-2xl rounded-br-sm bg-bubble px-3.5 py-2 text-sm text-bubble-ink">
                 {m.content}
               </div>
             )}
@@ -1653,7 +1653,7 @@ export function ChatPanel() {
             className={cn(
               'mb-0.5 rounded-lg p-1.5 transition disabled:opacity-30',
               planMode
-                ? 'bg-contrast text-sky-300'
+                ? 'bg-brand/15 text-brand'
                 : 'text-ink-4 hover:bg-elevated hover:text-ink'
             )}
           >

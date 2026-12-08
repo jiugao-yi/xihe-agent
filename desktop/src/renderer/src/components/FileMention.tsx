@@ -43,7 +43,7 @@ export function FileMention({ items, index, onHover, onSelect }: {
           title={it.kind === 'dir' ? `进入目录 ${it.relPath}` : it.relPath}
           className={cn(
             'flex w-full items-center gap-2 rounded-md px-2 py-1 text-left',
-            i === index ? 'bg-contrast/80' : 'hover:bg-app/60'
+            i === index ? 'bg-brand/15' : 'hover:bg-app/60'
           )}
         >
           {it.kind === 'dir' ? (

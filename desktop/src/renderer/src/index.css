@@ -10,6 +10,7 @@ app knows about individual themes. App.tsx resolves the persisted desktop
 theme (nativeTheme drives prefers-color-scheme in system mode) and writes
 the name onto <html data-theme>. */
 :root {
+  color-scheme: dark;
   --c-app: 10 10 10;        /* page background (was neutral-950) */
   --c-panel: 23 23 23;      /* inset panels/cards (neutral-900) */
   --c-elevated: 38 38 38;   /* controls/inputs/chips (neutral-800) */
@@ -23,6 +24,8 @@ the name onto <html data-theme>. */
   --c-line-strong: 64 64 64;/* input/badge borders (neutral-700) */
   --c-scrollbar: 42 42 42;
   --c-brand: 109 140 255;   /* periwinkle — light theme darkens it (see below) */
+  --c-bubble: 109 140 255;  /* user message bubble (same as brand in dark) */
+  --c-bubble-ink: 255 255 255; /* bubble text — pairs with --c-bubble */
   --c-accent: 125 211 252;  /* sky accent (workspace/path marks) — light darkens */
   /* Status hues: the -300/-400 shades used across the UI are tuned for dark
      surfaces, so they are tokens too — each theme supplies readable shades. */
@@ -33,9 +36,13 @@ the name onto <html data-theme>. */
 
 /* Light palette: gray-white canvas + brighter cards (layering mirrors dark —
    raised surfaces lighter), muted text darkened so hints stay readable
-   (~3.5:1 instead of ~2.6:1), brand darkened a step so white-on-brand
-   buttons and brand text pass AA, status hues darkened to -600/-700. */
+   (~3.5:1 instead of ~2.6:1), brand is the WeCom bubble azure (white-on-brand
+   ≈3.4:1, same accepted level), status hues darkened to -600/-700. */
 html[data-theme='light'] {
+  /* color-scheme: makes Chromium's native pieces follow the appearance —
+     most visibly the built-in PDF viewer's toolbar/background inside our
+     xfile iframes (dark default), plus form control defaults. */
+  color-scheme: light;
   --c-app: 245 246 248;
   --c-panel: 252 252 253;
   --c-elevated: 230 232 236;
@@ -48,7 +55,9 @@ html[data-theme='light'] {
   --c-line: 226 228 233;
   --c-line-strong: 205 208 215;
   --c-scrollbar: 199 202 209;
-  --c-brand: 76 99 232;
+  --c-brand: 21 138 255;    /* WeCom bubble azure (#158AFF) — white-on-brand ≈3.4:1, matches the accepted ~3.5:1 above */
+  --c-bubble: 204 229 255;  /* WeCom light-mode bubble: pale azure, dark text (user screenshot) */
+  --c-bubble-ink: 24 27 32;
   --c-accent: 3 105 161;
   --c-success: 4 120 87;
   --c-warning: 180 83 9;
