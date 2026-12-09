@@ -732,6 +732,45 @@ class ChatMixin:
                                      status=404)
         return web.json_response({"ok": True, "deleted": deleted})
 
+    async def regenerate_title(self, request):
+        """Regenerate a conversation's title from its first exchange via the
+        auxiliary LLM. Unlike auto-title (first turn only), this works on any
+        conversation that has at least one user message. Fallback: the first
+        line of the opening message when the LLM yields nothing usable."""
+        from core.agent.title_generator import generate_title
+        conv_id = request.match_info["conv"]
+
+        def work():
+            entry = session_store.get_entry(str(conv_id))
+            if not entry:
+                return None
+            msgs = message_store.load_messages(entry.session_id)
+            first_user = next((m["content"] for m in msgs
+                               if m.get("role") == "user"
+                               and (m.get("content") or "").strip()), "")
+            if not first_user:
+                return {"error": "no user message"}
+            first_assistant = next((m["content"] for m in msgs
+                                    if m.get("role") == "assistant"
+                                    and (m.get("content") or "").strip()), "")
+            title = generate_title(first_user, first_assistant, self.ctx.aux)
+            if not title:
+                title = first_user.strip().split("\n", 1)[0][:30]
+            if not title:
+                return {"error": "no user message"}
+            session_store.set_session_title(entry.session_id, title[:120])
+            return {"title": title[:120], "ok": True}
+
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, work)
+        if result is None:
+            return web.json_response({"ok": False, "reason": "no session"},
+                                     status=404)
+        if "error" in result:
+            return web.json_response({"ok": False,
+                                      "reason": result["error"]}, status=400)
+        return web.json_response(result)
+
     async def set_title(self, request):
         """Rename a conversation's session title.
 
@@ -774,6 +813,7 @@ def add_routes(router, app):
     router.add_post("/convs/{conv}/reset", app.reset_session)
     router.add_post("/convs/{conv}/truncate", app.truncate_conv)
     router.add_post("/convs/{conv}/title", app.set_title)
+    router.add_post("/convs/{conv}/title/regenerate", app.regenerate_title)
     router.add_post("/convs/{conv}/workspace", app.set_conv_workspace)
     router.add_delete("/convs/{conv}", app.delete_session)
     router.add_get("/toolresult", app.toolresult_full)

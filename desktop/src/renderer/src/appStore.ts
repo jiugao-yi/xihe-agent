@@ -18,6 +18,7 @@ import {
   listSkills,
   resetSession,
   setConversationTitle,
+  regenerateConversationTitle,
   type CronJobInfo,
   type McpServer,
   type SchedulerHealth,
@@ -310,6 +311,10 @@ interface DesktopState {
    *  will create the session and run auto-title, which may overwrite — an
    *  accepted edge case). */
   renameConversation: (convId: string, title: string) => Promise<void>
+  /** Regenerate a conversation's title server-side (aux LLM over the first
+   *  exchange). Returns the new title or null on failure (serve down / no
+   *  session / no user message). On success the local list is updated. */
+  regenerateTitle: (convId: string) => Promise<string | null>
   /** Reload a conversation's transcript from serve + refresh the list (picks up
    *  serve-generated titles). `convId` targets a specific conversation (the
    *  per-conv refresh button — opens it + reloads); omit for the active one. */
@@ -1660,6 +1665,19 @@ export const useStore = create<DesktopState>()((set, get) => {
           c.id === convId ? { ...c, title: t } : c
         ),
       }))
+    },
+
+    regenerateTitle: async (convId) => {
+      if (!get().serveConnected) return null
+      const title = await regenerateConversationTitle(convId)
+      if (title) {
+        set((s) => ({
+          conversations: s.conversations.map((c) =>
+            c.id === convId ? { ...c, title } : c
+          ),
+        }))
+      }
+      return title
     },
 
     // Reload the active conversation from serve: re-pull its transcript (so the

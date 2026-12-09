@@ -321,10 +321,11 @@ registry.register(
                 "- '2026-06-01T09:00:00' — one-shot at specific time\n\n"
                 "Delivery targets:\n"
                 "- 'origin' (default) — send to the job's conversation at run time: every "
-                "endpoint chat currently bound to it (e.g. a WeCom chat later /bind'd) plus "
-                "the conversation's own desktop/serve view\n"
+                "endpoint chat currently bound to it \n"
                 "- 'local' — no delivery, just save output locally (for background tasks)\n"
-                "- 'platform:chat_id' — send to a specific fixed target (e.g. 'wecom:chat123')\n"
+                "- 'wecom:chat_id' / 'feishu:chat_id' / 'serve:session_key' — a specific fixed "
+                "target; the part before the colon MUST be a real platform name, never the "
+                "literal 'platform'\n"
                 "- a platform name (e.g. 'wecom') — the conversation's chat on that platform"
             ),
             "parameters": {
@@ -358,7 +359,7 @@ registry.register(
                     },
                     "deliver": {
                         "type": "string",
-                        "description": "Delivery target: 'origin' (default — the conversation's currently bound chats, resolved live), 'local', a platform name, or 'platform:chat_id'",
+                        "description": "Delivery target: 'origin' (default — the conversation's currently bound chats, resolved live), 'local', a platform name, or 'wecom:chat_id' / 'feishu:chat_id' / 'serve:session_key'",
                     },
                     "repeat": {"type": "integer", "description": "Repeat count (omit for default: once for one-shot, forever for recurring)"},
                     "job_id": {"type": "string", "description": "Job ID (for delete/run/pause/resume)"},

@@ -139,6 +139,10 @@ export class ServeSupervisor {
   /** consecutive adoptReprobe misses — 认领的 serve 死亡升级 spawn 的计数 */
   private adoptFailures = 0
   private readinessDeadline = 0
+  /** Dev convenience: --force-restart-serve on Electron argv → always
+   *  forceOwn (kill whatever serves, spawn our own) so `npm run dev:restart`
+   *  runs the current code instead of adopting a stale serve. */
+  private forceSpawn = false
   private logStream: WriteStream | null = null
   // Boot-time stderr capture (see pipeLogs): the serve child's stderr is only
   // mirrored while it has not yet reported ready, as a last-resort record of
@@ -152,6 +156,10 @@ export class ServeSupervisor {
     this.host = opts.host ?? '127.0.0.1'
     this.port = opts.port ?? 7788
     this.bin = resolveXiheBin(opts.bin ?? process.env.XIHE_BIN)
+    // `npm run dev:restart` → electron-vite forwards this flag on Electron's
+    // argv (via ELECTRON_CLI_ARGS) — always forceOwn so dev runs current code
+    // instead of adopting a stale serve.
+    this.forceSpawn = process.argv.includes('--force-restart-serve')
     this.onStatus = opts.onStatus ?? (() => {})
     this.status = {
       state: 'starting',
@@ -204,8 +212,9 @@ export class ServeSupervisor {
     // （实测双 boot 各 spawn 一个 child，输家 10048 退出，刷出 WS 重连风暴）。
     const seq = ++this.bootSeq
     // 认领制：端口上有健康的 xihe（谁拉的都一样）→ 直接采用，不杀不抢；
-    // 端口上没有（或显式重启）→ spawn 自己的 child。
+    // 端口上没有（或显式重启 / dev forceSpawn）→ spawn 自己的 child。
     const superseded = () => this.stopped || seq !== this.bootSeq
+    if (this.forceSpawn) forceOwn = true
     const h = await this.probe(READINESS_FETCH_MS)
     if (superseded()) return
     if (h && !forceOwn) {

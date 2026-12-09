@@ -1235,6 +1235,18 @@ export function setConversationTitle(convId: string, title: string): Promise<boo
     .catch(() => false) // serve down / unreachable
 }
 
+/** `POST /convs/{id}/title/regenerate` regenerates the title from the first
+ *  exchange via the auxiliary LLM. Returns the new title, or null on failure. */
+export function regenerateConversationTitle(convId: string): Promise<string | null> {
+  return fetch(
+    `${baseUrl}/convs/${encodeURIComponent(convId)}/title/regenerate`,
+    { method: 'POST' },
+  )
+    .then((r) => (r.ok ? r.json() : null))
+    .then((r: { title?: string } | null) => r?.title ?? null)
+    .catch(() => null) // serve down / unreachable
+}
+
 export interface ServeStream {
   /** `cwd` is the workspace workdir for this turn — when set, serve threads it
    *  into the agent so relative paths / terminal resolve there. Omit (undefined)

@@ -578,6 +578,10 @@ def _resolve_delivery_targets(job: dict) -> list:
             return _conversation_targets()
         if ":" in spec:
             p, c = spec.split(":", 1)
+            if p not in _KNOWN_DELIVER_PLATFORMS:
+                return [{"_error": (f"unknown deliver platform '{p}' "
+                                    f"(use wecom:chat_id / feishu:chat_id / "
+                                    f"serve:session_key)")}]
             return [{"platform": p, "chat_id": c}]
         # Bare platform name → the conversation's chat on that platform
         for t in _conversation_targets():
@@ -589,7 +593,9 @@ def _resolve_delivery_targets(job: dict) -> list:
     out = []
     for s in specs:
         for t in (_one(s) or []):
-            if t.get("platform") and t.get("chat_id") and t not in out:
+            if "_error" in t:
+                out.append(t)  # error markers pass through untouched
+            elif t.get("platform") and t.get("chat_id") and t not in out:
                 out.append(t)
     return out
 
@@ -666,17 +672,28 @@ def _send_card_to_chat(target: dict, spec: dict) -> bool:
         return False
 
 
-def _deliver_result(job: dict, content: str) -> None:
+# Deliver specs route by registry names — anything else (the docs placeholder
+# 'platform' literalized by the model) is a config error, not a silent no-op.
+_KNOWN_DELIVER_PLATFORMS = {"wecom", "feishu", "serve", "desktop"}
+
+
+def _deliver_result(job: dict, content: str) -> "list[str] | None":
     """Deliver job result to ALL targets. Skips if local-only or [SILENT].
-    Per-target failures are logged, never fatal — the run itself succeeded."""
+    Returns the list of failed targets (platform:chat_id) — callers surface
+    it in the job status (a run whose delivery failed is a failed run);
+    None when nothing needed delivering."""
     targets = _resolve_delivery_targets(job)
     if not targets:
-        return
+        return None
+    bad = [t["_error"] for t in targets if "_error" in t]
+    if bad:
+        logger.error("Job '%s': %s", job.get("id"), "; ".join(bad))
+        return bad
 
     # Check [SILENT] marker — agent may place it anywhere in the response
     if SILENT_MARKER in content:
         logger.info("Job '%s': [SILENT] — skipping delivery", job.get("id"))
-        return
+        return None
 
     task_name = job.get("name", job.get("id", "?"))
     message = f"[定时任务: {task_name}]\n{content}"[:4000]
@@ -689,8 +706,9 @@ def _deliver_result(job: dict, content: str) -> None:
         else:
             failed.append(f"{t['platform']}:{t['chat_id']}")
     if failed:
-        logger.warning("Job '%s': delivery failed for %s (run still marked "
-                       "ok)", job.get("id"), ", ".join(failed))
+        logger.warning("Job '%s': delivery failed for %s", job.get("id"),
+                       ", ".join(failed))
+    return failed
 
 
 def _grouped_summary(info: dict) -> str:
@@ -879,7 +897,11 @@ def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | Non
             output = (f"# Cron Job (no_agent): {job_name}\n"
                       f"**Run:** {datetime.now().isoformat()}\n**Script:** {script}\n\n{result}")
             _save_job_output(job_id, output)
-            _deliver_result(job, result)
+            failed = _deliver_result(job, result) or []
+            if failed:
+                _mark_job_run(job_id, False,
+                              f"delivery failed: {', '.join(failed)}")
+                return False, f"delivery failed: {', '.join(failed)}"
             _mark_job_run(job_id, True)
             logger.info("Cronjob executed (no_agent): %s", job_name)
             return True, None
@@ -981,7 +1003,10 @@ def _execute_job(job: dict, wait_memory: bool = False) -> "tuple[bool, str | Non
         if hasattr(agent, "wait_for_memory_extraction"):
             agent.wait_for_memory_extraction()
 
-    _deliver_result(job, result)
+    failed = _deliver_result(job, result) or []
+    if failed:
+        _mark_job_run(job_id, False, f"delivery failed: {', '.join(failed)}")
+        return False, f"delivery failed: {', '.join(failed)}"
 
     _mark_job_run(job_id, True)
     logger.info("Cronjob executed: %s", job_name)

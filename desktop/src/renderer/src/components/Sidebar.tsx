@@ -10,6 +10,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   Wifi,
   WifiOff,
@@ -34,6 +35,7 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
   const deleteConversation = useStore((s) => s.deleteConversation)
   const refreshConversation = useStore((s) => s.refreshConversation)
   const renameConversation = useStore((s) => s.renameConversation)
+  const regenerateTitle = useStore((s) => s.regenerateTitle)
   const workspaces = useStore((s) => s.workspaces)
   const addWorkspace = useStore((s) => s.addWorkspace)
   const removeWorkspace = useStore((s) => s.removeWorkspace)
@@ -192,6 +194,7 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
                 active={c.id === activeConvId}
                 onSelect={() => selectConversation(c.id)}
                 onRename={(t) => void renameConversation(c.id, t)}
+                onRegenerate={c.synced ? () => regenerateTitle(c.id) : undefined}
                 onRefresh={() => void refreshConversation(c.id)}
                 onDelete={() => void deleteConversation(c.id)}
               />
@@ -271,6 +274,9 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
                 active={c.id === activeConvId}
                 onSelect={() => selectConversation(c.id)}
                 onRename={(t) => void renameConversation(c.id, t)}
+                onRegenerate={
+                  serveConnected && c.synced ? () => regenerateTitle(c.id) : undefined
+                }
                 onRefresh={serveConnected ? () => void refreshConversation(c.id) : undefined}
                 refreshTitle="从xihe同步该会话历史"
                 onDelete={() => void deleteConversation(c.id)}
@@ -345,6 +351,7 @@ function ConversationRow({
   active,
   onSelect,
   onRename,
+  onRegenerate,
   onRefresh,
   onDelete,
   refreshTitle,
@@ -353,11 +360,13 @@ function ConversationRow({
   active: boolean
   onSelect: () => void
   onRename: (title: string) => void
+  onRegenerate?: () => void
   onRefresh?: () => void
   onDelete: () => void
   refreshTitle?: string
 }) {
   const [editing, setEditing] = useState(false)
+  const [regenBusy, setRegenBusy] = useState(false)
   const [draft, setDraft] = useState(conv.title)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -431,6 +440,25 @@ function ConversationRow({
           >
             <Pencil className="h-3 w-3" />
           </button>
+          {onRegenerate && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                if (regenBusy) return
+                setRegenBusy(true)
+                Promise.resolve(onRegenerate()).finally(() => setRegenBusy(false))
+              }}
+              title="AI 重新生成标题"
+              disabled={regenBusy}
+              className="rounded p-0.5 text-ink-4 transition hover:text-brand disabled:opacity-50"
+            >
+              {regenBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3" />
+              )}
+            </button>
+          )}
           {onRefresh && (
             <button
               onClick={(e) => {

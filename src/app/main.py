@@ -193,6 +193,11 @@ def cmd_serve(args):
     Same agent core as chat/gateway, fronted by aiohttp so the desktop (or any
     external client) can drive it over a neutral protocol. See serve/.
     """
+    if getattr(args, "stop_serve", False):
+        killed = _kill_serve_on_port(f"http://{args.host}:{args.port}")
+        if not killed:
+            print(f"xihe: no serve running at {args.host}:{args.port}")
+        return 0
     if getattr(args, "restart", False):
         # 接管端口：杀掉端口上已有的 xihe 再自己绑定（默认不加则 10048 报错退出）
         _kill_serve_on_port(f"http://{args.host}:{args.port}")
@@ -334,6 +339,8 @@ def main():
     p_serve.add_argument("--port", type=int, default=7788, help="Bind port (default 7788)")
     p_serve.add_argument("-restart", dest="restart", action="store_true", default=False,
                          help="杀掉端口上已有的 serve 再自己绑定；默认占用即报错退出")
+    p_serve.add_argument("-stop", dest="stop_serve", action="store_true", default=False,
+                         help="停止运行中的 serve（杀掉端口上的进程后退出，不重新启动）")
     p_serve.set_defaults(func=cmd_serve)
 
     p_doc = sub.add_parser("doctor", help="Environment health check")
