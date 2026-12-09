@@ -23,6 +23,15 @@ from typing import Optional
 _WMIC_RE = re.compile(r"CommandLine=(.*)")
 
 
+def no_window_flags() -> int:
+    """Windows CREATE_NO_WINDOW for console-less subprocess launches; 0 on
+    other platforms. Without it, every console child (python/powershell/
+    taskkill/netstat...) pops a cmd window flash when the parent has a
+    console. Callers combining with other flags should OR it in; sites that
+    deliberately show a window (DETACHED_PROCESS GUI launches) skip it."""
+    return subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+
 def kill_tree(pid: Optional[int]) -> None:
     """Best-effort kill of an entire process tree rooted at *pid*. Never raises.
 
@@ -38,6 +47,7 @@ def kill_tree(pid: Optional[int]) -> None:
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
                 capture_output=True, timeout=10, shell=False,
+                creationflags=no_window_flags(),
             )
         else:
             import signal
@@ -65,6 +75,7 @@ def list_process_command_line(pid: Optional[int]) -> "str | None":
             ["wmic", "process", "where", f"ProcessId={pid}",
              "get", "CommandLine", "/value"],
             capture_output=True, timeout=5, text=True,
+            creationflags=no_window_flags(),
         )
         m = _WMIC_RE.search(proc.stdout or "")
         if m:

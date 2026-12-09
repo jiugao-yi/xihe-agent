@@ -31,9 +31,9 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(sched, "_platform_adapter", None)
 
 
-def _job(deliver, origin=None):
+def _job(deliver, session_key="c1"):
     return {"id": "j1", "name": "t", "deliver": deliver,
-            "origin": origin or {"platform": "serve", "chat_id": "c1"}}
+            "session_key": session_key}
 
 
 # ---- 多目标解析 ----------------------------------------------------------
@@ -56,9 +56,35 @@ def test_resolve_list_form_and_local_member():
     assert sched._resolve_delivery_targets(_job("local")) == []
 
 
-def test_resolve_origin_uses_creating_chat():
+def test_resolve_origin_serves_and_all_bound_chats(monkeypatch):
+    # origin = 会话自身 serve 面 + conv_bindings 里该会话全部绑定端点聊天
+    import core.session.conv_bindings as cb
+    monkeypatch.setattr(cb, "find_bindings_by_session",
+                        lambda sk: [{"platform": "wecom", "chat_id": "w1",
+                                     "session_key": sk},
+                                    {"platform": "feishu", "chat_id": "f7",
+                                     "session_key": sk}])
+    monkeypatch.setattr("core.services.scheduler.conv_bindings", cb,
+                        raising=False)
     ts = sched._resolve_delivery_targets(_job("origin"))
-    assert ts == [{"platform": "serve", "chat_id": "c1"}]
+    assert ts == [{"platform": "serve", "chat_id": "c1"},
+                  {"platform": "wecom", "chat_id": "w1"},
+                  {"platform": "feishu", "chat_id": "f7"}]
+
+
+def test_resolve_origin_without_session_key_is_empty():
+    assert sched._resolve_delivery_targets(_job("origin", session_key=None)) == []
+
+
+def test_resolve_bare_platform_picks_bound_chat(monkeypatch):
+    import core.session.conv_bindings as cb
+    monkeypatch.setattr(cb, "find_bindings_by_session",
+                        lambda sk: [{"platform": "wecom", "chat_id": "w1",
+                                     "session_key": sk}])
+    monkeypatch.setattr("core.services.scheduler.conv_bindings", cb,
+                        raising=False)
+    ts = sched._resolve_delivery_targets(_job("wecom"))
+    assert ts == [{"platform": "wecom", "chat_id": "w1"}]
 
 
 def test_legacy_single_target_view():

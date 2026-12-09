@@ -131,7 +131,10 @@ def _run_codegen(channel, url, rec_path, auth_path, profile_dir, timeout):
     logger.info("web_record launching codegen: %s", " ".join(cmd))
     rec_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        from core.support.proc_utils import no_window_flags
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                creationflags=no_window_flags())
     except Exception as e:
         return (f"spawn-error:{e}", 0.0)
 

@@ -46,6 +46,7 @@ def _check_node_manager() -> bool:
 
 def _run(args: list, timeout: int) -> tuple[int, str, str]:
     logger.info("node_version run: %s %s", _MANAGER, " ".join(args))
+    from core.support.proc_utils import no_window_flags
     proc = subprocess.run(
         [_MANAGER_EXE] + args,
         capture_output=True,
@@ -53,6 +54,7 @@ def _run(args: list, timeout: int) -> tuple[int, str, str]:
         timeout=timeout,
         encoding="utf-8",
         errors="replace",
+        creationflags=no_window_flags(),
     )
     return proc.returncode, proc.stdout or "", proc.stderr or ""
 
@@ -148,8 +150,10 @@ def _run_node_directly(timeout: int) -> tuple[int, str, str]:
     node_exe = shutil.which("node")
     if not node_exe:
         return 0, "", ""
+    from core.support.proc_utils import no_window_flags
     proc = subprocess.run([node_exe, "-v"], capture_output=True, text=True,
-                          timeout=timeout, encoding="utf-8", errors="replace")
+                          timeout=timeout, encoding="utf-8", errors="replace",
+                          creationflags=no_window_flags())
     return proc.returncode, (proc.stdout or "").strip(), (proc.stderr or "").strip()
 
 

@@ -310,10 +310,12 @@ def _run_job_script(script_ref: str, timeout: int) -> tuple[str, bool]:
     from core.config import AGENT_HOME
     script_env = {**os.environ, "AGENT_HOME": str(AGENT_HOME),
                   "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    from core.support.proc_utils import no_window_flags
     try:
         proc = subprocess.run(
             cmd, shell=use_shell, capture_output=True, text=True,
             timeout=timeout, encoding="utf-8", errors="replace", env=script_env,
+            creationflags=no_window_flags(),
         )
         out = proc.stdout or ""
         err = proc.stderr or ""
@@ -537,9 +539,34 @@ def register_channel(name: str, sender: Any) -> None:
 
 def _resolve_delivery_targets(job: dict) -> list:
     """Resolve job delivery to a LIST of targets (multi-push). Accepts a
-    single string (legacy), comma-separated, or a list. Empty = local-only."""
+    single string, comma-separated, or a list. Empty = local-only.
+
+    'origin' (and bare platform names) resolve LIVE at delivery time from
+    the job's session_key: every endpoint chat currently bound to that
+    conversation, plus the hub's own serve face. Explicit 'platform:chat_id'
+    targets are fixed addresses."""
     deliver = job.get("deliver", "origin")
-    origin = job.get("origin") or {}
+
+    def _conversation_targets():
+        session_key = job.get("session_key")
+        if not session_key:
+            return []
+        targets = [{"platform": "serve", "chat_id": str(session_key)}]
+        try:
+            from core.session import conv_bindings
+            for row in conv_bindings.find_bindings_by_session(session_key):
+                targets.append({"platform": row["platform"],
+                                "chat_id": str(row["chat_id"])})
+        except Exception as e:
+            logger.warning("Binding lookup for job '%s' failed: %s",
+                           job.get("id"), e)
+        seen, out = set(), []
+        for t in targets:
+            key = (t["platform"], t["chat_id"])
+            if t.get("platform") and t.get("chat_id") and key not in seen:
+                seen.add(key)
+                out.append(t)
+        return out
 
     def _one(spec):
         if not isinstance(spec, str) or not spec.strip():
@@ -548,24 +575,22 @@ def _resolve_delivery_targets(job: dict) -> list:
         if spec == "local":
             return None
         if spec == "origin":
-            if origin:
-                return {"platform": origin.get("platform"),
-                        "chat_id": str(origin.get("chat_id"))}
-            return None
+            return _conversation_targets()
         if ":" in spec:
             p, c = spec.split(":", 1)
-            return {"platform": p, "chat_id": c}
-        # Bare platform name → the origin chat on that platform
-        if origin.get("platform") == spec:
-            return {"platform": spec, "chat_id": str(origin.get("chat_id"))}
+            return [{"platform": p, "chat_id": c}]
+        # Bare platform name → the conversation's chat on that platform
+        for t in _conversation_targets():
+            if t["platform"] == spec:
+                return [t]
         return None
 
     specs = deliver if isinstance(deliver, list) else str(deliver).split(",")
     out = []
     for s in specs:
-        t = _one(s)
-        if t and t.get("platform") and t.get("chat_id") and t not in out:
-            out.append(t)
+        for t in (_one(s) or []):
+            if t.get("platform") and t.get("chat_id") and t not in out:
+                out.append(t)
     return out
 
 

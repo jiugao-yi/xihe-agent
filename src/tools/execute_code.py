@@ -453,6 +453,7 @@ def _execute_code(args: dict, **kw) -> str:
 
         child_env = _build_child_env()
 
+        from core.support.proc_utils import no_window_flags
         proc = subprocess.Popen(
             [sys.executable, "script.py"],
             cwd=tmpdir,
@@ -460,6 +461,7 @@ def _execute_code(args: dict, **kw) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
+            creationflags=no_window_flags(),
         )
 
         # Register so agent.interrupt() can kill the child (prompt /stop).

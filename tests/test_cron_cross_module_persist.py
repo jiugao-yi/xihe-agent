@@ -39,25 +39,19 @@ def test_create_via_tools_persists_to_file():
     assert jid not in _ids_on_disk()
 
 
-def test_create_origin_from_session_key(isolate_db):
-    """回归：origin 解析改用 session_key（chat_id/platform 已从 tool context
-    删除）。桥会话 → 绑定行的 platform+chat_id；hub 原生会话 → serve 通道按
-    session_key 落库推送。"""
-    from core.session import conv_bindings
-
+def test_create_records_session_key(isolate_db):
+    """job 记录会话的 session_key（投递时实时解析全部绑定端点，不再冻结
+    origin 地址——见 scheduler._resolve_delivery_targets）。"""
     key = "agent:main:cli:dm:work"
     args = {"action": "create", "name": "o1", "schedule": "5m",
             "prompt": "x", "deliver": "origin"}
-    # hub 原生会话：无绑定 → serve/session_key
     r = json.loads(t._cronjob(args, context={"session_key": key}))
     job = sched._jobs[r["job_id"]]
-    assert job["origin"] == {"platform": "serve", "chat_id": key}
-    # 桥会话：有绑定 → 桥的平台+chat_id
-    conv_bindings.set_binding("wecom", "g1", key)
-    r = json.loads(t._cronjob(args, context={"session_key": key}))
-    job = sched._jobs[r["job_id"]]
-    assert job["origin"] == {"platform": "wecom", "chat_id": "g1"}
-    conv_bindings.set_binding("wecom", "g1", None)
+    assert job["session_key"] == key
+    assert "origin" not in job
+    # 无会话上下文 + deliver=origin → 降级 local
+    r2 = json.loads(t._cronjob(args, context={}))
+    assert sched._jobs[r2["job_id"]]["deliver"] == "local"
 
 
 def test_load_jobs_never_rebinds_dict_identity():

@@ -316,8 +316,11 @@ def _spawn_cli(bin_resolved: str, args: List[str], cwd: str,
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True  # own pgid for killpg
     else:
-        # New process group (harmless; taskkill /T walks the tree regardless).
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        # New process group (harmless; taskkill /T walks the tree regardless)
+        # + CREATE_NO_WINDOW so the engine CLI never flashes a console.
+        from core.support.proc_utils import no_window_flags
+        popen_kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
+                                         | no_window_flags())
     return subprocess.Popen(_routed_argv(bin_resolved, args), **popen_kwargs)  # type: ignore[call-overload]  # creationflags/start_new_session 平台互斥
 
 

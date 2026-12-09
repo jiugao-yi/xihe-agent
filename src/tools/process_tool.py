@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from core.support.proc_utils import kill_tree
+from core.support.proc_utils import kill_tree, no_window_flags
 from core.services import local_tap as _local_tap
 from core.services.term_tap import strip_ansi
 from tools import registry, tool_error, tool_result
@@ -137,6 +137,7 @@ def _start_process(args: dict, **kw) -> str:
             stderr=subprocess.PIPE,
             cwd=effective_cwd,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=no_window_flags(),
         )
     except Exception as e:
         return tool_error(f"Failed to start process: {e}")

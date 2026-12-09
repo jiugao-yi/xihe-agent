@@ -248,13 +248,16 @@ def _kill_serve_on_port(url: str) -> bool:
     try:
         # netstat on zh-CN Windows emits GBK bytes — text=True would decode
         # as utf-8 and blow up; decode explicitly.
-        raw = subprocess.check_output(["netstat", "-ano"])
+        from core.support.proc_utils import no_window_flags
+        raw = subprocess.check_output(["netstat", "-ano"],
+                                      creationflags=no_window_flags())
         out = raw.decode("gbk", errors="replace").splitlines()
         pids = {ln.split()[-1] for ln in out
                 if port_suffix in ln and "LISTENING" in ln}
         for pid in pids:
             subprocess.run(["taskkill", "/PID", pid, "/T", "/F"],
-                           capture_output=True)
+                           capture_output=True,
+                           creationflags=no_window_flags())
             killed = True
             print(f"xihe: stopped serve (pid {pid})")
     except Exception as e:

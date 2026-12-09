@@ -60,7 +60,8 @@ def test_execute_job_with_channel_wires_callbacks(monkeypatch):
     _stub_execute_env(monkeypatch, fake)
     monkeypatch.setattr(cron, "_platform_adapter", _StubAdapter())
     job = {"id": "j-1", "name": "deploy", "prompt": "hi",
-           "origin": {"platform": "wecom", "chat_id": "chat-9"}}
+           "session_key": "agent:main:serve:dm:chat-9",
+           "deliver": "wecom:chat-9"}
     cron._execute_job(job)
     # chat() takes a TurnCallbacks object now (the flat approval_*_callback
     # kwargs were removed from its signature — passing them raises TypeError
@@ -97,7 +98,8 @@ def test_card_via_bridge_channel_is_generic_spec(monkeypatch):
     monkeypatch.setattr(delivery, "_channels", {"wecom": ch})
     monkeypatch.setattr(cron, "_platform_adapter", None)
     job = {"id": "j-1", "name": "deploy", "prompt": "x",
-           "origin": {"platform": "wecom", "chat_id": "chat-9"}}
+           "session_key": "agent:main:serve:dm:chat-9",
+           "deliver": "wecom:chat-9"}
     req, _res = cron._make_approval_callbacks(job, object())
     req({"id": "a1", "summary": "rm -rf /tmp/x"})
 
@@ -120,7 +122,8 @@ def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
     agent = make_agent(FakeChatClient())
     agent.config["approvals"] = {"timeout": 5}
     job = {"id": "j-1", "name": "deploy", "prompt": "x",
-           "origin": {"platform": "wecom", "chat_id": "chat-9"}}
+           "session_key": "agent:main:serve:dm:chat-9",
+           "deliver": "wecom:chat-9"}
     req, res = cron._make_approval_callbacks(job, agent)
     assert req is not None
     agent._approval_shared["request_cb"] = req
@@ -161,7 +164,8 @@ def test_card_delivery_failure_denies_immediately(monkeypatch, make_agent):
     agent = make_agent(FakeChatClient())
     agent.config["approvals"] = {"timeout": 5}
     job = {"id": "j-1", "name": "deploy", "prompt": "x",
-           "origin": {"platform": "wecom", "chat_id": "chat-9"}}
+           "session_key": "agent:main:serve:dm:chat-9",
+           "deliver": "wecom:chat-9"}
     req, res = cron._make_approval_callbacks(job, agent)
     agent._approval_shared["request_cb"] = req
     agent._approval_shared["result_cb"] = res

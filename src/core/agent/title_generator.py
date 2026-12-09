@@ -6,6 +6,7 @@ a daemon thread so it never adds latency to the user-facing reply.
 """
 
 import logging
+import re
 import threading
 from typing import Any, Optional
 
@@ -13,9 +14,13 @@ logger = logging.getLogger(__name__)
 
 # Upfront path: only the user's opening message is available yet.
 _TITLE_PROMPT_UPFRONT = (
-    "Generate a short, descriptive title (3-7 words) for a conversation that "
+    "Generate a short, descriptive title for a conversation that "
     "starts with the following user message. The title should capture the main "
-    "topic or intent. "
+    "topic or intent, not a fragment of it. "
+    "Use the same language as the message: if the message is Chinese, the title "
+    "must be 4-12 Chinese characters; if English, 3-7 words. "
+    "Never output a single character/word, a number, or a quoted fragment of the "
+    "message. "
     "Return ONLY the title text, nothing else. No quotes, no punctuation at the "
     "end, no prefixes."
 )
@@ -23,12 +28,37 @@ _TITLE_PROMPT_UPFRONT = (
 # Exchange path (kept for callers that also have the assistant reply): a
 # slightly better title is possible once the first response is in.
 _TITLE_PROMPT_EXCHANGE = (
-    "Generate a short, descriptive title (3-7 words) for a conversation that "
+    "Generate a short, descriptive title for a conversation that "
     "starts with the following exchange. The title should capture the main "
-    "topic or intent. "
+    "topic or intent, not a fragment of it. "
+    "Use the same language as the message: if the message is Chinese, the title "
+    "must be 4-12 Chinese characters; if English, 3-7 words. "
+    "Never output a single character/word, a number, or a quoted fragment of the "
+    "message. "
     "Return ONLY the title text, nothing else. No quotes, no punctuation at the "
     "end, no prefixes."
 )
+
+
+def _truncate_at_sentence(text: str, limit: int) -> str:
+    """Cut at a sentence boundary instead of mid-sentence when over the limit."""
+    if len(text) <= limit:
+        return text
+    snippet = text[:limit]
+    # Prefer the last sentence-ending punctuation or newline within the snippet.
+    cut = max(snippet.rfind(p) for p in ("。", "！", "？", "！", "？", "\n", ".", "!", "?"))
+    if cut < limit // 2:
+        # No usable boundary in the back half — cut at the last space/word gap.
+        cut = max(snippet.rfind(" "), snippet.rfind("，"), snippet.rfind(","))
+    return snippet[:cut].rstrip() if cut >= limit // 2 else snippet.rstrip()
+
+
+def _is_degenerate_title(title: str) -> bool:
+    """Reject model outputs like '十', '1', '。' — too short or content-free."""
+    if len(title.strip()) < 2:
+        return True
+    stripped = re.sub(r"[\W\d_]+", "", title, flags=re.UNICODE)
+    return not stripped
 
 
 def generate_title(user_message: str, assistant_response: str = "",
@@ -43,7 +73,7 @@ def generate_title(user_message: str, assistant_response: str = "",
     """
     if aux is None:
         return None
-    user_snippet = user_message[:500] if user_message else ""
+    user_snippet = _truncate_at_sentence(user_message, 500) if user_message else ""
     assistant_snippet = assistant_response[:500] if assistant_response else ""
     if assistant_snippet:
         prompt = _TITLE_PROMPT_EXCHANGE
@@ -81,6 +111,9 @@ def generate_title(user_message: str, assistant_response: str = "",
         title = title.strip('"\'')
         if title.lower().startswith("title:"):
             title = title[6:].strip()
+        if _is_degenerate_title(title):
+            logger.info("Discarding degenerate generated title: %r", title)
+            return None
         if len(title) > 80:
             title = title[:77] + "..."
         return title if title else None

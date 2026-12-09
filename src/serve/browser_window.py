@@ -339,17 +339,20 @@ def restart():
     if not _IS_WIN:
         return {"restarted": False, "reason": "windows-only"}
     from tools.browser_tool import _cdp_port_open, _cleanup_browser, _launch_cdp_chrome
+    from core.support.proc_utils import no_window_flags
     pid = _read_cdp_pid()
     if pid is not None and _pid_image_basename(pid) in ("chrome.exe", "msedge.exe"):
         subprocess.run(["taskkill", "/PID", str(pid)],
-                       capture_output=True, timeout=8)
+                       capture_output=True, timeout=8,
+                       creationflags=no_window_flags())
         for _ in range(10):
             if not _cdp_port_open(0.25):
                 break
             time.sleep(0.3)
         if _cdp_port_open(0.25):
             subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                           capture_output=True, timeout=8)
+                           capture_output=True, timeout=8,
+                           creationflags=no_window_flags())
             for _ in range(6):
                 if not _cdp_port_open(0.25):
                     break
@@ -367,10 +370,12 @@ def restart():
 
 def _scan_for_cdp_chrome(port):
     try:
+        from core.support.proc_utils import no_window_flags
         out = subprocess.run(
             ["wmic", "process", "where", "name='chrome.exe' or name='msedge.exe'",
              "get", "ProcessId,CommandLine", "/value"],
-            capture_output=True, timeout=8, text=True).stdout or ""
+            capture_output=True, timeout=8, text=True,
+            creationflags=no_window_flags()).stdout or ""
     except Exception:
         logger.debug("wmic scan for cdp chrome failed", exc_info=True)
         return None

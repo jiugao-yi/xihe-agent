@@ -58,3 +58,14 @@ def find_binding_by_session(session_key: str) -> dict | None:
         "WHERE session_key = ? LIMIT 1",
         (session_key,)).fetchone()
     return dict(row) if row else None
+
+
+def find_bindings_by_session(session_key: str) -> list[dict]:
+    """ALL binding rows (chat_id, platform) pointing at this session_key —
+    a conversation can be bound to several endpoint chats simultaneously;
+    cron result fan-out delivers to each one."""
+    rows = get_db().execute(
+        "SELECT chat_id, platform, session_key FROM conv_bindings "
+        "WHERE session_key = ?",
+        (session_key,)).fetchall()
+    return [dict(r) for r in rows]

@@ -11,6 +11,7 @@ import time
 from core.services import local_tap as _local_tap
 from tools import registry, tool_error, tool_result
 from core.support.approvals import detect_dangerous_command as _detect_dangerous_command
+from core.support.proc_utils import no_window_flags
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,7 @@ def _execute_terminal(command: str = "", timeout: int = 120, cwd: str = None, **
             stderr=subprocess.PIPE,
             cwd=effective_cwd,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            creationflags=no_window_flags(),
         )
 
         # Drain both pipes on reader threads while the run is live: chunks are

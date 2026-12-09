@@ -144,6 +144,13 @@ def run_interruptible(*popenargs: Any, timeout: Optional[float] = None,
         kwargs["stderr"] = subprocess.PIPE
     if text is not None:
         kwargs["text"] = text
+    # Hide the console flash on Windows unless the caller chose its own
+    # window semantics (explicit creationflags / DETACHED).
+    if "creationflags" not in kwargs:
+        from core.support.proc_utils import no_window_flags
+        flags = no_window_flags()
+        if flags:
+            kwargs["creationflags"] = flags
     proc = subprocess.Popen(*popenargs, **kwargs)
     register_subprocess(proc)
     try:

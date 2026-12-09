@@ -57,24 +57,14 @@ def _create_job(args: dict, **kw) -> str:
     if parsed_schedule["kind"] == "once" and repeat is None:
         repeat = 1
 
-    # Resolve origin (the conversation's CURRENT chat — same semantics as
-    # delivery.deliver_to_conversation): a conv_bindings entry names the
-    # owning platform + chat; hub-native conversations land on the serve
-    # channel addressed by session_key.
+    # Record the conversation the job lives in. Delivery resolves LIVE from
+    # session_key at each run (scheduler._resolve_delivery_targets): all
+    # endpoint chats currently bound to this conversation receive the result.
     context = kw.get("context", {}) or {}
-    origin = None
     session_key = str(context.get("session_key") or "")
-    if session_key:
-        from core.session import conv_bindings
-        row = conv_bindings.find_binding_by_session(session_key)
-        if row is not None:
-            origin = {"platform": row["platform"],
-                      "chat_id": str(row["chat_id"])}
-        else:
-            origin = {"platform": "serve", "chat_id": session_key}
 
-    # Default delivery: origin if available, else local
-    if deliver == "origin" and not origin:
+    # No conversation context (cron-created jobs etc.) — nothing to address
+    if deliver == "origin" and not session_key:
         deliver = "local"
 
     job_name = name or (prompt[:50].strip() if prompt else f"script:{script}")
@@ -92,7 +82,7 @@ def _create_job(args: dict, **kw) -> str:
         "schedule_display": parsed_schedule.get("display", schedule_str),
         "repeat": {"times": repeat, "completed": 0},
         "deliver": deliver,
-        "origin": origin,
+        "session_key": session_key or None,
         "enabled": True,
         "state": "scheduled",
         "created_at": now_iso,
@@ -184,7 +174,7 @@ def _list_jobs(args: dict) -> str:
                 "schedule": job.get("schedule_display", ""),
                 "repeat": repeat_display,
                 "deliver": job.get("deliver", "origin"),
-                "origin": job.get("origin"),
+                "session_key": job.get("session_key"),
                 "prompt": job.get("prompt", ""),
                 "script": job.get("script"),
                 "no_agent": job.get("no_agent", False),
@@ -330,9 +320,12 @@ registry.register(
                 "- '0 9 * * *' — cron expression\n"
                 "- '2026-06-01T09:00:00' — one-shot at specific time\n\n"
                 "Delivery targets:\n"
-                "- 'origin' (default) — send to the chat where the job was created\n"
+                "- 'origin' (default) — send to the job's conversation at run time: every "
+                "endpoint chat currently bound to it (e.g. a WeCom chat later /bind'd) plus "
+                "the conversation's own desktop/serve view\n"
                 "- 'local' — no delivery, just save output locally (for background tasks)\n"
-                "- 'platform:chat_id' — send to a specific target (e.g. 'wecom:chat123')"
+                "- 'platform:chat_id' — send to a specific fixed target (e.g. 'wecom:chat123')\n"
+                "- a platform name (e.g. 'wecom') — the conversation's chat on that platform"
             ),
             "parameters": {
                 "type": "object",
@@ -365,7 +358,7 @@ registry.register(
                     },
                     "deliver": {
                         "type": "string",
-                        "description": "Delivery target: 'origin' (default), 'local', or 'platform:chat_id'",
+                        "description": "Delivery target: 'origin' (default — the conversation's currently bound chats, resolved live), 'local', a platform name, or 'platform:chat_id'",
                     },
                     "repeat": {"type": "integer", "description": "Repeat count (omit for default: once for one-shot, forever for recurring)"},
                     "job_id": {"type": "string", "description": "Job ID (for delete/run/pause/resume)"},

@@ -420,7 +420,10 @@ class Bridge:
     async def _deliver(self, ev: dict) -> None:
         """Execute a `deliver` frame from the hub on the platform. Decoding is
         data-driven off delivery's kind table — frame fields are the payload
-        names by construction, so encoder/decoder cannot drift apart."""
+        names by construction, so encoder/decoder cannot drift apart.
+
+        One field rename at the boundary: the table's text field is `message`
+        (the hub-channel naming), platform adapters take `content`."""
         from core.protocols.delivery import kind_dispatch
         chat_id = str(ev.get("chat_id") or "")
         kind = str(ev.get("kind") or "")
@@ -435,7 +438,10 @@ class Bridge:
         if method is None:
             logger.warning("bridge %s: adapter has no %s", self.name, method_name)
             return
-        await method(chat_id, **{k: ev.get(k) for k in arg_names})
+        kwargs = {k: ev.get(k) for k in arg_names}
+        if "message" in kwargs:
+            kwargs["content"] = kwargs.pop("message")
+        await method(chat_id, **kwargs)
 
     async def _deliver_card(self, ev: dict) -> bool:
         """Execute a `deliver_card` frame. The payload is a GENERIC
