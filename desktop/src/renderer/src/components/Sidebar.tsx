@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ChevronLeft,
+  ChevronRight,
   Folder,
   FolderPlus,
   Loader2,
@@ -15,7 +16,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react'
-import { useStore, type ConvMeta } from '../appStore'
+import { useStore, type ConvMeta, type Workspace } from '../appStore'
 import { cn } from '../lib/cn'
 import { desktop } from '../lib/desktop'
 import { Resizer, usePanelSize } from './Resizer'
@@ -267,21 +268,19 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
                 </button>
               )}
             </div>
-            {conversations.map((c) => (
-              <ConversationRow
-                key={c.id}
-                conv={c}
-                active={c.id === activeConvId}
-                onSelect={() => selectConversation(c.id)}
-                onRename={(t) => void renameConversation(c.id, t)}
-                onRegenerate={
-                  serveConnected && c.synced ? () => regenerateTitle(c.id) : undefined
-                }
-                onRefresh={serveConnected ? () => void refreshConversation(c.id) : undefined}
-                refreshTitle="从xihe同步该会话历史"
-                onDelete={() => void deleteConversation(c.id)}
-              />
-            ))}
+            <ConvGroups
+              conversations={conversations}
+              convWorkspace={convWorkspace}
+              workspaces={workspaces}
+              activeConvId={activeConvId}
+              selectConversation={selectConversation}
+              renameConversation={renameConversation}
+              regenerateTitle={regenerateTitle}
+              refreshConversation={refreshConversation}
+              deleteConversation={deleteConversation}
+              serveConnected={serveConnected}
+              openWorkspace={openWorkspace}
+            />
             {conversations.length === 0 && (
               <div className="px-2.5 py-1.5 text-xs text-ink-4">暂无会话</div>
             )}
@@ -483,6 +482,155 @@ function ConversationRow({
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Collapsed groups show at most this many rows; the rest behind 查看全部. */
+const GROUP_PREVIEW = 5
+
+/** The conversation list grouped by workspace binding: bound groups first
+ *  (workspace order of appearance, conversations time-desc inside), the
+ *  unbound 默认 group always last. Group header: collapse toggle + workspace
+ *  name (hover: full path; click name → open the workspace view). Per-group
+ *  collapse/expand and show-all state is local to the component. */
+function ConvGroups({
+  conversations,
+  convWorkspace,
+  workspaces,
+  activeConvId,
+  selectConversation,
+  renameConversation,
+  regenerateTitle,
+  refreshConversation,
+  deleteConversation,
+  serveConnected,
+  openWorkspace,
+}: {
+  conversations: ConvMeta[]
+  convWorkspace: Record<string, string>
+  workspaces: Workspace[]
+  activeConvId: string | null
+  selectConversation: (id: string) => void
+  renameConversation: (id: string, title: string) => void
+  regenerateTitle: (id: string) => Promise<string | null>
+  refreshConversation: (id?: string) => Promise<void>
+  deleteConversation: (id: string) => void
+  serveConnected: boolean
+  openWorkspace: (id: string) => void
+}) {
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [showAll, setShowAll] = useState<Record<string, boolean>>({})
+
+  // Bound groups keyed by workspace id, 默认 (null) keyed by 'default'.
+  const groups = new Map<string, { ws: Workspace | null; convs: ConvMeta[] }>()
+  for (const c of conversations) {
+    const wsId = convWorkspace[c.id]
+    const ws = wsId ? workspaces.find((w) => w.id === wsId) ?? null : null
+    const key = ws?.id ?? 'default'
+    let g = groups.get(key)
+    if (!g) {
+      g = { ws, convs: [] }
+      groups.set(key, g)
+    }
+    g.convs.push(c)
+  }
+  for (const g of groups.values()) {
+    g.convs.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+  }
+  // Group order = the workspace list's own order (server: updated_at DESC);
+  // 默认 always last. Workspaces with no conversations stay hidden.
+  const ordered = [
+    ...workspaces.flatMap((w) => (groups.get(w.id) ? [groups.get(w.id)!] : [])),
+    ...(groups.has('default') ? [groups.get('default')!] : []),
+  ]
+
+  if (ordered.length === 0) return null
+  return (
+    <div className="pb-2">
+      {ordered.map((g, gi) => {
+        const key = g.ws?.id ?? 'default'
+        const isCollapsed = !!collapsed[key]
+        const visible = isCollapsed
+          ? []
+          : showAll[key]
+            ? g.convs
+            : g.convs.slice(0, GROUP_PREVIEW)
+        const hidden = g.convs.length - visible.length
+        return (
+          <section key={key}>
+            {gi > 0 && (
+              // hairline separator + breathing room between groups
+              <div className="my-2 border-t border-line/60" />
+            )}
+            {/* Group header = the name itself; hover reveals workdir, the
+                count rides its right; the chevron collapses. Clicking the
+                name enters the workspace (折叠与进入分离：箭头管折叠). */}
+            <div className="group/h flex h-7 items-center gap-1 pl-1 pr-1.5">
+              {/* Chevron LEFT of the name — collapse lives on the arrow,
+                  entering the workspace on the name; separated hit areas
+                  (the arrow sandwiched between name and count mis-clicked). */}
+              <button
+                onClick={() => setCollapsed((s) => ({ ...s, [key]: !isCollapsed }))}
+                title={isCollapsed ? '展开' : '折叠'}
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-4 transition hover:text-ink-2"
+              >
+                <ChevronRight
+                  className={cn(
+                    'h-3 w-3 transition-transform duration-150',
+                    isCollapsed ? '' : 'rotate-90'
+                  )}
+                />
+              </button>
+              <button
+                onClick={() => g.ws && openWorkspace(g.ws.id)}
+                title={g.ws ? `${g.ws.name} — ${g.ws.workdir}（点击进入）` : '未绑定工作空间的会话'}
+                disabled={!g.ws}
+                className={cn(
+                  'flex min-w-0 flex-1 items-baseline gap-1.5 text-left text-[10px] uppercase tracking-widest',
+                  g.ws ? 'cursor-pointer text-ink-4 transition hover:text-ink-2' : 'text-ink-4/80'
+                )}
+              >
+                <span className="truncate font-medium">{g.ws ? g.ws.name : '默认'}</span>
+                <span className="shrink-0 tabular-nums tracking-normal text-ink-4/60">
+                  {g.convs.length}
+                </span>
+              </button>
+            </div>
+            {visible.map((c) => (
+              <ConversationRow
+                key={c.id}
+                conv={c}
+                active={c.id === activeConvId}
+                onSelect={() => selectConversation(c.id)}
+                onRename={(t) => void renameConversation(c.id, t)}
+                onRegenerate={
+                  serveConnected && c.synced ? () => regenerateTitle(c.id) : undefined
+                }
+                onRefresh={serveConnected ? () => void refreshConversation(c.id) : undefined}
+                refreshTitle="从xihe同步该会话历史"
+                onDelete={() => void deleteConversation(c.id)}
+              />
+            ))}
+            {!isCollapsed && hidden > 0 && (
+              <button
+                onClick={() => setShowAll((s) => ({ ...s, [key]: true }))}
+                className="block px-3.5 py-1 text-[10px] text-ink-4 transition hover:text-ink-2"
+              >
+                查看全部 {hidden}
+              </button>
+            )}
+            {!isCollapsed && showAll[key] && g.convs.length > GROUP_PREVIEW && (
+              <button
+                onClick={() => setShowAll((s) => ({ ...s, [key]: false }))}
+                className="block px-3.5 py-1 text-[10px] text-ink-4 transition hover:text-ink-2"
+              >
+                收起
+              </button>
+            )}
+          </section>
+        )
+      })}
     </div>
   )
 }

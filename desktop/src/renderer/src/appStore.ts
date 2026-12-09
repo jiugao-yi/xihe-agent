@@ -43,6 +43,9 @@ import {
 export interface ConvMeta {
   id: string
   title: string
+  /** Server-side last-activity timestamp (ISO) — syncs fill it; local-only
+   *  convs (never sent) have none. Sidebar group sorting keys off it. */
+  updatedAt?: string
   /** true once this conv exists on the server (sent at least once, or seen in
    *  /sessions). An unsent "新对话" is local-only and can be removed without a
    *  server round-trip — DELETE on a conv serve never created returns
@@ -1064,7 +1067,8 @@ export const useStore = create<DesktopState>()((set, get) => {
         ?? r.session_key.split(':').pop()
         ?? r.session_key
       merged.push({ id: r.session_key, title, synced: true,
-                    running: r.running || undefined })
+                    running: r.running || undefined,
+                    updatedAt: r.updated_at ?? undefined })
     }
     for (const c of localOnly) {
       if (seen.has(c.id)) continue
