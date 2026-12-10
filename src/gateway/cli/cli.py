@@ -333,15 +333,22 @@ def render_markdown_str(text: str) -> str:
     except Exception:
         return text
 
-def _resume_rows() -> list:
+def _resume_rows(cmd_ctx: Dict[str, Any]) -> list:
     """Conversation rows for the /resume UI — serve's GET /sessions (the CLI
-    is an endpoint; it never touches the hub's DB)."""
+    is an endpoint; it never touches the hub's DB). The instance's resolved
+    serve_url comes from cmd_ctx ("url" at boot, repl_client.serve_url
+    otherwise) — the hardcoded default would list ANOTHER hub's
+    conversations on instance setups."""
     from gateway.cli.client import list_sessions as serve_sessions
-    return serve_sessions()
+    url = cmd_ctx.get("url")
+    if not url:
+        rc = cmd_ctx.get("repl_client")
+        url = rc.serve_url if rc is not None else None
+    return serve_sessions(url) if url else []
 
 
-def pick_session(default_name: str) -> str:
-    rows = _resume_rows()
+def pick_session(default_name: str, cmd_ctx: Dict[str, Any]) -> str:
+    rows = _resume_rows(cmd_ctx)
     if not rows:
         return default_name
 
@@ -370,7 +377,7 @@ def pick_session(default_name: str) -> str:
 
 
 def cli_resume(cmd_ctx: Dict[str, Any], arg: str):
-    rows = _resume_rows()
+    rows = _resume_rows(cmd_ctx)
 
     def resolve_choice(sel: str):
         if sel.isdigit() and 1 <= int(sel) <= len(rows):
@@ -895,7 +902,10 @@ def run_chat(args):
     if getattr(args, "session", None):
         session_name = args.session
     elif getattr(args, "resume", False) and getattr(args, "query", None) is None:
-        picked = pick_session(fresh_session_id)
+        # Boot-time /resume: repl_client doesn't exist yet, but the instance
+        # url is already resolved (serve_url(config)) — the picker must see
+        # THIS hub's sessions, not the hardcoded default.
+        picked = pick_session(fresh_session_id, {"repl_client": None, "url": url})
         if picked != fresh_session_id:
             picked_key = picked
         session_name = fresh_session_id
@@ -943,8 +953,11 @@ def run_chat(args):
         cprint()
         return 0
 
-    # Interactive REPL — prompt_toolkit mode as default (works on all terminals)
-    cmd_ctx = {"session_key": session_key}
+    # Interactive REPL — prompt_toolkit mode as default (works on all terminals).
+    # "url" rides cmd_ctx from the start: run_fallback (PromptSession init
+    # failed, repl_client not yet in ctx) must still resolve /resume rows
+    # against THIS instance's hub, not the hardcoded default.
+    cmd_ctx = {"session_key": session_key, "url": url}
     try:
         run_hybrid(repl_client, cmd_ctx, VERSION)
     except Exception as e:

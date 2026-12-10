@@ -56,8 +56,10 @@ _SEND_TIMEOUT_S = 10
 
 async def _serve_ws_router(app, ws):
     """The /stream frame loop: attach (subscribe + replay) and unsubscribe.
-    Returns the set of conv_ids this connection started watching (for the
-    caller's disconnect cleanup)."""
+    Returns the set of session_keys this connection started watching (for
+    the caller's disconnect cleanup). The key (not the legacy `conv` alias)
+    is what subscriptions/fanout/grace-interrupt all address — collecting
+    the alias made the disconnect grace dead code for every real client."""
     started_convs = set()
     async for msg in ws:
         if msg.type == web.WSMsgType.TEXT:
@@ -70,7 +72,8 @@ async def _serve_ws_router(app, ws):
             ctype = cmd.get("type")
             if ctype == "attach":
                 if await app._handle_attach(ws, cmd):
-                    started_convs.add(str(cmd.get("conv") or ""))
+                    started_convs.add(str(cmd.get("session_key")
+                                           or cmd.get("conv") or ""))
             elif ctype == "unsubscribe":
                 # 绑定变更（/unbind）：摘除该 socket 在此会话的订阅，
                 # 旧会话的 turn 不再推给这个端点
@@ -341,7 +344,7 @@ class TurnEngineMixin:
             try:
                 await self._send_wait_subscriber(key)
                 att_meta = await self._send_publish_start(frame)
-                cwd = self._send_resolve_cwd(key, cmd)
+                cwd = await self._send_resolve_cwd(key, cmd)
                 if cwd:
                     self._send_fold_mentions(frame, cwd)
                     att_meta = self._normalize_attachments(frame.attachments)
@@ -360,7 +363,10 @@ class TurnEngineMixin:
                     await self._send_cleanup(frame, agent)
             finally:
                 self._running_convs.discard(key)
-                self._schedule_grace(frame.conv_id)
+                # Grace targets the SESSION KEY: frame.conv_id is the bridge
+                # chat_id on bridge_send frames — _grace_interrupt looks up
+                # subscribers/interrupts by session_key and would no-op.
+                self._schedule_grace(key)
 
     async def _send_parse_frame(self, ws, cmd) -> "_SendFrame | None":
         """Validate the send frame; None (error already sent) = abort. The
@@ -421,25 +427,32 @@ class TurnEngineMixin:
         att_meta = None
         if frame.attachments:
             att_meta = self._normalize_attachments(frame.attachments)
+        loop = asyncio.get_running_loop()
+        auto_reset = await loop.run_in_executor(
+            None, session_store.pending_auto_reset_key, frame.session_key)
         start_item = {
             "type": "turn_start", "turn_id": frame.turn_id,
             "session_key": frame.session_key,
             "text": frame.text[:_WS_TURN_TEXT_LIMIT],
             "attachments": att_meta or None,
             "origin": frame.origin,
-            "auto_reset": session_store.pending_auto_reset_key(
-                frame.session_key),
+            "auto_reset": auto_reset,
         }
         await self._fanout(frame.session_key, start_item)
         return att_meta
 
-    def _send_resolve_cwd(self, session_key: str, cmd: dict) -> "str | None":
+    async def _send_resolve_cwd(self, session_key: str, cmd: dict) -> "str | None":
         """The turn's cwd resolves ONLY from the conversation's WORKSPACE
         BINDING (sessions.workspace_id → workspaces.workdir) — the binding is
         the single source, so every endpoint (desktop, CLI, bridge resuming
         the same conversation) lands in the same workspace. Unbound →
-        agent.cwd=None → tools fall back to AGENT_HOME/default_workspace."""
-        cwd = self._conv_workspace_dir(session_key)
+        agent.cwd=None → tools fall back to AGENT_HOME/default_workspace.
+        DB reads run off-loop: a busy sessions.db (5s busy_timeout) must not
+        freeze WS streaming for every conversation (same rule as the CRUD
+        endpoints)."""
+        loop = asyncio.get_running_loop()
+        cwd = await loop.run_in_executor(None, self._conv_workspace_dir,
+                                         session_key)
         if cwd and not Path(str(cwd)).is_dir():
             logger.warning("serve: ignoring non-existent workspace dir %r", cwd)
             cwd = None
@@ -576,11 +589,20 @@ class TurnEngineMixin:
                 terminal["reason"] = exit_reason
             if usage:
                 terminal["usage"] = usage
-        # Nobody subscribed (the bridge dropped mid-turn and no other
-        # endpoint watched): park the terminal for the bridge's reconnect —
-        # the platform user is owed the answer. Desktop viewers instead
-        # refetch the transcript on reattach.
-        if not self._subscribers.get(frame.session_key):
+        # The platform user is owed the answer when their BRIDGE is offline
+        # (dropped mid-turn) — park the terminal for its reconnect. Only
+        # conversations BOUND to a platform chat are owed (conv_bindings is
+        # platform-side truth; native desktop/CLI convs have no bridge to
+        # flush to — parking those would leak content to whatever bridge
+        # connects next and grow the backlog unboundedly). Judging by
+        # "_subscribers empty" was also wrong: a desktop viewer of the same
+        # conversation keeps subscribers non-empty while the bridge is down.
+        from core.protocols import delivery
+        from core.session import conv_bindings
+        loop = asyncio.get_running_loop()
+        binding = await loop.run_in_executor(
+            None, conv_bindings.find_binding_by_session, frame.session_key)
+        if binding and delivery.channel_for_chat(str(binding["chat_id"])) is None:
             self._bridge_backlog_add(frame.session_key, terminal)
         await self._fanout(frame.session_key, terminal)
         return terminal
@@ -862,6 +884,20 @@ class TurnEngineMixin:
             return
         chat_id = str(cmd.get("chat_id") or "")
 
+        # The bridge's TEXT answers to pending approval/clarify must reach
+        # the WAITING turn — the turn lock is held while it waits, so
+        # routing this text into _handle_send would queue it behind the
+        # turn (the verdict only "arrives" after the timeout already denied
+        # it). Fold FIRST, same as _steer_cmd's three-stage resolve.
+        agent = self._active_agent(session_key)
+        if agent is not None:
+            from core.support.approvals import try_resolve_steer
+            from core.support.interaction import try_resolve_clarify
+            if try_resolve_steer(agent, text):
+                return
+            if try_resolve_clarify(agent, text):
+                return
+
         # If the bridge's stream link isn't subscribed for this conv yet (new
         # binding since its last connect), ask it to attach and wait for the
         # subscription to land — the turn's first event (turn_start) must not
@@ -967,7 +1003,10 @@ class TurnEngineMixin:
         import time as _time
         dest = self._upload_dir(conv_id) / \
             f"{_time.strftime('%Y%m%d_%H%M%S')}_{name}"
-        dest.write_bytes(bytes(data))
+        # Disk write off-loop: a 50MB write can stall the event loop for
+        # seconds (all conversations' streams freeze with it).
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, dest.write_bytes, bytes(data))
         logger.info("serve upload: conv=%s name=%s size=%d", conv_id, name, len(data))
         return web.json_response(
             {"path": str(dest), "name": name, "size": len(data)})

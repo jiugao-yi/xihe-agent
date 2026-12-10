@@ -30,22 +30,25 @@ DEFAULT_SERVE = "http://127.0.0.1:7788"
 _TERMINALS = ("complete", "error")
 
 
-async def _fetch_sessions() -> list:
+async def _fetch_sessions(serve_url: str) -> list:
     import aiohttp
     async with aiohttp.ClientSession() as s:
-        async with s.get(DEFAULT_SERVE + "/sessions") as r:
+        async with s.get(serve_url.rstrip("/") + "/sessions") as r:
             if r.status != 200:
                 return []
             data = await r.json()
             return data.get("sessions") or []
 
 
-def list_sessions() -> list:
+def list_sessions(serve_url: str = DEFAULT_SERVE) -> list:
     """GET /sessions — the serve-side conversation list (all endpoints).
     The /resume UI renders from this in client mode; [] on any failure
-    (caller falls back to the embedded store read)."""
+    (caller falls back to the embedded store read). serve_url MUST be the
+    resolved instance url (serve_url(config)), never the hardcoded default —
+    an instance CLI would otherwise list (and /resume into) ANOTHER hub's
+    conversations."""
     try:
-        return asyncio.run(_fetch_sessions())
+        return asyncio.run(_fetch_sessions(serve_url))
     except Exception:
         return []
 

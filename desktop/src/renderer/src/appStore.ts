@@ -1033,6 +1033,43 @@ export const useStore = create<DesktopState>()((set, get) => {
     })
   }
 
+  /** Make a conversation the ACTIVE one, live: load (or refetch) its
+   *  transcript, then attach its event stream — view = subscribe (turns
+   *  started from ANY endpoint: bridge chat, cron, CLI... stream here
+   *  live). The attach is deferred until the history load settles: events
+   *  already flowing would arrive BEFORE the transcript refetch lands —
+   *  patchPending's fallback bubble would render thinking ABOVE the
+   *  still-unfetched user row. */
+  async function activateConversation(convId: string) {
+    if (convId in get().sessions) {
+      await refetchConv(convId)
+    } else {
+      await loadActiveHistory()
+    }
+    stream?.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
+  }
+
+  // Bumped by addWorkspace/removeWorkspace. refreshWorkspaces discards its
+  // fetch result when the version moved during the await: the rows predate
+  // the local change (a pre-removal snapshot would resurrect the deleted
+  // workspace, a pre-add one would drop the new one) — the next refresh
+  // lands the settled truth instead.
+  let wsRegistryVersion = 0
+
+  /** Re-pull the workspace registry. serve rows win (the server is the
+   *  durable home — remote deletions propagate); a no-change fetch just
+   *  replaces the table; a LOCAL change during the fetch defers to the next
+   *  refresh rather than racing the stale snapshot against it. */
+  async function refreshWorkspaces() {
+    const v0 = wsRegistryVersion
+    const rows = await listWorkspaces()
+    if (wsRegistryVersion !== v0) return
+    if (!rows.length) return // serve glitch — never clobber on empty
+    set({ workspaces: rows.map((r) => ({
+      id: r.id, name: r.name, workdir: r.workdir,
+    })) })
+  }
+
   /** Rebuild the conversation list from serve `/sessions`: server rows
    *  update title/order; local unsent new conversations (not yet on the server)
    *  are preserved at the top. Never touches messages. */
@@ -1128,13 +1165,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     // registry when any row references an unknown id.
     if (rows.some((r) => r.workspace_id
         && !get().workspaces.some((w) => w.id === r.workspace_id))) {
-      void listWorkspaces().then((wsRows) => {
-        if (wsRows.length) {
-          set({ workspaces: wsRows.map((r) => ({
-            id: r.id, name: r.name, workdir: r.workdir,
-          })) })
-        }
-      })
+      void refreshWorkspaces()
     }
     set((s) => ({
       conversations: merged,
@@ -1581,24 +1612,7 @@ export const useStore = create<DesktopState>()((set, get) => {
 
     selectConversation: (convId) => {
       set({ activeConvId: convId })
-      // View = subscribe: opening a conversation attaches its event stream so
-      // turns started from ANY endpoint (bridge chat, cron) stream here live —
-      // attach-driven routing only delivers to subscribers. The attach ALSO
-      // mid-turn-subscribes: events already flowing arrive BEFORE the
-      // transcript refetch lands — patchPending's fallback bubble would then
-      // render thinking ABOVE the still-unfetched user row. Defer the attach
-      // until the history load settles so the user row exists first.
-      void (async () => {
-        if (convId in get().sessions) {
-          await refetchConv(convId)
-        } else {
-          await loadActiveHistory()
-        }
-        stream?.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
-        // Mid-turn subscribe: events before this attach REPLAY from our last
-        // seq — the
-        // running turn's tail replays via the next refetch on complete.
-      })()
+      void activateConversation(convId)
     },
 
     resetConversation: async (convId) => {
@@ -1652,9 +1666,10 @@ export const useStore = create<DesktopState>()((set, get) => {
         return { sessions, conversations: remaining, activeConvId }
       })
       // Deleted the active conversation → the fallback selection was never
-      // opened this session; lazy-load its history like selectConversation
-      // does, else it renders blank until manually re-selected.
-      if (wasActive) void loadActiveHistory()
+      // opened this session; activate it like selectConversation does (load
+      // + attach), else it renders blank AND misses live turns until
+      // manually re-selected.
+      if (wasActive) void activateConversation(get().activeConvId ?? '')
     },
 
     renameConversation: async (convId, title) => {
@@ -1754,6 +1769,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         workdir,
       }
       set((s) => ({ workspaces: [...s.workspaces, ws] }))
+      wsRegistryVersion++
       persistWs()
       // Announce to serve — the server is the durable home (upsert by id;
       // cross-endpoint identity is the id, not the local file).
@@ -1761,6 +1777,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     },
 
     removeWorkspace: (id) => {
+      wsRegistryVersion++
       set((s) => {
         const workspaces = s.workspaces.filter((w) => w.id !== id)
         // Drop bindings to the removed workspace; bound conversations are NOT
@@ -1857,12 +1874,16 @@ export const useStore = create<DesktopState>()((set, get) => {
           activeTab: 'chat',
           activeConvId: bound[0].id,
         })
+        // activate (not bare loadActiveHistory): the picked conv must also
+        // ATTACH its event stream, or turns started elsewhere never stream
+        // here (view = subscribe).
+        void activateConversation(bound[0].id)
       } else {
         // No history yet — seed a blank bound conversation.
         get().openConversationInWorkspace(workspaceId)
         set({ activeWorkspaceId: workspaceId })
+        void loadActiveHistory()
       }
-      void loadActiveHistory()
     },
 
     exitWorkspace: () => set({ activeWorkspaceId: null }),
@@ -1920,7 +1941,10 @@ export const useStore = create<DesktopState>()((set, get) => {
         if (get().activeConvId !== restoredConvId) {
           const convId = restoredConvId
           set({ activeConvId: convId })
-          void loadActiveHistory()
+          // activate (load + attach): restored conv must join the event
+          // stream, not just render — cross-endpoint turns invisible here
+          // otherwise until a manual re-select.
+          void activateConversation(convId)
         }
         restoredConvId = null
       } else if (convs.length > 0) {
@@ -2023,15 +2047,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         void openStream()
         // The workspace registry was empty while serve was down (hydrate ran
         // pre-connect) — refill it now; workspaces live on serve.
-        void listWorkspaces().then((rows) => {
-          if (rows.length) {
-            set({
-              workspaces: rows.map((r) => ({
-                id: r.id, name: r.name, workdir: r.workdir,
-              })),
-            })
-          }
-        })
+        void refreshWorkspaces()
         // Sync the conversation list first (it may auto-select a conv when
         // none is active), THEN load that conv's history — firing both
         // concurrently makes load bail on the pre-sync null activeConvId and

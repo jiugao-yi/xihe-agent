@@ -1305,7 +1305,14 @@ export function connectStream(
       return
     }
     let settled = false
+    // Neutralized before closing: closeBoth() runs on supersede (a newer
+    // stream replaces this one). Without it, the OLD socket's onclose fires
+    // afterwards and reports status=false for a stream the app no longer
+    // uses — arming a reconnect timer that kills the HEALTHY new stream
+    // (the 3s reconnect storm loop).
+    let superseded = false
     const closeBoth = () => {
+      superseded = true
       for (const w of [streamWs, controlWs]) {
         try { w.close() } catch { /* noop */ }
       }
@@ -1314,6 +1321,10 @@ export function connectStream(
       if (settled) return
       settled = true
       closeBoth()
+      // Report the drop even on the pre-open failure path — the caller set
+      // serveConnected=true optimistically and must see it flip back, or
+      // the UI shows connected through the whole retry window.
+      onStatus(false)
       reject(new Error(why))
     }
     streamWs.onmessage = (ev) => {
@@ -1324,6 +1335,7 @@ export function connectStream(
       }
     }
     const onDrop = () => {
+      if (superseded) return
       onStatus(false)
       if (!settled) fail('ws closed before open')
     }
