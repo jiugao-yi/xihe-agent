@@ -513,13 +513,6 @@ export const useStore = create<DesktopState>()((set, get) => {
     }, 50)
   }
 
-  function resumeDeltaFlushIfParked() {
-    if (hiddenDeltaPause && get().activeTab === 'chat') {
-      hiddenDeltaPause = false
-      scheduleDeltaFlush()
-    }
-  }
-
   /** Apply every conv's buffered delta ops as one message patch + one set. */
   function flushDeltas() {
     if (deltaBuf.size === 0) return
@@ -831,8 +824,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       // pending bubble the resync refetch already covers staleness.
       // `missed` = our last_seq fell behind the replay ring's reach
       // (long disconnect): the missed events (settled turns, resets) can't
-      // be reconstructed by replay — refetch the transcript regardless.
-      if (e.missed) {
+      // be reconstructed by replay — refetch the transcript. Guarded like
+      // every refetch: a force under a live/local turn would wipe the
+      // optimistic user row + pending bubble. A turn still running while
+      // we were away defers its refetch to the terminal event.
+      if (e.missed && !e.running && !localInflight.has(e.session_key)) {
         void refetchConv(e.session_key, true)
       }
       if (!e.running && !localInflight.has(e.session_key)) {
@@ -1093,14 +1089,15 @@ export const useStore = create<DesktopState>()((set, get) => {
   let wsRegistryVersion = 0
 
   /** Re-pull the workspace registry. serve rows win (the server is the
-   *  durable home — remote deletions propagate); a no-change fetch just
-   *  replaces the table; a LOCAL change during the fetch defers to the next
-   *  refresh rather than racing the stale snapshot against it. */
+   *  durable home — remote deletions propagate, including to an EMPTY
+   *  registry); a failed request (null) clobbers nothing; a LOCAL change
+   *  during the fetch defers to the next refresh rather than racing the
+   *  stale snapshot against it. */
   async function refreshWorkspaces() {
     const v0 = wsRegistryVersion
     const rows = await listWorkspaces()
+    if (rows === null) return // request failed — keep local state
     if (wsRegistryVersion !== v0) return
-    if (!rows.length) return // serve glitch — never clobber on empty
     set({ workspaces: rows.map((r) => ({
       id: r.id, name: r.name, workdir: r.workdir,
     })) })
@@ -1895,6 +1892,10 @@ export const useStore = create<DesktopState>()((set, get) => {
         activeTab: 'chat',
         convWorkspace: { ...s.convWorkspace, [convId]: workspaceId },
       }))
+      // Landing on chat from a hidden-tab state: flush parked deltas (the
+      // bare set above bypasses setTab's flush).
+      hiddenDeltaPause = false
+      flushDeltas()
       persistWs()
     },
 
@@ -1914,6 +1915,10 @@ export const useStore = create<DesktopState>()((set, get) => {
           activeTab: 'chat',
           activeConvId: bound[0].id,
         })
+        // Landing on chat from a hidden-tab state: flush parked deltas
+        // (the bare set above bypasses setTab's flush).
+        hiddenDeltaPause = false
+        flushDeltas()
         // activate (not bare loadActiveHistory): the picked conv must also
         // ATTACH its event stream, or turns started elsewhere never stream
         // here (view = subscribe).
@@ -1958,8 +1963,8 @@ export const useStore = create<DesktopState>()((set, get) => {
       tabBuckets = seeded
       const wsId = win?.workspaceId ?? null
       // The workspace registry comes from serve (its durable home); the local
-      // file no longer carries it. Offline → empty until serve connects.
-      const rows = await listWorkspaces()
+      // file no longer carries it. Offline (null) → empty until serve connects.
+      const rows = await listWorkspaces() ?? []
       const workspaces: Workspace[] = rows.map((r) => ({
         id: r.id, name: r.name, workdir: r.workdir,
       }))

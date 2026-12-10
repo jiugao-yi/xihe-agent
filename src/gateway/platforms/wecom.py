@@ -489,7 +489,7 @@ class WeComAdapter(BasePlatformAdapter):
                 finished = self._finished_stream_req_ids
                 finished.add(reply_req_id)
                 if len(finished) > DEDUP_MAX:
-                    for rid in list(finished)[:len(finished) - _DEDUP_MAX]:
+                    for rid in list(finished)[:len(finished) - DEDUP_MAX]:
                         finished.discard(rid)
             return SendResult(success=True)
         except asyncio.TimeoutError:

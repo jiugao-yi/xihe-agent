@@ -60,13 +60,17 @@ def _key_for_sid(session_id: str) -> Optional[str]:
     return row["session_key"] if row else None
 
 
-def _save_entry(entry: SessionEntry) -> None:
+def _save_entry(entry: SessionEntry, commit: bool = True) -> None:
     """Persist a SessionEntry.
 
     On conflict (reset creating a new round under the same key) only the
     round-scoped columns change — title/model belong to the conversation,
     not the round, and INSERT OR REPLACE here used to wipe them on every
     reset.
+
+    ``commit=False`` for callers inside db.transaction(): a bare commit()
+    here would land the outer body's partial writes mid-body (the depth
+    counter only guards nested transaction() spans, not stray commits).
     """
     get_db().execute(
         "INSERT INTO sessions "
@@ -85,7 +89,8 @@ def _save_entry(entry: SessionEntry) -> None:
             entry.created_at, entry.updated_at,
         ),
     )
-    get_db().commit()
+    if commit:
+        get_db().commit()
 
 
 def get_or_create_session(source: SessionSource) -> str:
@@ -301,7 +306,7 @@ def switch_session_for_rollback(session_key: str, from_id: str) -> int:
 
         # Switch to target session
         entry.session_id = target_session_id
-        _save_entry(entry)
+        _save_entry(entry, commit=False)   # outer transaction owns the commit
 
         # Delete target session's messages after from_id
         deleted = message_store.truncate_messages_from(

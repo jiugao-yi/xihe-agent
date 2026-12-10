@@ -398,8 +398,13 @@ export interface WorkspaceRow {
   updated_at?: string | null
 }
 
-export function listWorkspaces(): Promise<WorkspaceRow[]> {
-  return getJson<{ workspaces: WorkspaceRow[] }>('/workspaces').then((r) => r?.workspaces ?? [])
+/** null = request failed (serve down / non-200) — DISTINCT from a
+ *  successful empty registry: consumers must not treat a failure as "no
+ *  workspaces" (clobbering local state) nor an empty registry as a
+ *  failure (refusing to propagate deletions). */
+export function listWorkspaces(): Promise<WorkspaceRow[] | null> {
+  return getJson<{ workspaces: WorkspaceRow[] }>('/workspaces')
+    .then((r) => r?.workspaces ?? [])
 }
 
 export function upsertWorkspace(

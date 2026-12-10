@@ -560,24 +560,35 @@ class Bridge:
             logger.debug("bridge %s: card face update failed", self.name,
                          exc_info=True)
 
+    # Button keys that are CONTROL gestures, never answers: any path that
+    # would submit one of these as the clarify answer must refuse instead.
+    _CONTROL_KEYS = {"submit", "ok", "confirm", "确定", "提交"}
+
     def _clarify_answer(self, card_id: str, selected_ids: list,
                         event_key: str) -> "str | None":
         """Map the card's option ids (o1/o2/…) back to the option TEXTS the
         model reads. Unknown ids (free-text submit) pass through as-is.
 
-        None = cannot answer meaningfully: the option table is gone (bridge
-        restarted — it lived only in memory) AND the click is a control key
-        ("submit"), not free text. Submitting that literal as the answer
-        would feed the model garbage; the caller tells the user instead."""
+        None = cannot answer meaningfully. Two real paths hit it:
+        (a) the option table is gone (bridge restarted — memory-only) and
+        the ids can't be mapped, (b) nothing selected and the click is a
+        control key. In both, submitting the literal key would feed the
+        model garbage; the caller tells the user instead."""
         options = self._clarify_options.pop(card_id, None)
         ids = [str(i) for i in (selected_ids or []) if str(i).strip()]
-        if not options and not ids:
-            if str(event_key or "").lower() in ("submit", "ok", "confirm",
-                                                "确定", "提交"):
+        key = str(event_key or "")
+        if not options:
+            # No table: ids can't be mapped back to texts. A control key
+            # click is meaningless; a free-text submit IS the answer.
+            if key.lower() in self._CONTROL_KEYS:
                 return None
-            return event_key or ""
-        if not options or not ids:
-            return event_key or ""
+            return key
+        if not ids:
+            # Table present, nothing selected: only free text is a valid
+            # answer; a control-key click means "submitted empty".
+            if key.lower() in self._CONTROL_KEYS:
+                return None
+            return key
         out = []
         for i in ids:
             m = re.match(r"o(\d+)$", i)

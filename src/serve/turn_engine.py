@@ -295,7 +295,11 @@ class TurnEngineMixin:
                          if _t.monotonic() - t > 600]
                 for k in stale:
                     self._event_rings.pop(k, None)
-                    self._event_seqs.pop(k, None)
+                    # _event_seqs STAYS: it is the conversation's monotonic
+                    # counter — dropping it made the attached ack's
+                    # gap check (last_seq < seq) always false, so a client
+                    # reconnecting after the sweep neither got replay NOR
+                    # the missed flag.
                     self._ring_touch.pop(k, None)
 
     def _replay_since(self, session_key: str, last_seq: int) -> list:
@@ -535,6 +539,11 @@ class TurnEngineMixin:
             "type": "error", "turn_id": frame.turn_id,
             "session_key": frame.session_key, "message": msg,
             "code": "api_key_missing" if no_key else "agent_create_failed"}
+        # Ring + other subscribers via fanout; the sender may NOT be a
+        # subscriber (it never attached a stream link — the no-subscriber
+        # warning path), so it also gets the direct frame. Subscribed
+        # senders see it twice at the protocol level; the desktop's
+        # error handling is terminal-idempotent (patchPending settles).
         await self._fanout(frame.session_key, terminal)
         await self._safe_send(ws, terminal)
 
@@ -613,16 +622,17 @@ class TurnEngineMixin:
         # conversations BOUND to a platform chat are owed (conv_bindings is
         # platform-side truth; native desktop/CLI convs have no bridge to
         # flush to — parking those would leak content to whatever bridge
-        # connects next and grow the backlog unboundedly). Judging by
-        # "_subscribers empty" was also wrong: a desktop viewer of the same
-        # conversation keeps subscribers non-empty while the bridge is down.
-        from core.protocols import delivery
+        # connects next and grow the backlog unboundedly). Liveness is the
+        # bridge's CONTROL LINK (delivery channels never unregister —
+        # channel_for_chat would always say "up" and never park).
         from core.session import conv_bindings
         loop = asyncio.get_running_loop()
         binding = await loop.run_in_executor(
             None, conv_bindings.find_binding_by_session, frame.session_key)
-        if binding and delivery.channel_for_chat(str(binding["chat_id"])) is None:
-            self._bridge_backlog_add(frame.session_key, terminal)
+        if binding:
+            bridge_ws = self._bridge_links.get(str(binding["platform"]))
+            if bridge_ws is None or bridge_ws.closed:
+                self._bridge_backlog_add(frame.session_key, terminal)
         await self._fanout(frame.session_key, terminal)
         return terminal
 
@@ -854,22 +864,50 @@ class TurnEngineMixin:
         # it, never decides it.
         delivery.register_channel(platform, BridgeChannel(
             self, platform, media=bool(cmd.get("supports_media", True))))
-        # Flush events that landed while this bridge's link was down — a
+        # Flush terminals that landed while this bridge's link was down — a
         # reconnect must not lose the chat's pending deliverables (the
         # platform user is waiting on an answer that already finished).
+        # The bridge's control frame handler only consumes `deliver` frames —
+        # the parked terminal is WRAPPED into one (kind=text, chat resolved
+        # from the conversation's binding; parked entries are bound
+        # conversations by construction, see _send_run_turn). Binding reads
+        # go off-loop (async task, executor hop) — a busy DB must not stall
+        # this control-frame handler.
         backlog = self._bridge_backlog
         if backlog:
-            pending = list(backlog.items())
-            backlog.clear()
-            for key, events in pending:
-                if ws.closed:
-                    for ev in events:
-                        backlog.setdefault(key, []).append(ev)
-                    break
-                logger.info("serve: flushing %d backlog events for %s to bridge %s",
-                            len(events), key, platform)
+            asyncio.ensure_future(self._flush_bridge_backlog(ws, platform))
+
+    async def _flush_bridge_backlog(self, ws, platform: str) -> None:
+        """Deliver parked terminals to a reconnected bridge (see
+        _register_bridge — called as a background task so the control-frame
+        handler doesn't await DB reads)."""
+        from core.session import conv_bindings
+        backlog = self._bridge_backlog
+        pending = list(backlog.items())
+        backlog.clear()
+        loop = asyncio.get_running_loop()
+        for key, events in pending:
+            if ws.closed:
                 for ev in events:
-                    asyncio.ensure_future(self._safe_send(ws, ev))
+                    backlog.setdefault(key, []).append(ev)
+                break
+            binding = await loop.run_in_executor(
+                None, conv_bindings.find_binding_by_session, key)
+            chat_id = str(binding["chat_id"]) if binding else ""
+            if not chat_id:
+                logger.warning("serve: backlog flush: no binding for %s — "
+                               "dropping %d event(s)", key, len(events))
+                continue
+            logger.info("serve: flushing %d backlog events for %s to bridge %s",
+                        len(events), key, platform)
+            for ev in events:
+                text = str(ev.get("text") or ev.get("message") or "")
+                if not text:
+                    logger.warning("serve: backlog flush: terminal without "
+                                   "text for %s — dropped", key)
+                    continue
+                await self._safe_send(ws, {"type": "deliver", "chat_id": chat_id,
+                                           "kind": "text", "message": text})
 
     def _bridge_backlog_add(self, session_key: str, ev: dict) -> None:
         """Queue a terminal event for a conversation whose bridge was not

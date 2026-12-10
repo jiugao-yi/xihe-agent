@@ -575,7 +575,11 @@ def _run_client_turn(repl_client, text: str, plan_mode: bool,
         try:
             final = repl_client.turn(text, on_event=renderer)
             if final is None:
-                cprint("(serve link failed — retry, or restart xihe serve)",
+                # None = link failure OR 600s timeout (the turn may still be
+                # running on serve — approvals can hold it open); both land
+                # here, neither means "restart serve".
+                cprint("(未获得回复：连接失败或超时（轮次可能仍在 serve 上运行，"
+                       "可在该会话其他端继续或等待）)",
                        Ansi.YELLOW, emit_func=emit_func)
             elif final and not renderer.streamed:
                 # Deltas streamed live when the model produced them; a final

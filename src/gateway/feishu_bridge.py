@@ -77,8 +77,39 @@ class FeishuBridge(Bridge):
             if origin and origin != self._adapter.name:
                 await self._adapter.send(chat_id, "⟲ 上下文已重置")
         elif etype == "error":
-            self._feeds.pop(chat_id, None)
+            # Settle the feed like complete does — a bare pop leaks the live
+            # flush loop (it re-edits the message forever until restart).
+            feed = self._feeds.pop(chat_id, None)
+            if feed is not None:
+                try:
+                    await feed.settle_complete()
+                except Exception:
+                    logger.warning("feishu: error-settle failed", exc_info=True)
             await super()._on_serve_event(ev)
+        elif etype == "approval_request":
+            # Feishu has no card channel — the text face IS the request
+            # (y/n/a text verdicts fold into the waiting turn via the
+            # bridge_send resolve-first path on the serve side).
+            summary = f"[{ev.get('name') or ''}] {ev.get('summary') or ''}"
+            members = ev.get("members") or []
+            if len(members) > 1:
+                lines = [f"  - {m.get('summary') or m.get('name') or '?'}"
+                         for m in members]
+                summary += f"\n共 {len(members)} 项待批（裁决作用于全部）：\n" \
+                           + "\n".join(lines)
+            await self._adapter.send(
+                chat_id, f"⚠️ 需要人工确认\n{summary}\n"
+                         "回复 y 批准本次 / n 拒绝 / a 总是允许")
+        elif etype == "clarify_request":
+            options = [str(o) for o in (ev.get("options") or [])]
+            if options:
+                numbered = "\n".join(f"{i}. {o}" for i, o in enumerate(options, 1))
+                await self._adapter.send(
+                    chat_id, f"❓ {ev.get('question') or ''}\n{numbered}\n"
+                             "（回复编号或原文）")
+            else:
+                await self._adapter.send(
+                    chat_id, f"❓ {ev.get('question') or ''}\n（请直接回复文本）")
         elif etype == "approval_resolved":
             # Text/card verdicts need a visible ack on feishu too (the
             # wecom bridge does this; without it a y-reply shows nothing
@@ -86,7 +117,10 @@ class FeishuBridge(Bridge):
             await self._adapter.send(
                 chat_id, f"✅ 审批已有结果：{ev.get('reason') or ''}")
         elif etype == "clarify_resolved":
-            await self._adapter.send(chat_id, "✅ 已收到你的回答")
+            # Only an actual answer gets the ack — timeout/interrupted
+            # resolutions must not read as "your answer was accepted".
+            if str(ev.get("status") or "answered") == "answered":
+                await self._adapter.send(chat_id, "✅ 已收到你的回答")
         else:
             await super()._on_serve_event(ev)
 

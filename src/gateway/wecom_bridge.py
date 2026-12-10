@@ -119,7 +119,14 @@ class WecomBridge(Bridge):
             if origin and origin != self._adapter.name:
                 await self._send(chat_id, "⟲ 上下文已重置")
         elif etype == "error":
-            self._feeds.pop(chat_id, None)
+            # Settle the feed like complete does — a bare pop leaks the live
+            # flush loop (it re-sends process frames forever until restart).
+            feed = self._feeds.pop(chat_id, None)
+            if feed is not None:
+                try:
+                    await feed.settle_complete()
+                except Exception:
+                    logger.warning("wecom: error-settle failed", exc_info=True)
             await super()._on_serve_event(ev)
         elif etype == "approval_request":
             await self._push_approval_card(chat_id, ev)
