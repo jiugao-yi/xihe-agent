@@ -36,6 +36,7 @@ class SessionDB:
     def __init__(self, config: Optional[dict] = None):
         self._config = config or {}
         self._db_lock = threading.RLock()
+        self._txn_depth = 0   # transaction() reentrancy (see its docstring)
         self._conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row   # named access; still sequence-indexable
         self.execute("PRAGMA journal_mode=WAL")
@@ -288,14 +289,25 @@ class SessionDB:
         """Multi-statement atomic write — lock span + commit on exit, so no
         other thread's statements interleave into the transaction. A body
         exception rolls back: partial statements must not linger on the
-        shared connection to be committed by the next unrelated commit()."""
+        shared connection to be committed by the next unrelated commit().
+
+        REENTRANT: store functions may nest (e.g. switch_session_for_rollback
+        wraps truncate_messages_from). sqlite3 has ONE implicit transaction
+        per connection — a nested commit() would land the outer body's
+        partial writes mid-body. Depth counting defers commit/rollback to
+        the OUTERMOST exit; an inner exception rolls back at the top."""
         with self._db_lock:
+            self._txn_depth += 1
             try:
                 yield
-                self._conn.commit()
+                if self._txn_depth == 1:
+                    self._conn.commit()
             except BaseException:
-                self._conn.rollback()
+                if self._txn_depth == 1:
+                    self._conn.rollback()
                 raise
+            finally:
+                self._txn_depth -= 1
 
     def _init_fts(self) -> None:
         """Create FTS5 virtual table and triggers for auto-sync.

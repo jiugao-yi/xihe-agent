@@ -253,49 +253,59 @@ def switch_session_for_rollback(session_key: str, from_id: str) -> int:
     if target_session_id == entry.session_id:
         return message_store.truncate_messages_from(session_key, entry.session_id, from_id)
 
-    # Find all rounds newer than target (to delete)
-    newer_rounds = get_db().execute(
-        "SELECT session_id FROM reset_marks "
-        "WHERE session_key = ? AND created_at > ("
-        "  SELECT created_at FROM reset_marks WHERE session_id = ?"
-        ") ORDER BY created_at DESC",
-        (session_key, target_session_id),
-    ).fetchall()
-    newer_session_ids = [r["session_id"] for r in newer_rounds]
-
-    # Delete messages from newer rounds
-    deleted_count = 0
-    if newer_session_ids:
-        ph = ",".join("?" * len(newer_session_ids))
-        dead = get_db().execute(
-            f"SELECT id FROM messages WHERE session_id IN ({ph})",
-            newer_session_ids,
+    # Multi-round rollback: rounds sweep + round switch + final truncate form
+    # ONE destructive write — a mid-body failure must not leave partial
+    # deletes uncommitted on the shared connection (the next unrelated
+    # commit() would land them). truncate_messages_from opens its own
+    # transaction; SessionDB.transaction() is depth-counted reentrant, so
+    # the nested exit defers commit to THIS outer exit.
+    db = get_db()
+    with db.transaction():
+        # Find all rounds newer than target (to delete)
+        newer_rounds = db.execute(
+            "SELECT session_id FROM reset_marks "
+            "WHERE session_key = ? AND created_at > ("
+            "  SELECT created_at FROM reset_marks WHERE session_id = ?"
+            ") ORDER BY created_at DESC",
+            (session_key, target_session_id),
         ).fetchall()
-        if dead:
-            dead_ids = [d["id"] for d in dead]
-            ph2 = ",".join("?" * len(dead_ids))
-            get_db().execute(f"DELETE FROM messages WHERE id IN ({ph2})", dead_ids)
-            message_store.delete_meta(dead_ids)
-            # Clean up compactions whose anchors reference deleted messages
-            dead_set = set(dead_ids)
-            for comp in message_store.compactions_for_session_key(session_key):
-                if (comp["session_id"] in newer_session_ids
-                        or comp["head_end_id"] in dead_set
-                        or comp["tail_start_id"] in dead_set):
-                    message_store.delete_compaction(comp["id"])
-            deleted_count += len(dead_ids)
+        newer_session_ids = [r["session_id"] for r in newer_rounds]
 
-    # Delete reset_marks for newer rounds
-    if newer_session_ids:
-        ph = ",".join("?" * len(newer_session_ids))
-        get_db().execute(f"DELETE FROM reset_marks WHERE session_id IN ({ph})", newer_session_ids)
+        # Delete messages from newer rounds
+        deleted_count = 0
+        if newer_session_ids:
+            ph = ",".join("?" * len(newer_session_ids))
+            dead = db.execute(
+                f"SELECT id FROM messages WHERE session_id IN ({ph})",
+                newer_session_ids,
+            ).fetchall()
+            if dead:
+                dead_ids = [d["id"] for d in dead]
+                ph2 = ",".join("?" * len(dead_ids))
+                db.execute(f"DELETE FROM messages WHERE id IN ({ph2})", dead_ids)
+                message_store.delete_meta(dead_ids)
+                # Clean up compactions whose anchors reference deleted messages
+                dead_set = set(dead_ids)
+                for comp in message_store.compactions_for_session_key(session_key):
+                    if (comp["session_id"] in newer_session_ids
+                            or comp["head_end_id"] in dead_set
+                            or comp["tail_start_id"] in dead_set):
+                        message_store.delete_compaction(comp["id"])
+                deleted_count += len(dead_ids)
 
-    # Switch to target session
-    entry.session_id = target_session_id
-    _save_entry(entry)
+        # Delete reset_marks for newer rounds
+        if newer_session_ids:
+            ph = ",".join("?" * len(newer_session_ids))
+            db.execute(f"DELETE FROM reset_marks WHERE session_id IN ({ph})",
+                       newer_session_ids)
 
-    # Delete target session's messages after from_id
-    deleted = message_store.truncate_messages_from(session_key, target_session_id, from_id)
+        # Switch to target session
+        entry.session_id = target_session_id
+        _save_entry(entry)
+
+        # Delete target session's messages after from_id
+        deleted = message_store.truncate_messages_from(
+            session_key, target_session_id, from_id)
     return deleted_count + deleted
 
 

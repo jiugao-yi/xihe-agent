@@ -73,29 +73,33 @@ def truncate_messages_from(session_key: str, session_id: str,
         return 0
     dead_ids = [d["id"] for d in dead]
     affected_session_ids = {d["session_id"] for d in dead}
-    ph = ",".join("?" * len(dead_ids))
-    cur = db.execute(
-        f"DELETE FROM messages WHERE id IN ({ph})", dead_ids)
-    delete_meta(dead_ids)
-    # Compactions anchored inside the deleted span are invalid (their view
-    # would slice at missing rows) — drop them; load_context_messages on a
-    # full view just returns the truncated history. Only check compactions
-    # for the session_ids whose messages were actually deleted.
-    dead_set = set(dead_ids)
-    for comp in compactions_for_session_key(session_key):
-        if (comp["session_id"] in affected_session_ids
-                and (comp["head_end_id"] in dead_set
-                     or comp["tail_start_id"] in dead_set)):
-            delete_compaction(comp["id"])
-    # Timing traces of the deleted turns go with them (a regenerated turn
-    # re-records under a NEW turn_id — stale rows here would point at
-    # deleted messages). Any turn touched by the cut is swept whole.
-    dead_turns = {d["turn_id"] for d in dead if d["turn_id"]}
-    if dead_turns:
-        pht = ",".join("?" * len(dead_turns))
-        db.execute(
-            f"DELETE FROM turn_traces WHERE turn_id IN ({pht})", list(dead_turns))
-    db.commit()
+    # Multi-statement destructive write: one transaction, or a mid-body
+    # failure leaves partial DELETEs uncommitted on the shared connection
+    # (the next unrelated commit() would land them).
+    with db.transaction():
+        ph = ",".join("?" * len(dead_ids))
+        cur = db.execute(
+            f"DELETE FROM messages WHERE id IN ({ph})", dead_ids)
+        delete_meta(dead_ids)
+        # Compactions anchored inside the deleted span are invalid (their view
+        # would slice at missing rows) — drop them; load_context_messages on a
+        # full view just returns the truncated history. Only check compactions
+        # for the session_ids whose messages were actually deleted.
+        dead_set = set(dead_ids)
+        for comp in compactions_for_session_key(session_key):
+            if (comp["session_id"] in affected_session_ids
+                    and (comp["head_end_id"] in dead_set
+                         or comp["tail_start_id"] in dead_set)):
+                delete_compaction(comp["id"])
+        # Timing traces of the deleted turns go with them (a regenerated turn
+        # re-records under a NEW turn_id — stale rows here would point at
+        # deleted messages). Any turn touched by the cut is swept whole.
+        dead_turns = {d["turn_id"] for d in dead if d["turn_id"]}
+        if dead_turns:
+            pht = ",".join("?" * len(dead_turns))
+            db.execute(
+                f"DELETE FROM turn_traces WHERE turn_id IN ({pht})",
+                list(dead_turns))
     return cur.rowcount
 
 
@@ -187,9 +191,11 @@ def load_context_messages(session_id: str) -> list[dict]:
                        "(session %s) — dropping, full view returned",
                        comp["id"], session_id)
         delete_compaction(comp["id"])
+        get_db().commit()
         return rows
     if tail_start <= head_end:
         delete_compaction(comp["id"])
+        get_db().commit()
         return rows
     summary = {"role": comp["summary_role"], "content": comp["summary"],
                "_compaction": True}
@@ -461,8 +467,10 @@ def compactions_for_session_key(session_key: str) -> list[dict]:
 
 
 def delete_compaction(compaction_id: str) -> None:
+    """Commit-free deletion (caller owns the commit timing) — same contract
+    as delete_meta. The read-path caller (load_context_messages) commits
+    itself; transactional callers fold it into their own unit."""
     get_db().execute("DELETE FROM compactions WHERE id = ?", (compaction_id,))
-    get_db().commit()
 
 
 def delete_meta(message_ids: list[str]) -> None:

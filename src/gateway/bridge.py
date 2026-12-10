@@ -251,14 +251,26 @@ class Bridge:
         """A command frame to serve's CONTROL channel. Waits for that link
         (bounded — an indefinitely-down serve must not accumulate unbounded
         pending coroutines per inbound platform message). Returns False when
-        the link never came up; the caller replies not-ready to the user."""
+        the link never came up or the send failed; the caller replies
+        not-ready to the user — a message must NEVER vanish silently."""
         try:
             await asyncio.wait_for(self._connected.wait(), timeout=30)
         except asyncio.TimeoutError:
             logger.warning("bridge %s: serve control link down 30s — %s dropped",
                            self.name, cmd.get("type"))
             return False
-        await self._control_ws.send_str(json.dumps(cmd, ensure_ascii=False))
+        # _connected tracks the STREAM link; the control link can be half-dead
+        # independently (serve restart window) — a send on it raises, which
+        # used to escape to the ensure_future caller and vanish with no reply
+        # and no log. Send failures are the same "not ready" outcome as the
+        # timeout: surfaced to the user, never silent.
+        try:
+            await self._control_ws.send_str(json.dumps(cmd, ensure_ascii=False))
+        except Exception:
+            logger.warning("bridge %s: control send failed (%s) — serve link "
+                           "mid-restart?", self.name, cmd.get("type"),
+                           exc_info=True)
+            return False
         return True
 
     async def _resolve_session_key(self, event) -> "str | None":
@@ -295,6 +307,20 @@ class Bridge:
         chat_id semantics, only the opaque conversation key (chat_id rides
         the /command body only so /bind can bind it). Media rides the text
         (the agent's attachment pipeline handles it)."""
+        try:
+            await self._on_platform_message_inner(event)
+        except Exception:
+            # This runs via ensure_future — an escaped exception would die
+            # unobserved: no reply, no log, the message silently vanishes.
+            logger.exception("bridge %s: inbound message handling failed",
+                             self.name)
+            try:
+                await self._send_to_chat(
+                    event.chat_id, "⚠️ 消息处理异常，请稍后重试")
+            except Exception:
+                pass
+
+    async def _on_platform_message_inner(self, event) -> None:
         session_key = await self._resolve_session_key(event)
         if not session_key:
             return
@@ -339,16 +365,21 @@ class Bridge:
     async def _send_control(self, event, kind: str) -> bool:
         """Out-of-band control (interrupt) routed to the hub — the hub owns
         the turn, so the interrupt decision lives there. Returns True when a
-        control frame was actually sent."""
+        control frame was actually sent; a lost interrupt is TOLD to the user
+        (they asked to stop, silence would mean "it stopped")."""
         session_key = await self._resolve_session_key(event)
         if not session_key:
             return False
-        return await self._send_to_serve({
+        ok = await self._send_to_serve({
             "type": "bridge_" + kind,
             "bridge": self.name,
             "session_key": session_key,
             "text": event.text or "",
         })
+        if not ok:
+            await self._send_to_chat(
+                event.chat_id, "⚠️ 中断指令未送达（serve 链路中断），任务可能仍在运行")
+        return ok
 
     def _create_conversation(self) -> str | None:
         """POST /convs on the hub — returns the server-issued session_key.
@@ -491,13 +522,20 @@ class Bridge:
             return
         if kind == "approval":
             await self._flip_approval_card(event_req_id, task_id, event_key)
-            await self._send_to_serve(approve_frame(
-                session_key, card_id,
-                approved=event_key == "y", always=event_key == "a"))
+            if not await self._send_to_serve(approve_frame(
+                    session_key, card_id,
+                    approved=event_key == "y", always=event_key == "a")):
+                # The verdict frame didn't reach serve: the pending approval
+                # will time out fail-closed (deny). Say so — the user already
+                # saw the card flip, silence would read as "approved".
+                await self._send_to_chat(
+                    chat_id, "⚠️ 裁决未送达（serve 链路中断），审批将按超时拒绝处理")
         elif kind == "clarify":
-            await self._send_to_serve(clarify_frame(
-                session_key, card_id,
-                self._clarify_answer(card_id, selected_ids, event_key)))
+            if not await self._send_to_serve(clarify_frame(
+                    session_key, card_id,
+                    self._clarify_answer(card_id, selected_ids, event_key))):
+                await self._send_to_chat(
+                    chat_id, "⚠️ 答案未送达（serve 链路中断），请稍后重试")
 
     async def _flip_approval_card(self, event_req_id: str, task_id: str,
                                   event_key: str) -> None:

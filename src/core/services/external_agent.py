@@ -358,9 +358,18 @@ class CodexDriver(_SweptDriver):
 
     def __init__(self):
         super().__init__()
+        # Per-session turn mutex — see ClaudeDriver._turn_locks rationale
+        # (wave dispatch may run same-batch calls concurrently; the shared
+        # _resume_ids entry for (engine, session_key) is not concurrent-safe).
+        self._turn_locks: Dict[str, threading.Lock] = {}
 
     def run_turn(self, session_key: str, prompt: str, spec: TurnSpec,
                  on_event: Callable[[dict], None]) -> ExternalAgentResult:
+        with self._turn_locks.setdefault(session_key, threading.Lock()):
+            return self._run_turn(session_key, prompt, spec, on_event)
+
+    def _run_turn(self, session_key: str, prompt: str, spec: TurnSpec,
+                  on_event: Callable[[dict], None]) -> ExternalAgentResult:
         self._maybe_sweep()
         # Lazy import keeps this module importable without the tools package
         # (and is_interrupted resolves the agent bound around tool dispatch).
@@ -656,9 +665,21 @@ class ClaudeDriver(_SweptDriver):
         super().__init__()
         self._sessions: Dict[str, _ClaudeSession] = {}
         self._map_lock = threading.Lock()
+        # Per-session turn mutex: the wave dispatcher runs same-batch tool
+        # calls concurrently (trust mode), but one _ClaudeSession is a single
+        # stdin/stdout pipe pair — two concurrent run_turns would interleave
+        # frames and cross-corrupt both turns.
+        self._turn_locks: Dict[str, threading.Lock] = {}
 
     def run_turn(self, session_key: str, prompt: str, spec: TurnSpec,
                  on_event: Callable[[dict], None]) -> ExternalAgentResult:
+        with self._map_lock:
+            lock = self._turn_locks.setdefault(session_key, threading.Lock())
+        with lock:
+            return self._run_turn(session_key, prompt, spec, on_event)
+
+    def _run_turn(self, session_key: str, prompt: str, spec: TurnSpec,
+                  on_event: Callable[[dict], None]) -> ExternalAgentResult:
         self._maybe_sweep()
         # Lazy import keeps this module importable without the tools package
         # (and is_interrupted resolves the agent bound around tool dispatch).

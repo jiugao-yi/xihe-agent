@@ -709,6 +709,10 @@ class ChatMixin:
                                   "reset": bool(result["new_id"])})
 
     async def delete_session(self, request):
+        """DELETE /convs/{conv} — held under the conversation's turn lock for
+        the whole delete (deleting under a live turn corrupts its history
+        rewrite, same rule as truncate; HOLDING beats a check-then-act guard —
+        the check alone leaves a dispatch-between-check-and-delete window)."""
         conv_id = request.match_info["conv"]
 
         def work():
@@ -718,7 +722,13 @@ class ChatMixin:
                     "deleted": bool(deleted)}
 
         loop = asyncio.get_running_loop()
-        return web.json_response(await loop.run_in_executor(None, work))
+        # 409 first (cheap), then the hold spans the executor hop
+        if self._conv_turn_lock(conv_id).locked():
+            return web.json_response({"ok": False, "reason": "turn in progress"},
+                                     status=409)
+        async with self._conv_turn_lock(conv_id):
+            return web.json_response(
+                await loop.run_in_executor(None, work))
 
     async def truncate_conv(self, request):
         """Roll a conversation back: delete the given user row and everything
@@ -735,7 +745,10 @@ class ChatMixin:
         if not from_id:
             return web.json_response({"ok": False, "reason": "from_msg_id required"},
                                      status=400)
-        if self._turn_lock(conv_id).locked():
+        # conv_id here IS the session_key (every client addresses conversations
+        # key-direct) — same lock family as _handle_send, or the 409 guard and
+        # the hold below guard a DIFFERENT lock than the turn actually takes.
+        if self._conv_turn_lock(conv_id).locked():
             return web.json_response({"ok": False, "reason": "turn in progress"},
                                      status=409)
 
@@ -749,7 +762,7 @@ class ChatMixin:
         # the loop). Returns 0 for: unknown session OR known session but
         # from_id not found. Both cases surface as 404 "message not found".
         loop = asyncio.get_running_loop()
-        async with self._turn_lock(conv_id):
+        async with self._conv_turn_lock(conv_id):
             deleted = await loop.run_in_executor(None, work)
         if deleted == 0:
             return web.json_response({"ok": False, "reason": "message not found"},

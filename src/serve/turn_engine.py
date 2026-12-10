@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 # the browser process longer than the old 15s window without the socket
 # being torn down at all.
 _GRACE_SECONDS = 60
+# Per-frame send timeout on subscriber sockets: one stalled consumer (zero
+# TCP window) must not backpressure the shared event loop.
+_SEND_TIMEOUT_S = 10
 
 
 async def _serve_ws_router(app, ws):
@@ -198,12 +201,19 @@ class TurnEngineMixin:
         # Replay the events the caller hasn't seen (A-only delivery: attach
         # mid-turn/reconnect resumes from last_seq instead of refetching the
         # transcript — the user row, thinking and partial reply all arrive as
-        # replayed events, in order).
+        # replayed events, in order). A failed send stops the replay AND
+        # unsubscribes: the client just added above is undeliverable (gone or
+        # stalled) — continuing would burn up to N×timeout on a dead socket.
         last_seq = int(cmd.get("last_seq") or 0)
         replayed = 0
         if key:
             for ev in self._replay_since(key, last_seq):
-                await self._safe_send(ws, ev)
+                if not await self._safe_send(ws, ev):
+                    self._drop_subscriber(ws)
+                    logger.warning("serve: replay to stalled subscriber "
+                                   "aborted (key=%s, after seq=%d)",
+                                   key, last_seq)
+                    return False
                 replayed += 1
         if conv_id or key:
             await self._safe_send(ws, {"type": "attached", "conv": conv_id,
@@ -242,7 +252,11 @@ class TurnEngineMixin:
                 if not subs:
                     self._subscribers.pop(session_key, None)
                 continue
-            await self._safe_send(sock, item)
+            if not await self._safe_send(sock, item):
+                # undeliverable (gone or stalled) — stop streaming to it
+                subs.discard(sock)
+                if not subs:
+                    self._subscribers.pop(session_key, None)
 
     def _next_seq(self, session_key: str) -> int:
         with self._seq_lock:
@@ -295,15 +309,17 @@ class TurnEngineMixin:
                 self._subscribers.pop(key, None)
 
     async def _safe_send(self, ws, obj) -> bool:
-        """Send a JSON frame. Returns False if the client is gone, so the caller
-        can stop streaming instead of pushing to a dead socket."""
+        """Send a JSON frame. Returns False if the client is gone (or too slow
+        to drain — a stalled TCP window would otherwise backpressure the ONE
+        event loop every conversation shares), so the caller can stop
+        streaming instead of pushing to a dead socket."""
         try:
             if ws.closed:
                 return False
-            await ws.send_json(obj)
+            await asyncio.wait_for(ws.send_json(obj), timeout=_SEND_TIMEOUT_S)
             return True
         except Exception as e:
-            logger.debug("serve ws send failed: %s", e)
+            logger.debug("serve ws send failed/timeout: %s", e)
             return False
 
     # ---- the send pipeline (one turn per `send` control frame) ----------
