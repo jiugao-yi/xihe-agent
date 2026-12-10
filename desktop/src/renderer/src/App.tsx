@@ -230,6 +230,15 @@ export default function App() {
                 )}
                 {activeWs ? (
                   <button
+                    onClick={(e) => { e.stopPropagation(); setWsPickerOpen((v) => !v) }}
+                    title={`${activeWs.name} — ${activeWs.workdir}（点击调整工作空间）`}
+                    className="flex max-w-[12rem] items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-ink-3 transition hover:bg-elevated hover:text-ink"
+                  >
+                    <span className="truncate">{activeWs.name}</span>
+                  </button>
+                ) : null}
+                {activeWs ? (
+                  <button
                     onClick={() =>
                       inWorkbench
                         ? setTreeCollapsed((v) => !v)
@@ -276,15 +285,21 @@ export default function App() {
                         onClick={() => {
                           if (activeConvId) {
                             bindConversationWorkspace(activeConvId, w.id)
-                            void setLayoutMode('workbench')
+                            if (w.id !== boundWsId) void setLayoutMode('workbench')
                           }
                           setWsPickerOpen(false)
                         }}
-                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-app"
+                        className={cn(
+                          'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-app',
+                          w.id === boundWsId && 'bg-app',
+                        )}
                       >
-                        <FolderTree className="h-3.5 w-3.5 shrink-0 text-ink-4" />
+                        <FolderTree className={cn('h-3.5 w-3.5 shrink-0', w.id === boundWsId ? 'text-brand' : 'text-ink-4')} />
                         <span className="min-w-0 flex-1 truncate text-xs text-ink-2">{w.name}</span>
                         <span className="min-w-0 max-w-[45%] truncate text-[10px] text-ink-5">{w.workdir}</span>
+                        {w.id === boundWsId && (
+                          <span className="shrink-0 text-[10px] text-brand">当前</span>
+                        )}
                       </button>
                     ))}
                     {activeWs && (
