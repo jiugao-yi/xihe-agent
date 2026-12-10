@@ -476,20 +476,48 @@ export const useStore = create<DesktopState>()((set, get) => {
     const ops = deltaBuf.get(convId)
     if (ops) ops.push(op)
     else deltaBuf.set(convId, [op])
+    if (hiddenDeltaPause && get().activeTab === 'chat') {
+      hiddenDeltaPause = false   // tab visible again — resume flushing
+    }
     scheduleDeltaFlush()
   }
 
+  // Set while the chat tab is hidden and deltas stay parked (no timer
+  // spinning). The next delta event OR the next visible-tab interaction
+  // reschedules the flush.
+  let hiddenDeltaPause = false
+
+  // convId → last cross-endpoint turn_start's turn_id. Dedupes the
+  // optimistic user-row echo by TURN IDENTITY (text equality swallows
+  // identical consecutive messages from other endpoints).
+  const seenTurnStarts = new Map<string, string>()
+
   function scheduleDeltaFlush() {
     if (deltaTimer) return
+    // Hidden tab: park instead of scheduling (and no 200ms self-loop —
+    // complete/error force-flush, and bufferDelta reschedules once the
+    // tab is visible again).
+    if (get().activeTab !== 'chat') {
+      hiddenDeltaPause = true
+      return
+    }
+    hiddenDeltaPause = false
     deltaTimer = setTimeout(() => {
       deltaTimer = null
       if (deltaBuf.size === 0) return
       if (get().activeTab !== 'chat') {
-        setTimeout(scheduleDeltaFlush, 200)
+        hiddenDeltaPause = true
         return
       }
       flushDeltas()
     }, 50)
+  }
+
+  function resumeDeltaFlushIfParked() {
+    if (hiddenDeltaPause && get().activeTab === 'chat') {
+      hiddenDeltaPause = false
+      scheduleDeltaFlush()
+    }
   }
 
   /** Apply every conv's buffered delta ops as one message patch + one set. */
@@ -647,12 +675,14 @@ export const useStore = create<DesktopState>()((set, get) => {
         set((s) => ({ convSessionKeys: { ...s.convSessionKeys, [e.session_key]: e.session_key } }))
       // Cross-endpoint turn (bridge/CLI initiated): render the triggering
       // user message from the frame. The SENDING endpoint already appended
-      // it optimistically — dedupe on last-user-row text match.
+      // it optimistically — dedupe by the turn's identity: text-equality
+      // alone would swallow two IDENTICAL consecutive messages from another
+      // endpoint (same text, different turn).
       const t = e as { text?: string; attachments?: { name: string; path: string; size?: number; desc?: string }[]; origin?: string }
       if (t.text && t.origin !== 'desktop' && get().serveConnected) {
-        const list = get().sessions[conv] ?? []
-        const lastUser = [...list].reverse().find((m) => m.role === 'user')
-        if (t.text && (list.length === 0 || !lastUser || lastUser.content !== t.text)) {
+        const seenTurn = seenTurnStarts.get(conv)
+        seenTurnStarts.set(conv, e.turn_id)
+        if (seenTurn !== e.turn_id) {
           const msg: Message = {
             id: uid(), role: 'user', content: t.text,
             ts: new Date().toISOString(),
@@ -799,6 +829,12 @@ export const useStore = create<DesktopState>()((set, get) => {
       // coming, so force-refetch to replace the stale bubble with the
       // persisted reply (refetchConv's normal guard would skip it). Without a
       // pending bubble the resync refetch already covers staleness.
+      // `missed` = our last_seq fell behind the replay ring's reach
+      // (long disconnect): the missed events (settled turns, resets) can't
+      // be reconstructed by replay — refetch the transcript regardless.
+      if (e.missed) {
+        void refetchConv(e.session_key, true)
+      }
       if (!e.running && !localInflight.has(e.session_key)) {
         const live = (get().sessions[e.session_key] ?? []).some(
           (m) => m.role === 'assistant' && m.pending
@@ -1729,8 +1765,12 @@ export const useStore = create<DesktopState>()((set, get) => {
 
     setTab: (tab) => {
       set({ activeTab: tab })
-      // Returning to the chat tab: catch up any deltas buffered while hidden.
-      if (tab === 'chat') flushDeltas()
+      // Returning to the chat tab: catch up any deltas buffered while hidden
+      // (they were parked, not timer-spun).
+      if (tab === 'chat') {
+        hiddenDeltaPause = false
+        flushDeltas()
+      }
     },
 
     // Opening (by click or auto) re-arms auto-open; closing mutes it for the

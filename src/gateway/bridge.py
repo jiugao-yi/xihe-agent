@@ -531,9 +531,13 @@ class Bridge:
                 await self._send_to_chat(
                     chat_id, "⚠️ 裁决未送达（serve 链路中断），审批将按超时拒绝处理")
         elif kind == "clarify":
+            answer = self._clarify_answer(card_id, selected_ids, event_key)
+            if answer is None:
+                await self._send_to_chat(
+                    chat_id, "⚠️ 这张澄清卡已失效（桥重启过），请直接回复文字作答")
+                return
             if not await self._send_to_serve(clarify_frame(
-                    session_key, card_id,
-                    self._clarify_answer(card_id, selected_ids, event_key))):
+                    session_key, card_id, answer)):
                 await self._send_to_chat(
                     chat_id, "⚠️ 答案未送达（serve 链路中断），请稍后重试")
 
@@ -557,11 +561,21 @@ class Bridge:
                          exc_info=True)
 
     def _clarify_answer(self, card_id: str, selected_ids: list,
-                        event_key: str) -> str:
+                        event_key: str) -> "str | None":
         """Map the card's option ids (o1/o2/…) back to the option TEXTS the
-        model reads. Unknown ids (free-text submit) pass through as-is."""
+        model reads. Unknown ids (free-text submit) pass through as-is.
+
+        None = cannot answer meaningfully: the option table is gone (bridge
+        restarted — it lived only in memory) AND the click is a control key
+        ("submit"), not free text. Submitting that literal as the answer
+        would feed the model garbage; the caller tells the user instead."""
         options = self._clarify_options.pop(card_id, None)
         ids = [str(i) for i in (selected_ids or []) if str(i).strip()]
+        if not options and not ids:
+            if str(event_key or "").lower() in ("submit", "ok", "confirm",
+                                                "确定", "提交"):
+                return None
+            return event_key or ""
         if not options or not ids:
             return event_key or ""
         out = []

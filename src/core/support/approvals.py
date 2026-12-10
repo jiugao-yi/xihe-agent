@@ -367,6 +367,9 @@ _SESSION_RULES: dict[str, set] = {}
 _hydrated: set[str] = set()  # 已查过盘的 session_key（含无文件/全过期的）
 _MEMORY_ROOT: Path | None = None  # tests 重定向用；None → AGENT_HOME/approvals
 _swept = False  # 每进程一次的过期文件清扫标记
+# 落盘互斥：并行 always 批准（wave 里不同桶的组卡同点）会并发写同一
+# <key>.json.tmp 再 replace——互截断后半截 JSON 可能落盘。
+_persist_lock = threading.Lock()
 
 
 def _memory_days(approvals_cfg: dict) -> int:
@@ -437,9 +440,11 @@ def _save_session(session_key: str) -> None:
     path = _memory_file(session_key)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.parent / (path.name + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        with _persist_lock:
+            tmp = path.parent / (path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False),
+                           encoding="utf-8")
+            os.replace(tmp, path)
     except OSError:
         logger.warning("approval memory persist failed (key=%s)", session_key)
 

@@ -482,9 +482,15 @@ class WeComAdapter(BasePlatformAdapter):
                     result.degraded = True
                     return result
                 return SendResult(success=False, error=f"errcode={errcode}")
-            # Track finished streams to prevent duplicate sends
+            # Track finished streams to prevent duplicate sends. Bounded:
+            # the bridge is a months-long process and every finished stream
+            # leaks one id otherwise (same eviction policy as _reply_req_ids).
             if finish and reply_req_id:
-                self._finished_stream_req_ids.add(reply_req_id)
+                finished = self._finished_stream_req_ids
+                finished.add(reply_req_id)
+                if len(finished) > DEDUP_MAX:
+                    for rid in list(finished)[:len(finished) - _DEDUP_MAX]:
+                        finished.discard(rid)
             return SendResult(success=True)
         except asyncio.TimeoutError:
             return SendResult(success=False, error="Timeout")

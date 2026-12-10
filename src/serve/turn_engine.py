@@ -219,10 +219,23 @@ class TurnEngineMixin:
                     return False
                 replayed += 1
         if conv_id or key:
-            await self._safe_send(ws, {"type": "attached", "conv": conv_id,
-                                       "session_key": key,
-                                       "running": adopted,
-                                       "seq": self._event_seqs.get(key, 0)})
+            # `missed` = the caller's last_seq is BEHOND the ring's reach
+            # (eviction by the 400-cap / the 600s sweep): replay can't
+            # reconstruct what happened — attached clients force a
+            # transcript refetch instead of silently rendering stale views.
+            with self._seq_lock:
+                ring = self._event_rings.get(key) or []
+                gap = bool(key and last_seq > 0 and ring
+                           and last_seq < ring[0][0] - 1)
+                gap = gap or bool(key and last_seq > 0 and not ring
+                                  and last_seq < self._event_seqs.get(key, 0))
+            await self._safe_send(ws, {
+                "type": "attached", "conv": conv_id,
+                "session_key": key,
+                "running": adopted,
+                "seq": self._event_seqs.get(key, 0),
+                "missed": gap,
+            })
         if replayed:
             logger.info("serve: replayed %d events to reattach (key=%s, after seq=%d)",
                         replayed, key, last_seq)
@@ -508,16 +521,22 @@ class TurnEngineMixin:
         """Agent construction can raise (e.g. openai>=2 refuses
         OpenAI(api_key="") at __init__) — that must reach the client as an
         error event, not die inside the fire-and-forget turn task and leave
-        the desktop waiting on turn_start forever."""
+        the desktop waiting on turn_start forever. The terminal goes through
+        the SAME fanout as a normal turn end: turn_start was already fanned
+        (subscribe, ring) — direct-sending only the sender would leave every
+        OTHER subscriber and the replay ring waiting on a turn that will
+        never produce a terminal."""
         logger.exception("serve: agent creation failed (conv=%s)",
                          frame.conv_id)
         no_key = not self.config.get("api_key")
         msg = ("api_key 未配置：请在桌面「设置」页填写模型连接并保存，然后点击「重启 xihe」"
                if no_key else f"创建 agent 失败：{exc}")
-        await self._safe_send(ws, {
+        terminal = {
             "type": "error", "turn_id": frame.turn_id,
             "session_key": frame.session_key, "message": msg,
-            "code": "api_key_missing" if no_key else "agent_create_failed"})
+            "code": "api_key_missing" if no_key else "agent_create_failed"}
+        await self._fanout(frame.session_key, terminal)
+        await self._safe_send(ws, terminal)
 
     async def _send_run_turn(self, frame: "_SendFrame", runner,
                              emitter: "Emitter"):

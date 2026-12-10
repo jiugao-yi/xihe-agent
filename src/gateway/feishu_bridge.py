@@ -19,12 +19,26 @@ class FeishuBridge(Bridge):
         self._feeds = {}       # chat_id → TurnFeed (the active turn's renderer)
 
     async def _on_serve_event(self, ev: dict) -> None:
+        if ev.get("replay"):
+            # Settled-turn replay is history — rendering it would re-settle
+            # feeds and double-deliver old replies (same rule as wecom).
+            return
         etype = ev.get("type")
         chat_id = self._chat_for_event(ev)
         if not chat_id:
             return
         if etype == "turn_start":
             from gateway.turn_feed import TurnFeed
+            # Replace NOT overwrite (same rationale as wecom): settle the
+            # superseded feed or its complete settles the NEW one and its
+            # task leaks.
+            old = self._feeds.pop(chat_id, None)
+            if old is not None:
+                try:
+                    await old.settle_complete()
+                except Exception:
+                    logger.warning("feishu: superseded feed settle failed",
+                                   exc_info=True)
             feed = TurnFeed(self._adapter, chat_id)
             self._feeds[chat_id] = feed
             feed.start()
@@ -65,6 +79,14 @@ class FeishuBridge(Bridge):
         elif etype == "error":
             self._feeds.pop(chat_id, None)
             await super()._on_serve_event(ev)
+        elif etype == "approval_resolved":
+            # Text/card verdicts need a visible ack on feishu too (the
+            # wecom bridge does this; without it a y-reply shows nothing
+            # until the turn's own reply arrives).
+            await self._adapter.send(
+                chat_id, f"✅ 审批已有结果：{ev.get('reason') or ''}")
+        elif etype == "clarify_resolved":
+            await self._adapter.send(chat_id, "✅ 已收到你的回答")
         else:
             await super()._on_serve_event(ev)
 

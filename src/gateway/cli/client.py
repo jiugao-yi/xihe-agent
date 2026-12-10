@@ -336,11 +336,26 @@ class ReplClient:
     def turn(self, text: str, on_event=None, plan: bool = False) -> "str | None":
         """Run one turn; blocks until its terminal. on_event(ev) mirrors
         _Renderer.on_event for live rendering. plan=True starts a read-only
-        planning turn (serve auto-launches execution on plan approval)."""
+        planning turn (serve auto-launches execution on plan approval).
+
+        The 600s timeout CANCELS the _turn task (its finally clears the
+        sink — an abandoned coroutine would otherwise await a queue nobody
+        fills, forever). A timeout is NOT a link failure: the turn keeps
+        running on serve (approvals can hold a turn open for a long while)
+        — tell the user that, don't print a misleading "link failed"."""
         fut = asyncio.run_coroutine_threadsafe(
             self._turn(text, on_event, plan), self._loop)
         try:
             return fut.result(timeout=600)
+        except asyncio.TimeoutError:
+            fut.cancel()
+            try:
+                fut.result(timeout=5)
+            except Exception:
+                pass
+            logger.warning("client turn timed out after 600s (turn may still "
+                           "run on serve; approve/deny there or /stop)")
+            return None
         except Exception as e:
             logger.warning("client turn failed: %s", e)
             return None

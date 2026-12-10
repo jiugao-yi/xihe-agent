@@ -948,7 +948,10 @@ def run_chat(args):
         finally:
             repl_client.close()
         if final is None:
-            print("(serve link failed — retry)", file=sys.stderr)
+            # None = link failure OR 600s timeout (turn may still be running
+            # on serve — approvals can hold it open); both land here.
+            print("(未获得回复：连接失败或超时（轮次可能仍在 serve 上运行）— retry)",
+                  file=sys.stderr)
             return 1
         cprint()
         return 0

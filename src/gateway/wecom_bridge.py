@@ -67,6 +67,18 @@ class WecomBridge(Bridge):
             # 降级一条纯文本，一条回复刷成 N 条气泡。飞书类 edit 传输不受此限。
             live = (origin == self._adapter.name
                     or hasattr(self._adapter, "edit_message"))
+            # Replace NOT overwrite: a same-chat turn_start under a live
+            # feed (e.g. /bind re-pointed the chat mid-turn) must settle
+            # the old feed first — a bare assignment leaks its task and its
+            # complete would settle the NEW feed instead (wrong timeline,
+            # process frames keep streaming to a dead stream_id).
+            old = self._feeds.pop(chat_id, None)
+            if old is not None:
+                try:
+                    await old.settle_complete()
+                except Exception:
+                    logger.warning("bridge %s: superseded feed settle failed",
+                                   self.name, exc_info=True)
             feed = TurnFeed(self._adapter, chat_id, reply, live=live)
             self._feeds[chat_id] = feed
             feed.start()

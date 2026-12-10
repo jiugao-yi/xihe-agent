@@ -14,7 +14,7 @@ export interface TurnUsage {
 export type ServeEventBase = { seq?: number }
 export type ServeEvent =
   | { type: 'hello'; version: string; channel: 'stream' | 'control'; model?: string; capabilities?: string[] }
-  | { type: 'attached'; session_key: string; running: boolean }
+  | { type: 'attached'; session_key: string; running: boolean; missed?: boolean }
   /** 定时任务结果推送（DesktopChannel）：投递目标会话 + 文本（[定时任务: …] 前缀） */
   | { type: 'cron_result'; session_key: string; text: string }
   /** agent 主动媒体投递（send_image/send_file 落库后的推送） */
