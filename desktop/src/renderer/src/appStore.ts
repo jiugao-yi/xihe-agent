@@ -1620,7 +1620,12 @@ export const useStore = create<DesktopState>()((set, get) => {
       // creation call already landed) prevents stacking empty entries.
       const cur = get().conversations.find((c) => c.id === get().activeConvId)
       if (cur && (get().sessions[cur.id] ?? []).length === 0) return
-      void get().newConversationAsync()
+      // Inherit the active conversation's workspace binding — a new chat
+      // opened while working in a workspace keeps that context (cwd, @
+      // mentions, relative paths), matching the workspace-view fast path.
+      const convId = get().activeConvId
+      const activeWid = convId ? get().convWorkspace[convId] : undefined
+      void get().newConversationAsync(activeWid ? { workspaceId: activeWid } : undefined)
     },
 
     newConversationAsync: async (opts?: { workspaceId?: string }) => {
@@ -1638,7 +1643,13 @@ export const useStore = create<DesktopState>()((set, get) => {
         activeConvId: convId,
         sessions: { ...s.sessions, [convId]: [] },
         convSessionKeys: { ...s.convSessionKeys, [convId]: created.session_key },
+        // Mirror the server-side binding locally (sidebar grouping, file
+        // tree, the input-bar workspace chip all read this map).
+        ...(opts?.workspaceId
+          ? { convWorkspace: { ...s.convWorkspace, [convId]: opts.workspaceId } }
+          : {}),
       }))
+      persistWs()
       trimSessions()
       return convId
     },
