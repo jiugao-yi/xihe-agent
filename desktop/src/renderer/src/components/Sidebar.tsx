@@ -179,7 +179,10 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
       )}
       {/* Frozen action row — OUTSIDE the scroll container: with a long
           conversation list the 新对话 entry must stay reachable without
-          scrolling back up. */}
+          scrolling back up. Only the conversation list (in-workspace view
+          and the root list) has one; the workspace registry itself does
+          not (you don't create chats from the directory of spaces — you
+          enter one first). */}
       {activeWorkspaceId ? (
         <div className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-1.5">
           <button
@@ -189,7 +192,7 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
             <Plus className="h-3 w-3" /> 新对话
           </button>
         </div>
-      ) : (
+      ) : railTab !== 'ws' ? (
         <div className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-1.5">
           <button
             onClick={() => newConversation()}
@@ -207,7 +210,7 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
             </button>
           )}
         </div>
-      )}
+      ) : null}
       <nav className="min-w-0 flex-1 space-y-0.5 overflow-y-auto px-2">
         {activeWorkspaceId ? (
           // convWorkspace binding scopes this list to the workspace; new convs

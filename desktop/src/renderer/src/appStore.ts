@@ -1638,7 +1638,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (!created) return null
       const convId = created.session_key
       set((s) => ({
-        conversations: [{ id: convId, title: created.title || '新对话', synced: true },
+        conversations: [{ id: convId, title: created.title || '新对话', synced: true,
+                          // ConvGroups sorts within a group by updatedAt
+                          // DESC — a timestampless new row would sink to the
+                          // bottom of its group instead of leading it.
+                          updatedAt: new Date().toISOString() },
           ...s.conversations],
         activeConvId: convId,
         sessions: { ...s.sessions, [convId]: [] },
