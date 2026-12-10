@@ -4,6 +4,7 @@ import {
   Copy,
   Eye,
   FileText,
+  FolderTree,
   Navigation,
   Paperclip,
   Pencil,
@@ -1022,6 +1023,20 @@ export function ChatPanel() {
     const wid = cid ? s.convWorkspace[cid] : undefined
     return wid ? s.workspaces.find((w) => w.id === wid) : undefined
   })
+  // Workspace chip in the input bar: bound name / "未绑定" — click opens the
+  // rebind picker (bind, rebind, unbind; takes effect on the next send).
+  const boundWsId = useStore((s) =>
+    s.activeConvId ? s.convWorkspace[s.activeConvId] : undefined)
+  const workspaces = useStore((s) => s.workspaces)
+  const bindConversationWorkspace = useStore((s) => s.bindConversationWorkspace)
+  const [wsPickerOpen, setWsPickerOpen] = useState(false)
+  // Click-outside close: a single document listener while open.
+  useEffect(() => {
+    if (!wsPickerOpen) return
+    const close = () => setWsPickerOpen(false)
+    document.addEventListener('click', close)
+    return () => document.removeEventListener('click', close)
+  }, [wsPickerOpen])
   const [previewPath, setPreviewPath] = useState<string | null>(null)
   // Flat file+dir index per workspace (relPath lists; dirs carry a trailing
   // '/'), cached for the picker; rebuilt on open when fsVersion moved.
@@ -1630,6 +1645,70 @@ export function ChatPanel() {
           }}
           className="flex items-end gap-2 rounded-xl bg-panel px-3 py-2"
         >
+          <div className="relative mb-0.5 shrink-0">
+            <button
+              onClick={(e) => { e.stopPropagation(); setWsPickerOpen((v) => !v) }}
+              title={mentionWs
+                ? `${mentionWs.name} — ${mentionWs.workdir}（点击调整工作空间；下一条消息生效）`
+                : '未绑定工作空间 — 点击绑定（相对路径与 @ 引用需要）'}
+              className={cn(
+                'flex max-w-[10rem] items-center gap-1 rounded-lg px-2 py-1.5 text-xs transition',
+                mentionWs
+                  ? 'bg-elevated text-ink-2 hover:bg-app'
+                  : 'border border-dashed border-line-strong text-ink-4 hover:text-ink-2',
+                wsPickerOpen && 'bg-app text-ink',
+              )}
+            >
+              <FolderTree className={cn('h-3.5 w-3.5 shrink-0', mentionWs ? 'text-brand' : 'text-ink-4')} />
+              <span className="max-w-[6.5rem] truncate">{mentionWs ? mentionWs.name : '未绑定'}</span>
+            </button>
+            {wsPickerOpen && (
+              <div
+                className="absolute bottom-full left-0 z-40 mb-1 w-72 rounded-lg border border-line bg-elevated p-1.5 shadow-lg"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-2 py-1 text-[10px] uppercase tracking-wide text-ink-5">
+                  工作空间 — 当前对话（下一条消息生效）
+                </div>
+                {workspaces.length === 0 && (
+                  <div className="px-2 py-2 text-xs text-ink-4">
+                    尚无工作空间。在左侧边栏创建后即可绑定。
+                  </div>
+                )}
+                {workspaces.map((w) => (
+                  <button
+                    key={w.id}
+                    onClick={() => {
+                      if (activeConvId) bindConversationWorkspace(activeConvId, w.id)
+                      setWsPickerOpen(false)
+                    }}
+                    className={cn(
+                      'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-app',
+                      w.id === boundWsId && 'bg-app',
+                    )}
+                  >
+                    <FolderTree className={cn('h-3.5 w-3.5 shrink-0', w.id === boundWsId ? 'text-brand' : 'text-ink-4')} />
+                    <span className="min-w-0 flex-1 truncate text-xs text-ink-2">{w.name}</span>
+                    <span className="min-w-0 max-w-[45%] truncate text-[10px] text-ink-5">{w.workdir}</span>
+                    {w.id === boundWsId && (
+                      <span className="shrink-0 text-[10px] text-brand">当前</span>
+                    )}
+                  </button>
+                ))}
+                {mentionWs && (
+                  <button
+                    onClick={() => {
+                      if (activeConvId) bindConversationWorkspace(activeConvId, null)
+                      setWsPickerOpen(false)
+                    }}
+                    className="mt-0.5 flex w-full items-center rounded-md px-2 py-1.5 text-left text-xs text-ink-4 hover:bg-app hover:text-ink-2"
+                  >
+                    取消绑定（变回通用对话）
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <button
             onClick={() => activeConvId && void resetConversation(activeConvId)}
             disabled={!serveConnected || !activeConvId || running}
