@@ -177,17 +177,42 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
           </button>
         </div>
       )}
+      {/* Frozen action row — OUTSIDE the scroll container: with a long
+          conversation list the 新对话 entry must stay reachable without
+          scrolling back up. */}
+      {activeWorkspaceId ? (
+        <div className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-1.5">
+          <button
+            onClick={() => openConversationInWorkspace(activeWorkspaceId)}
+            className="flex flex-1 items-center gap-1.5 rounded-md border border-dashed border-line-strong/70 px-2.5 py-1.5 text-left text-xs text-ink-4 transition hover:border-ink-4 hover:text-ink-2"
+          >
+            <Plus className="h-3 w-3" /> 新对话
+          </button>
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-1 px-2 pb-1 pt-1.5">
+          <button
+            onClick={() => newConversation()}
+            className="flex flex-1 items-center gap-1.5 rounded-md border border-dashed border-line-strong/70 px-2.5 py-1.5 text-left text-xs text-ink-4 transition hover:border-ink-4 hover:text-ink-2"
+          >
+            <Plus className="h-3 w-3" /> 新对话
+          </button>
+          {serveConnected && (
+            <button
+              onClick={() => void refreshConversation()}
+              title="从xihe重新拉取会话列表"
+              className="rounded-md p-1.5 text-ink-4 transition hover:bg-elevated hover:text-ink-2"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
       <nav className="min-w-0 flex-1 space-y-0.5 overflow-y-auto px-2">
         {activeWorkspaceId ? (
           // convWorkspace binding scopes this list to the workspace; new convs
           // started here are auto-bound to it.
           <>
-            <button
-              onClick={() => openConversationInWorkspace(activeWorkspaceId)}
-              className="flex w-full items-center gap-1.5 rounded-md border border-dashed border-line-strong/70 px-2.5 py-1.5 text-left text-xs text-ink-4 transition hover:border-ink-4 hover:text-ink-2"
-            >
-              <Plus className="h-3 w-3" /> 新对话
-            </button>
             {boundConvs.map((c) => (
               <ConversationRow
                 key={c.id}
@@ -251,23 +276,6 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
           </>
         ) : (
           <>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => newConversation()}
-                className="flex flex-1 items-center gap-1.5 rounded-md border border-dashed border-line-strong/70 px-2.5 py-1.5 text-left text-xs text-ink-4 transition hover:border-ink-4 hover:text-ink-2"
-              >
-                <Plus className="h-3 w-3" /> 新对话
-              </button>
-              {serveConnected && (
-                <button
-                  onClick={() => void refreshConversation()}
-                  title="从xihe重新拉取会话列表"
-                  className="rounded-md p-1.5 text-ink-4 transition hover:bg-elevated hover:text-ink-2"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                </button>
-              )}
-            </div>
             <ConvGroups
               conversations={conversations}
               convWorkspace={convWorkspace}
