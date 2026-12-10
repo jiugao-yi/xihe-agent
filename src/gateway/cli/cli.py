@@ -903,8 +903,8 @@ def run_chat(args):
         session_name = fresh_session_id
 
     # Key issuance: picked key used as-is; --session 与 fresh 都本地派生（与
-    # -s 同语义，纯字符串推导）。启动不 POST /convs——会话在首条消息落库时
-    # 才真实创建，否则每次重启 CLI 都会堆积一个 0 消息的空会话。
+    # -s 同语义，纯字符串推导）。--session 命中的既有会话按其绑定走；全新
+    # 会话首条消息时才落库 + 惰性绑定启动目录，避免堆积 0 消息空会话。
     if picked_key:
         session_key = picked_key
     else:
@@ -912,8 +912,15 @@ def run_chat(args):
                                    chat_type="dm")
         session_key = session_store.build_key(cli_source)
 
+    # Fresh sessions (incl. a -s name never used before) take the CLI launch
+    # dir as their cwd, workspace-bound on the first send — Claude-Code
+    # "current dir" semantics. The FIRST binding is sticky: /resume picks and
+    # reused -s sessions keep the binding they already carry, whatever dir
+    # the later launch happens to run from.
+    launch_dir = os.getcwd() if not picked_key else None
     repl_client = ReplClient(session_key, url,
-                             config_path=getattr(args, "config", None))
+                             config_path=getattr(args, "config", None),
+                             launch_dir=launch_dir)
     if not repl_client.connect():
         print(f"serve 连接失败（{url}）：请查看 {AGENT_HOME / 'agent-serve.log'}",
               file=sys.stderr)

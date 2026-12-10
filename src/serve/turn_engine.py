@@ -418,15 +418,14 @@ class TurnEngineMixin:
         return att_meta
 
     def _send_resolve_cwd(self, session_key: str, cmd: dict) -> "str | None":
-        """The turn's cwd resolves from the conversation's WORKSPACE BINDING
-        (sessions.workspace_id → workspaces.workdir) — the binding is server
-        truth, so every endpoint (desktop, CLI, bridge resuming the same
-        conversation) lands in the same workspace. A cwd on the frame is a
-        legacy/desktop fallback for conversations not yet bound.
-        Unbound → agent.cwd=None → tools fall back to the process cwd."""
-        cwd = self._conv_workspace_dir(session_key) or cmd.get("cwd")
+        """The turn's cwd resolves ONLY from the conversation's WORKSPACE
+        BINDING (sessions.workspace_id → workspaces.workdir) — the binding is
+        the single source, so every endpoint (desktop, CLI, bridge resuming
+        the same conversation) lands in the same workspace. Unbound →
+        agent.cwd=None → tools fall back to AGENT_HOME/default_workspace."""
+        cwd = self._conv_workspace_dir(session_key)
         if cwd and not Path(str(cwd)).is_dir():
-            logger.warning("serve: ignoring non-existent cwd %r", cwd)
+            logger.warning("serve: ignoring non-existent workspace dir %r", cwd)
             cwd = None
         return cwd
 

@@ -21,6 +21,8 @@ def _client() -> ReplClient:
     rc._turn_sink = None
     rc.on_idle_event = None
     rc.self_resolved_ids = set()
+    rc._launch_dir = None
+    rc._launch_dir_bound = False
     return rc
 
 

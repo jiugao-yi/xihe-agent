@@ -38,6 +38,12 @@ def isolate_db(tmp_path, monkeypatch):
     import core.session._base as session_base
     monkeypatch.setattr(session_base, "_DB_PATH", tmp_path / "sessions.db")
     monkeypatch.setattr(session_base, "_instance", None)
+    # The unbound-cwd fallback (default_workspace_dir) writes into AGENT_HOME —
+    # pin it to the per-test tmp too, or every dispatch mkdirs in the real home.
+    import core.support.paths as paths
+    monkeypatch.setattr(paths, "default_workspace_dir",
+                        lambda: tmp_path / "default_workspace")
+    monkeypatch.setattr(paths, "_DEFAULT_DIR", None)
     yield
 
 

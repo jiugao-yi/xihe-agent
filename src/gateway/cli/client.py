@@ -12,6 +12,7 @@ import json
 import logging
 import threading
 import time
+from pathlib import Path
 
 from core.protocols.serve_client import (
     attach_frame,
@@ -98,6 +99,83 @@ def run_command(text: str, session_key: str,
         return None
 
 
+async def _bind_launch_dir(serve_url: str, session_key: str, launch_dir: str) -> bool:
+    """Bind the conversation to a workspace whose workdir IS the CLI launch
+    dir. The workspace's identity is its FILE PATH, not its id: an existing
+    registry row with the same path (the desktop's, a previous CLI run's) is
+    REUSED — the deterministic cli-<hash> id is only minted when no row
+    matches. An EXISTING binding (e.g. a reused -s session) wins — only
+    conversations with no binding yet take the launch dir.
+    Returns False on failure — the turn still runs, just unbound (relative
+    paths then resolve against the default workspace, never the process
+    cwd); the caller surfaces that to the terminal user."""
+    # normalize (resolve + case-insensitive on Windows): one registry row per
+    # directory, not per spelling
+    norm = str(Path(launch_dir).resolve())
+    url = serve_url.rstrip("/")
+    try:
+        import aiohttp
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as s:
+            # Path-keyed lookup: reuse any row whose workdir denotes the same
+            # directory (compare resolved, case-insensitive).
+            async with s.get(f"{url}/workspaces") as r:
+                if r.status == 200:
+                    rows = (await r.json()).get("workspaces") or []
+                    hit = next((w for w in rows if _same_dir(w.get("workdir"),
+                                                             launch_dir)), None)
+                    if hit is not None:
+                        wid = str(hit["id"])
+                    else:
+                        import hashlib
+                        wid = "cli-" + hashlib.sha1(
+                            norm.casefold().encode("utf-8")).hexdigest()[:12]
+                        # name = the dir's basename (c:/a/b → "b") — the full
+                        # path stays visible in the desktop's hover tooltip
+                        async with s.put(f"{url}/workspaces/{wid}",
+                                         json={"name": Path(norm).name or norm,
+                                               "workdir": norm}) as r:
+                            if r.status != 200:
+                                logger.warning("workspace upsert HTTP %d — turn "
+                                               "runs unbound", r.status)
+                                return False
+                else:
+                    logger.warning("workspace list HTTP %d — turn runs unbound",
+                                   r.status)
+                    return False
+            # serve's row is the truth (the CLI's local AGENT_HOME may be a
+            # different instance) — skip the bind when already bound there
+            async with s.get(f"{url}/sessions?workspace={wid}") as r:
+                if r.status == 200:
+                    rows = (await r.json()).get("sessions") or []
+                    if any(row.get("session_key") == session_key for row in rows):
+                        return True
+            async with s.post(f"{url}/convs/{session_key}/workspace",
+                              json={"workspace_id": wid}) as r:
+                if r.status != 200:
+                    logger.warning("conv workspace bind HTTP %d — turn runs "
+                                   "unbound", r.status)
+                    return False
+        return True
+    except Exception:
+        logger.warning("launch-dir binding failed — turn runs unbound",
+                       exc_info=True)
+        return False
+
+
+def _same_dir(a: "str | None", b: "str | None") -> bool:
+    """Same-directory comparison for the path-keyed workspace lookup:
+    resolved + case-insensitive (Windows drives), separators normalized."""
+    if not a or not b:
+        return False
+    try:
+        pa = Path(str(a)).expanduser().resolve()
+        pb = Path(str(b)).expanduser().resolve()
+    except Exception:
+        return False
+    return str(pa).casefold() == str(pb).casefold()
+
+
 # ---- interactive REPL client (persistent dual-channel link) ----------------
 
 class ReplClient:
@@ -114,10 +192,16 @@ class ReplClient:
     sockets for the REPL's lifetime."""
 
     def __init__(self, session_key: str, serve_url: str = DEFAULT_SERVE,
-                 config_path: str | None = None):
+                 config_path: str | None = None,
+                 launch_dir: "str | None" = None):
         self.session_key = session_key
         self.serve_url = serve_url
         self._config_path = config_path   # 缺位升级 ensure_serve 用（实例隔离）
+        # New sessions only: the launch dir becomes the conversation's cwd on
+        # the first send (lazy — binding at startup would pile up empty rows).
+        # None (resume of an existing conversation) = keep its binding as-is.
+        self._launch_dir = launch_dir
+        self._launch_dir_bound = False
         self._loop = None
         self._stream_ws = None
         self._control_ws = None
@@ -261,6 +345,14 @@ class ReplClient:
         q: "asyncio.Queue" = asyncio.Queue()
         self._turn_sink = q.put_nowait
         try:
+            if self._launch_dir and not self._launch_dir_bound:
+                self._launch_dir_bound = True   # once, even on failure
+                bound = await _bind_launch_dir(self.serve_url, self.session_key,
+                                               self._launch_dir)
+                if not bound:
+                    note = (f"[提示] 未能将启动目录绑定为工作空间（{self._launch_dir}），"
+                            "本会话相对路径将落在默认工作空间。")
+                    q.put_nowait({"type": "text_delta", "text": note + "\n\n"})
             await self._control_ws.send_str(encode_frame(
                 send_frame(self.session_key, text,
                            plan=True if plan else None)))

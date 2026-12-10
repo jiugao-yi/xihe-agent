@@ -284,15 +284,15 @@ class ChatMixin:
         (desktop / CLI / bridge) creates conversations through this call and
         receives the key; no client constructs or derives keys anymore.
         Optional body: {title} (else a placeholder until the first turn's
-        auto-title), {workspace_id} (initial workspace binding), {cwd}
-        (the bound workspace's dir, threaded into turns as agent cwd).
+        auto-title), {workspace_id} (initial workspace binding — the ONLY
+        way to give a conversation a cwd; unbound turns resolve relative
+        paths against AGENT_HOME/default_workspace).
         """
         try:
             body = await request.json()
         except Exception:
             body = {}
         title = str((body or {}).get("title") or "").strip()[:120] or None
-        cwd = (body or {}).get("cwd")
         workspace_id = (body or {}).get("workspace_id")
 
         def work():
@@ -313,7 +313,6 @@ class ChatMixin:
 
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, work)
-        result["cwd"] = cwd
         return web.json_response(result, status=201)
 
     async def list_sessions(self, request):
@@ -380,7 +379,9 @@ class ChatMixin:
 
     async def set_conv_workspace(self, request):
         """POST /convs/{key}/workspace {workspace_id | null} — the user
-        re-binds a conversation (or clears the binding)."""
+        re-binds a conversation (or clears the binding). The session row is
+        created if missing (endpoints bind BEFORE the first send — the row
+        otherwise only materializes when the first message lands)."""
         session_key = str(request.match_info["conv"])
         try:
             body = await request.json()
@@ -391,15 +392,19 @@ class ChatMixin:
             workspace_id = str(workspace_id).strip() or None
 
         def work():
-            entry = session_store.get_entry(session_key)
-            if entry is None:
+            # Bind creates the row (endpoints bind before the first send —
+            # the row otherwise only materializes when a message lands);
+            # unbind of a missing conversation stays a 404, no phantom row.
+            if workspace_id:
+                session_store.get_or_create_session_by_key(session_key)
+            elif session_store.get_entry(session_key) is None:
                 return None
             session_store.set_session_workspace(session_key, workspace_id)
             return True
 
         loop = asyncio.get_running_loop()
         ok = await loop.run_in_executor(None, work)
-        if ok is None:
+        if not ok:
             return web.json_response({"ok": False, "reason": "no session"},
                                      status=404)
         return web.json_response({"ok": True, "workspace_id": workspace_id})

@@ -610,7 +610,10 @@ class FeishuAdapter(BasePlatformAdapter):
         # Local file
         local_path = parsed.expanduser()
         if not local_path.is_absolute():
-            local_path = (Path.cwd() / local_path).resolve()
+            # Unbound-cwd policy: never the process cwd (an accident of who
+            # started the bridge) — the stable default workspace instead.
+            from core.support.paths import default_workspace_dir
+            local_path = (default_workspace_dir() / local_path).resolve()
         if not local_path.exists():
             logger.warning("[Feishu] File not found: %s", local_path)
             return None

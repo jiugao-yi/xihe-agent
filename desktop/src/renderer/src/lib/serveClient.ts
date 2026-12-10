@@ -424,16 +424,15 @@ export function setConvWorkspace(
 
 /** POST /convs — the ONE conversation-creation entry. The server is the
  *  sole issuer of session_keys; clients never construct keys. Optional
- *  title/cwd ride the body (cwd = the workspace to bind the conversation
- *  to; serve only echoes it back for the caller's bookkeeping). */
+ *  title/workspace_id ride the body (the workspace binding is the only
+ *  way to give a conversation a cwd). */
 export interface CreatedConversation {
   session_key: string
   title: string | null
   session_id: string
-  cwd?: string | null
 }
 
-export function createConversation(body?: { title?: string; cwd?: string; workspace_id?: string }): Promise<CreatedConversation | null> {
+export function createConversation(body?: { title?: string; workspace_id?: string }): Promise<CreatedConversation | null> {
   return postJson<CreatedConversation>('/convs', body)
 }
 
@@ -1248,18 +1247,16 @@ export function regenerateConversationTitle(convId: string): Promise<string | nu
 }
 
 export interface ServeStream {
-  /** `cwd` is the workspace workdir for this turn — when set, serve threads it
-   *  into the agent so relative paths / terminal resolve there. Omit (undefined)
-   *  for unbound conversations; the frame then carries no cwd and serve falls
-   *  back to its process cwd. `plan` runs the turn in plan mode (read-only
-   *  roster + approval card; approval auto-starts the execution turn).
-   *  `regenerate` injects a no-persist "answer independently" hint — the
-   *  user is re-asking after rolling back a previous answer. */
+  /** `plan` runs the turn in plan mode (read-only roster + approval card;
+   *  approval auto-starts the execution turn). The turn's cwd comes from the
+   *  conversation's workspace binding server-side (unbound turns resolve
+   *  relative paths against AGENT_HOME/default_workspace). `regenerate`
+   *  injects a no-persist "answer independently" hint — the user is
+   *  re-asking after rolling back a previous answer. */
   sendTurn: (
     convId: string,
     text: string,
     sessionKey?: string,
-    cwd?: string,
     plan?: boolean,
     regenerate?: boolean,
     attachments?: { path: string; name: string; size?: number; desc?: string }[]
@@ -1345,11 +1342,10 @@ export function connectStream(
       // core/protocols/serve_client.py mirror it) — keep the field sets of
       // the frames built below in sync with it.
       resolve({
-        sendTurn: (convId, text, sessionKey, cwd, plan, regenerate, attachments) => {
+        sendTurn: (convId, text, sessionKey, plan, regenerate, attachments) => {
           if (!ready()) return false
           const frame: Record<string, unknown> = { type: 'send', conv: convId, text, origin: 'desktop' }
           if (sessionKey) frame.session_key = sessionKey
-          if (cwd) frame.cwd = cwd
           if (plan) frame.plan = true
           if (regenerate) frame.regenerate = true
           if (attachments?.length) frame.attachments = attachments

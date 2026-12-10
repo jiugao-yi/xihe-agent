@@ -10,31 +10,49 @@ NOTE: cwd is a *default base for relative paths*, NOT a sandbox. Absolute paths
 pass through unchanged — the model can still address any directory with an
 absolute path. Sandboxing (confining tools to the workspace) is a separate,
 later concern.
+
+The unbound fallback is AGENT_HOME/default_workspace — a stable, configured
+location. It must NEVER be the process cwd: serve is spawned by whichever
+endpoint starts first, so its process cwd is an accident, not a decision.
 """
 
+import logging
 import os
 from pathlib import Path
 from typing import Any, Optional, Union
 
+logger = logging.getLogger(__name__)
 
-def agent_base_dir(parent_agent: Optional[Any]) -> Optional[Path]:
-    """Best-effort absolute working directory for *parent_agent*.
 
-    First absolute candidate wins, checked in priority order:
-      1. ``TERMINAL_CWD`` env var      (legacy hook, currently unset)
-      2. ``parent_agent._terminal_cwd`` (legacy hook, currently unset)
-      3. ``parent_agent.cwd``           (the real source — set by ``XiheAgent``
-         from the cwd threaded through ``SharedContext.create_agent`` / serve)
+_DEFAULT_DIR: "Path | None" = None   # memoized — the mkdir must not run on
+                                     # every read-side agent_base_dir call
 
-    Returns ``None`` when nothing usable is available (no agent, or cwd unset)
-    so callers fall back to the process cwd — i.e. today's behaviour for CLI,
-    gateway, tests, and serve conversations that aren't bound to a workspace.
+
+def default_workspace_dir() -> Path:
+    """Where unbound conversations resolve relative paths (see module NOTE)."""
+    global _DEFAULT_DIR
+    if _DEFAULT_DIR is not None:
+        return _DEFAULT_DIR
+    from core.config import AGENT_HOME
+    path = AGENT_HOME / "default_workspace"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        logger.warning("default workspace dir unusable: %s", path, exc_info=True)
+        return Path.home()
+    _DEFAULT_DIR = path
+    return path
+
+
+def agent_base_dir(parent_agent: Optional[Any]) -> Path:
+    """Absolute working directory for *parent_agent*.
+
+    ``parent_agent.cwd`` is the real source — set by ``XiheAgent`` from the
+    cwd threaded through serve (the conversation's workspace binding).
+    No agent / no cwd → :func:`default_workspace_dir`.
     """
     candidates = []
-    env_cwd = os.getenv("TERMINAL_CWD")
-    candidates.append(env_cwd)
     if parent_agent is not None:
-        candidates.append(getattr(parent_agent, "_terminal_cwd", None))
         candidates.append(getattr(parent_agent, "cwd", None))
     for candidate in candidates:
         if not candidate:
@@ -45,16 +63,14 @@ def agent_base_dir(parent_agent: Optional[Any]) -> Optional[Path]:
             continue
         if p.is_absolute():
             return p
-    return None
+    return default_workspace_dir()
 
 
 def child_cwd_hint(parent_agent: Optional[Any]) -> Optional[str]:
     """CWD a child/specialist agent should run in: agent_base_dir plus an
-    is_dir() guard, so a child never inherits a non-existent directory.
-    Lives beside agent_base_dir — the hint's change-reason is path policy,
-    not delegation mechanics."""
+    is_dir() guard, so a child never inherits a non-existent directory."""
     base = agent_base_dir(parent_agent)
-    return str(base) if base and base.is_dir() else None
+    return str(base) if base.is_dir() else None
 
 
 def resolve_path(path: Union[str, os.PathLike],
@@ -64,10 +80,8 @@ def resolve_path(path: Union[str, os.PathLike],
     * Absolute paths pass through unchanged (cwd is a default base, not a
       sandbox).
     * Relative paths resolve against :func:`agent_base_dir`.
-    * With no agent base, fall back to ``Path.resolve()`` (process cwd).
     """
     p = Path(str(path)).expanduser()
     if p.is_absolute():
         return p
-    base = agent_base_dir(parent_agent)
-    return (base / p).resolve() if base else p.resolve()
+    return (agent_base_dir(parent_agent) / p).resolve()

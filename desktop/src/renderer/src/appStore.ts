@@ -303,7 +303,7 @@ interface DesktopState {
   answerClarify: (id: string, answer: string) => void
   newConversation: () => void
   /** Async create via POST /convs — the server issues the session_key. */
-  newConversationAsync: (opts?: { workspaceId?: string; cwd?: string }) => Promise<string | null>
+  newConversationAsync: (opts?: { workspaceId?: string }) => Promise<string | null>
   selectConversation: (convId: string) => void
   resetConversation: (convId: string) => Promise<void>
   deleteConversation: (convId: string) => Promise<void>
@@ -1122,6 +1122,20 @@ export const useStore = create<DesktopState>()((set, get) => {
       persistWs()
       for (const [key, wid] of wsUpserts) void setConvWorkspace(key, wid)
     }
+    // A binding may reference a workspace this client has never seen (e.g.
+    // the CLI registering its launch dir server-side) — without the registry
+    // row the sidebar would park such conversations in 默认. Re-pull the
+    // registry when any row references an unknown id.
+    if (rows.some((r) => r.workspace_id
+        && !get().workspaces.some((w) => w.id === r.workspace_id))) {
+      void listWorkspaces().then((wsRows) => {
+        if (wsRows.length) {
+          set({ workspaces: wsRows.map((r) => ({
+            id: r.id, name: r.name, workdir: r.workdir,
+          })) })
+        }
+      })
+    }
     set((s) => ({
       conversations: merged,
       activeConvId: pickActive,
@@ -1417,14 +1431,9 @@ export const useStore = create<DesktopState>()((set, get) => {
       }))
 
       if (get().serveConnected && stream) {
-        // Resolve the conversation's bound workspace workdir so serve threads it
-        // into the agent as cwd (relative paths + terminal then land in the
-        // workspace). Unbound conv → undefined → frame carries no cwd → serve
-        // falls back to its process cwd (unchanged for 通用 conversations).
-        const wsId = convId ? get().convWorkspace[convId] : undefined
-        const workdir = wsId
-          ? get().workspaces.find((w) => w.id === wsId)?.workdir
-          : undefined
+        // The turn's cwd comes from the conversation's workspace binding
+        // server-side (unbound turns resolve relative paths against
+        // AGENT_HOME/default_workspace) — no cwd rides the frame.
         // Event routing is attach-driven (CQRS): subscribe this conv's event
         // stream BEFORE the send — turn events arrive on the stream socket,
         // the control socket only carries the command. Attach WITH last_seq:
@@ -1433,7 +1442,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         stream.attach(convId, get().convSessionKeys[convId], get().convSeqs[convId])
         localInflight.add(convId)
         const sent = stream.sendTurn(convId, text, get().convSessionKeys[convId],
-          workdir, plan || undefined, regenerate || undefined,
+          plan || undefined, regenerate || undefined,
           attachments?.length ? attachments : undefined)
         if (sent) {
           // First send creates the session server-side → mark synced so a later
@@ -1550,15 +1559,12 @@ export const useStore = create<DesktopState>()((set, get) => {
       void get().newConversationAsync()
     },
 
-    newConversationAsync: async (opts?: { workspaceId?: string; cwd?: string }) => {
+    newConversationAsync: async (opts?: { workspaceId?: string }) => {
       // The server is the sole issuer of session_keys — create the
       // conversation there, then insert it locally keyed by the key's tail.
       // The workspace binding rides the create body (server-side binding).
-      const created = await createConversation(opts?.workspaceId || opts?.cwd
-        ? {
-            workspace_id: opts?.workspaceId || undefined,
-            cwd: opts?.cwd || undefined,
-          }
+      const created = await createConversation(opts?.workspaceId
+        ? { workspace_id: opts.workspaceId }
         : undefined)
       if (!created) return null
       const convId = created.session_key
@@ -1824,9 +1830,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // keyless — serve rejects them, and events keyed by the full server
       // key can never match the local pending bubble: the "stuck 正在思考"
       // bug.)
-      const ws = get().workspaces.find((w) => w.id === workspaceId)
-      const convId = await get().newConversationAsync({
-        workspaceId, cwd: ws?.workdir })
+      const convId = await get().newConversationAsync({ workspaceId })
       if (!convId) return
       set((s) => ({
         activeTab: 'chat',

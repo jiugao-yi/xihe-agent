@@ -375,15 +375,10 @@ class ToolRegistry:
             if _ag is not None:
                 _sk = getattr(_ag, "_approval_shared", {}).get("session_key")
                 _ag_cwd = agent_base_dir(_ag)
-                if _ag_cwd is None:
-                    # Mirror resolve_path's no-base fallback (process cwd) so
-                    # relative rule qualifiers match what the write resolves
-                    # against on gateway agents without a bound workspace.
-                    _ag_cwd = Path.cwd()
                 _decision, _summary, _bucket = evaluate(
                     name, args, getattr(_ag, "config", None), _sk,
                     aux=getattr(_ag, "aux", None),
-                    cwd=str(_ag_cwd) if _ag_cwd else None)
+                    cwd=str(_ag_cwd))
                 if _decision == "deny":
                     return tool_error(
                         f"操作被审批策略拒绝（{_summary}），未执行。不得改用其他工具或"
