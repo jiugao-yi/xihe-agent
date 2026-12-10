@@ -213,7 +213,7 @@ def _external_agent(args: dict, **kw) -> str:
 
     engine_cfg = (config.get("external_agents") or {}).get(engine) or {}
     spec = TurnSpec(
-        cwd=str(cwd) if cwd else None,
+        cwd=str(cwd),
         llm=_resolve_llm_creds(config, engine),
         # claude: its --permission-mode values (default bypassPermissions);
         # codex: read-only|workspace-write|danger-full-access → -s (default

@@ -20,14 +20,14 @@ def _check_media_send() -> bool:
     return delivery.channel_supports_media()
 
 
-def _resolve_path(value: str) -> str | None:
-    """Local paths resolve against cwd (absolute/URL pass through); None =
-    not found."""
+def _resolve_path(value: str, parent_agent=None) -> str | None:
+    """Local paths resolve against the agent base dir (absolute/URL pass
+    through); None = not found. Unbound fallback = default workspace — never
+    the process cwd (an accident of who started the process)."""
     if value.startswith(("http://", "https://")):
         return value
-    p = Path(value).expanduser()
-    if not p.is_absolute():
-        p = (Path.cwd() / p).resolve()
+    from core.support.paths import resolve_path
+    p = resolve_path(value, parent_agent)
     if not p.exists():
         return None
     return str(p)
@@ -41,7 +41,7 @@ def _send_image(args: dict, **kw) -> str:
 
     if not image_path:
         return tool_error("image_path is required")
-    resolved = _resolve_path(image_path)
+    resolved = _resolve_path(image_path, kw.get("parent_agent"))
     if resolved is None:
         return tool_error(f"File not found: {image_path}")
     image_path = resolved
@@ -64,7 +64,7 @@ def _send_file(args: dict, **kw) -> str:
 
     if not file_path:
         return tool_error("file_path is required")
-    resolved = _resolve_path(file_path)
+    resolved = _resolve_path(file_path, kw.get("parent_agent"))
     if resolved is None:
         return tool_error(f"File not found: {file_path}")
     file_path = resolved

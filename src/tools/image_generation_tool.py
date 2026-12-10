@@ -96,5 +96,6 @@ registry.register(
     },
     handler=lambda args, **kw: _image_generate(args, **kw),
     check_fn=_check_image_gen,
+    path_params=("save_path",),
     toolset="media",
 )

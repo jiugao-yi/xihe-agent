@@ -1813,13 +1813,15 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (!get().workspaces.some((w) => w.id === workspaceId)) return
       // Reuse the active conv if it's still a blank, unsent "新对话" already
       // bound to this workspace — avoids a stack of empty entries from repeated
-      // clicks in workspace view.
+      // clicks in workspace view. Blank = no messages and no live turn; the
+      // conv is server-synced the moment it's created (key-direct), so
+      // synced-ness can't gate reuse — a running turn can.
       const activeConvId = get().activeConvId
       const cur = get().conversations.find((c) => c.id === activeConvId)
       if (
         cur &&
-        !cur.synced &&
         (get().sessions[cur.id] ?? []).length === 0 &&
+        !cur.running &&
         get().convWorkspace[cur.id] === workspaceId
       ) {
         return

@@ -38,8 +38,11 @@ def default_workspace_dir() -> Path:
     try:
         path.mkdir(parents=True, exist_ok=True)
     except OSError:
+        # memoize the failure fallback too — agent_base_dir is a hot path;
+        # re-trying mkdir (and re-warning) per call would flood logs
         logger.warning("default workspace dir unusable: %s", path, exc_info=True)
-        return Path.home()
+        _DEFAULT_DIR = Path.home()
+        return _DEFAULT_DIR
     _DEFAULT_DIR = path
     return path
 

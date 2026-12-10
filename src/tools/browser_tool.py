@@ -1996,6 +1996,7 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_screenshot(args, **kw),
+    path_params=("path",),
     check_fn=_check_browser,
     read_only=False,
 )
@@ -2288,6 +2289,7 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_upload(args, **kw),
+    path_params=("files",),
     check_fn=_check_browser,
     read_only=False,
 )

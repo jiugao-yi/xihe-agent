@@ -121,8 +121,7 @@ def _start_process(args: dict, **kw) -> str:
     if cwd:
         effective_cwd = str(resolve_path(cwd, _ag))
     else:
-        _base = agent_base_dir(_ag)
-        effective_cwd = str(_base) if _base else None
+        effective_cwd = str(agent_base_dir(_ag))
 
     display_command = command
     if sys.platform == "win32":

@@ -95,17 +95,16 @@ def _execute_terminal(command: str = "", timeout: int = 120, cwd: str = None, **
 
     # Resolve the subprocess cwd. An explicit model-supplied cwd wins (resolved
     # against the agent base dir so a relative cwd lands in the workspace); when
-    # omitted, default to the agent's workspace dir; with no agent, leave None so
-    # the subprocess inherits the process cwd. terminal can't use the registry's
-    # path_params rewriting because its cwd is a default, not an always-present
-    # path to resolve.
+    # omitted, default to the agent base dir (agent workspace, or the default
+    # workspace when unbound — never the process cwd). terminal can't use the
+    # registry's path_params rewriting because its cwd is a default, not an
+    # always-present path to resolve.
     from core.support.paths import resolve_path, agent_base_dir
     _ag = kw.get("parent_agent")
     if cwd:
         effective_cwd = str(resolve_path(cwd, _ag))
     else:
-        _base = agent_base_dir(_ag)
-        effective_cwd = str(_base) if _base else None
+        effective_cwd = str(agent_base_dir(_ag))
 
     started = time.monotonic()
     # One console per conversation: concurrent turns interleave in the same

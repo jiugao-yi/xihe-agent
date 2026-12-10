@@ -97,17 +97,21 @@ def _build_agent_instance(agent_def, parent_agent):
     return child
 
 
-def _dispatch_chat_id(agent_def, parent_agent, continue_session=None) -> str:
+def _dispatch_chat_id(agent_def, parent_agent, continue_session=None,
+                      tool_session_key=None) -> str:
     """chat_id for one dispatch.
 
-    Sticky dispatches re-enter one session per (parent conversation, slug):
-    `_approval_shared["session_key"]` is written at the start of every
-    top-level chat() and specialists only ever run inside one, so it names
-    the dispatching conversation. The ``continue_session`` tool parameter
-    (tri-state) overrides the agent's ``sticky_session`` default per
-    dispatch. Anything else (no sticky intent, key missing) falls back to
-    the fresh timestamped session — never share state across conversations
-    by accident.
+    Sticky dispatches re-enter one session per (parent conversation, slug).
+    The parent conversation is identified by the REAL session key
+    (``tool_context["session_key"]``, threaded through dispatch kw) —
+    NOT `_approval_shared["session_key"]`, which serve re-points at the
+    approval-memory bucket (`ws:<dir>` / `cron_job:<name>`) for
+    workspace-bound conversations; two conversations sharing a workspace
+    would otherwise collapse into ONE specialist session. The
+    ``continue_session`` tool parameter (tri-state) overrides the agent's
+    ``sticky_session`` default per dispatch. Anything else (no sticky
+    intent, key missing) falls back to the fresh timestamped session —
+    never share state across conversations by accident.
     """
     if isinstance(continue_session, str):
         # JSON schema says boolean, but args cross gateways — accept the
@@ -117,7 +121,7 @@ def _dispatch_chat_id(agent_def, parent_agent, continue_session=None) -> str:
               else bool(continue_session))
     if not sticky:
         return f"{agent_def.slug}_{int(time.time())}"
-    parent_key = (getattr(parent_agent, "_approval_shared", None) or {}).get("session_key")
+    parent_key = tool_session_key
     if not parent_key:
         return f"{agent_def.slug}_{int(time.time())}"
     return f"{parent_key}:{agent_def.slug}"
@@ -145,7 +149,9 @@ def _make_handler(agent_def):
         source = SessionSource(
             platform="agent",
             chat_id=_dispatch_chat_id(agent_def, parent,
-                                      args.get("continue_session")),
+                                      args.get("continue_session"),
+                                      tool_session_key=(
+                                          kw.get("context") or {}).get("session_key")),
             chat_type="dm",
         )
         # Event label carries a per-parent sequence (shared counter with

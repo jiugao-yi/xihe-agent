@@ -128,21 +128,48 @@ def test_put_specialist_rejects_bundled_content_edit(tmp_path, monkeypatch):
     assert (tmp_path / "user" / "explore.yaml").read_text(
         encoding="utf-8").strip() == "enabled: false"
 
-def _fake_parent(session_key="agent:main:wecom:dm:42"):
+SESSION_KEY = "agent:main:wecom:dm:42"
+
+
+def _fake_parent():
     from types import SimpleNamespace
-    return SimpleNamespace(_approval_shared={"session_key": session_key})
+    # The sticky key now comes from tool_context (the REAL session key);
+    # _approval_shared may hold an approval bucket key instead.
+    return SimpleNamespace(_approval_shared={"session_key": "ws:e/other:bucket"})
 
 
 def test_dispatch_chat_id_sticky_scopes_to_parent():
     d = ad.AgentDef(slug="coder", name="C", description="d", persona="p",
                     sticky_session=True)
-    cid = sat._dispatch_chat_id(d, _fake_parent())
+    cid = sat._dispatch_chat_id(d, _fake_parent(),
+                                tool_session_key=SESSION_KEY)
     assert cid == "agent:main:wecom:dm:42:coder"
 
 
 def test_dispatch_chat_id_fresh_when_not_sticky():
     import re
     d = ad.AgentDef(slug="coder", name="C", description="d", persona="p")
+    assert re.fullmatch(r"coder_\d+",
+                        sat._dispatch_chat_id(d, _fake_parent(),
+                                              tool_session_key=SESSION_KEY))
+
+
+def test_dispatch_chat_id_sticky_ignores_approval_bucket_key():
+    """The approval-memory bucket key must NOT identify the conversation:
+    two conversations sharing a workspace would otherwise collapse into one
+    specialist session."""
+    d = ad.AgentDef(slug="coder", name="C", description="d", persona="p",
+                    sticky_session=True)
+    cid = sat._dispatch_chat_id(d, _fake_parent(),
+                                tool_session_key=SESSION_KEY)
+    assert cid == "agent:main:wecom:dm:42:coder"
+
+
+def test_dispatch_chat_id_sticky_falls_back_when_no_tool_key():
+    import re
+    d = ad.AgentDef(slug="coder", name="C", description="d", persona="p",
+                    sticky_session=True)
+    # No tool_session_key → fresh session, never the approval bucket key
     assert re.fullmatch(r"coder_\d+", sat._dispatch_chat_id(d, _fake_parent()))
 
 
@@ -154,13 +181,17 @@ def test_continue_session_overrides_agent_default():
     fresh = ad.AgentDef(slug="explore", name="E", description="d", persona="p")
     # 显式 false 关掉 sticky 默认；显式 true 打开 fresh 默认
     assert re.fullmatch(r"coder_\d+",
-                        sat._dispatch_chat_id(sticky, parent, False))
-    assert sat._dispatch_chat_id(fresh, parent, True) == \
+                        sat._dispatch_chat_id(sticky, parent, False,
+                                              tool_session_key=SESSION_KEY))
+    assert sat._dispatch_chat_id(fresh, parent, True,
+                                 tool_session_key=SESSION_KEY) == \
         "agent:main:wecom:dm:42:explore"
     # 网关侧字符串拼写归一化："false" 绝不能落成 truthy
     assert re.fullmatch(r"coder_\d+",
-                        sat._dispatch_chat_id(sticky, parent, "false"))
-    assert sat._dispatch_chat_id(fresh, parent, "true") == \
+                        sat._dispatch_chat_id(sticky, parent, "false",
+                                              tool_session_key=SESSION_KEY))
+    assert sat._dispatch_chat_id(fresh, parent, "true",
+                                 tool_session_key=SESSION_KEY) == \
         "agent:main:wecom:dm:42:explore"
 
 

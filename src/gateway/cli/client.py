@@ -104,8 +104,10 @@ async def _bind_launch_dir(serve_url: str, session_key: str, launch_dir: str) ->
     dir. The workspace's identity is its FILE PATH, not its id: an existing
     registry row with the same path (the desktop's, a previous CLI run's) is
     REUSED — the deterministic cli-<hash> id is only minted when no row
-    matches. An EXISTING binding (e.g. a reused -s session) wins — only
-    conversations with no binding yet take the launch dir.
+    matches. An EXISTING binding on the conversation (ANY workspace, not
+    just this dir's — e.g. a reused -s session) wins: only conversations
+    with no binding yet take the launch dir. All checks read serve's truth
+    (the CLI's local AGENT_HOME may be a different instance).
     Returns False on failure — the turn still runs, just unbound (relative
     paths then resolve against the default workspace, never the process
     cwd); the caller surfaces that to the terminal user."""
@@ -117,6 +119,13 @@ async def _bind_launch_dir(serve_url: str, session_key: str, launch_dir: str) ->
         import aiohttp
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as s:
+            # First binding is sticky: a conversation already bound (to any
+            # workspace) keeps its binding — skip before anything else.
+            # Single-row lookup (the /sessions list is capped, not a lookup).
+            async with s.get(f"{url}/convs/{session_key}/workspace") as r:
+                if r.status == 200:
+                    if ((await r.json()).get("workspace_id")):
+                        return True
             # Path-keyed lookup: reuse any row whose workdir denotes the same
             # directory (compare resolved, case-insensitive).
             async with s.get(f"{url}/workspaces") as r:
@@ -143,13 +152,6 @@ async def _bind_launch_dir(serve_url: str, session_key: str, launch_dir: str) ->
                     logger.warning("workspace list HTTP %d — turn runs unbound",
                                    r.status)
                     return False
-            # serve's row is the truth (the CLI's local AGENT_HOME may be a
-            # different instance) — skip the bind when already bound there
-            async with s.get(f"{url}/sessions?workspace={wid}") as r:
-                if r.status == 200:
-                    rows = (await r.json()).get("sessions") or []
-                    if any(row.get("session_key") == session_key for row in rows):
-                        return True
             async with s.post(f"{url}/convs/{session_key}/workspace",
                               json={"workspace_id": wid}) as r:
                 if r.status != 200:

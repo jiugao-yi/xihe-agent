@@ -409,6 +409,25 @@ class ChatMixin:
                                      status=404)
         return web.json_response({"ok": True, "workspace_id": workspace_id})
 
+    async def get_conv_workspace(self, request):
+        """GET /convs/{key}/workspace — this conversation's binding (single
+        row; /sessions list is capped, not a lookup path). 404 = no such
+        conversation (caller treats as unbound-but-unknown)."""
+        session_key = str(request.match_info["conv"])
+
+        def work():
+            entry = session_store.get_entry(session_key)
+            if entry is None:
+                return None
+            return {"workspace_id": entry.workspace_id or None}
+
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, work)
+        if result is None:
+            return web.json_response({"ok": False, "reason": "no session"},
+                                     status=404)
+        return web.json_response({"ok": True, **result})
+
     async def get_messages(self, request):
         conv_id = request.match_info["conv"]
 
@@ -814,6 +833,7 @@ def add_routes(router, app):
     router.add_get("/sessions", app.list_sessions)
     router.add_post("/convs", app.create_conv)
     router.add_get("/convs/{conv}/messages", app.get_messages)
+    router.add_get("/convs/{conv}/workspace", app.get_conv_workspace)
     router.add_get("/convs/{conv}/trace/{msg_id}", app.get_trace)
     router.add_post("/convs/{conv}/reset", app.reset_session)
     router.add_post("/convs/{conv}/truncate", app.truncate_conv)
