@@ -507,14 +507,16 @@ class TurnEngineMixin:
         # title_updated: the auto-title background thread fires AFTER the
         # turn's terminal (aux LLM takes seconds) — fanout via call_soon_
         # threadsafe so it lands on the event loop's ring/subscribers, not
-        # the (already-drained) turn emitter queue.
+        # the (already-drained) turn emitter queue. TWO pushes per first
+        # turn: provisional (opening line, ~1s) then refined (LLM result).
         session_key = frame.session_key
 
-        def _emit_title(session_id: str, title: str) -> None:
+        def _emit_title(session_id: str, title: str, provisional: bool) -> None:
             def _fan():
                 asyncio.ensure_future(self._fanout(session_key, {
                     "type": "title_updated", "session_key": session_key,
-                    "session_id": session_id, "title": title}))
+                    "session_id": session_id, "title": title,
+                    "provisional": provisional}))
             try:
                 loop.call_soon_threadsafe(_fan)
             except RuntimeError:

@@ -65,9 +65,10 @@ class TurnCallbacks:
     # Live span frames (phase start/end) — the desktop timing card grows
     # during the turn. CLI/gateway don't wire it (declared degradation).
     span_event: Callable[[dict], None] | None = None
-    # Auto-title background thread, on success (session_id, title). serve
-    # wires it to a title_updated event; other modes leave it None.
-    title_done: Callable[[str, str], None] | None = None
+    # Auto-title background thread, (session_id, title, provisional) — fires
+    # twice per first turn (provisional opening-line, then refined). serve
+    # wires it to title_updated events; other modes leave it None.
+    title_done: Callable[[str, str, bool], None] | None = None
 
 
 class TurnState:

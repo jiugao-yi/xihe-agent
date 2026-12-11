@@ -216,6 +216,9 @@ export interface ConvRecord {
    *  resolves with the MATERIALIZED session key（re-key 落定后），null = 失败/
    *  壳被删——等待者据此继续或中止。 */
   createInFlight?: Promise<string | null>
+  /** Current title is the auto-title's provisional opening line — replaceable
+   *  by the refined title_updated event; user rename clears it. */
+  titleProvisional?: boolean
   /** 本端发起的 turn 在途（原 localInflight 语义） */
   ownTurn?: boolean
   /** 跨端 turn_start 去重（原 seenTurnStarts 语义） */
@@ -1058,13 +1061,17 @@ export const useStore = create<DesktopState>()((set, get) => {
       }))
       setConvRunning(conv, false)
     } else if (e.type === 'title_updated') {
-      // Auto-title landed on the server (background aux-LLM thread, after
-      // the turn's terminal) — apply it directly; no sync/timer needed.
-      // Guard: user-named titles win; '新对话' (and the untitled sync
-      // placeholder) are provisional and MUST be replaceable.
+      // Auto-title landed on the server. TWO pushes per first turn:
+      // provisional (opening line, ~1s) then refined (aux LLM). Guard:
+      // user-named titles (titleProvisional cleared by rename) never
+      // clobber; '新对话'/empty accept anything; a provisional title is
+      // replaced by the refined event.
       if (e.session_key && e.title) {
-        mutateConv(e.session_key, (r) =>
-          !r.title || r.title === '新对话' ? { ...r, title: e.title } : r)
+        mutateConv(e.session_key, (r) => {
+          const replaceable = !r.title || r.title === '新对话' || r.titleProvisional === true
+          if (!replaceable) return r
+          return { ...r, title: e.title, titleProvisional: e.provisional === true }
+        })
       }
     }
     // hello: connection metadata, already applied via connectServe
@@ -1291,6 +1298,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         ...(local?.ownTurn != null ? { ownTurn: local.ownTurn } : {}),
         ...(local?.lastSeenTurnId != null ? { lastSeenTurnId: local.lastSeenTurnId } : {}),
         ...(local?.lastSeq != null ? { lastSeq: local.lastSeq } : {}),
+        ...(local?.titleProvisional != null ? { titleProvisional: local.titleProvisional } : {}),
       }
     }
     for (const rec of Object.values(before)) {
@@ -2016,14 +2024,15 @@ export const useStore = create<DesktopState>()((set, get) => {
         const ok = await setConversationTitle(convId, t)
         if (!ok) return
       }
-      mutateConv(convId, (r) => ({ ...r, title: t }))
+      // User-named: the refined auto-title event must not clobber this.
+      mutateConv(convId, (r) => ({ ...r, title: t, titleProvisional: false }))
     },
 
     regenerateTitle: async (convId) => {
       if (!get().serveConnected) return null
       const title = await regenerateConversationTitle(convId)
       if (title) {
-        mutateConv(convId, (r) => ({ ...r, title }))
+        mutateConv(convId, (r) => ({ ...r, title, titleProvisional: false }))
       }
       return title
     },

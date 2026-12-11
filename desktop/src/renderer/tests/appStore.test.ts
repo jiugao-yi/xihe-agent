@@ -174,10 +174,19 @@ describe('批 2 回归 3/4/5: 首条消息物化', () => {
     expect(s.sessions[KEY].length).toBe(2)
     expect(s.sessions[KEY][0].content).toBe('你好')
 
-    // title_updated 即时出现
-    fire({ type: 'title_updated', session_key: KEY, title: '招呼记录' })
+    // title_updated 两段推送：provisional（开场行）先落，refined 后到覆盖；
+    // 用户改名（titleProvisional 清除）后 refined 不得覆盖
+    fire({ type: 'title_updated', session_key: KEY, title: '招呼临时', provisional: true })
+    expect(useStore.getState().convs[KEY].title).toBe('招呼临时')
+    expect(useStore.getState().convs[KEY].titleProvisional).toBe(true)
+    fire({ type: 'title_updated', session_key: KEY, title: '招呼记录', provisional: false })
     expect(useStore.getState().convs[KEY].title).toBe('招呼记录')
+    expect(useStore.getState().convs[KEY].titleProvisional).toBe(false)
     expect(useStore.getState().conversations.find((c) => c.id === KEY)?.title).toBe('招呼记录')
+    // 用户改名后事件不再覆盖
+    await useStore.getState().renameConversation(KEY, '手动名')
+    fire({ type: 'title_updated', session_key: KEY, title: '又生成', provisional: false })
+    expect(useStore.getState().convs[KEY].title).toBe('手动名')
   })
 
   it('慢网络双击发送 → 单个 server 行，且两条消息都可达（F1 回归）', async () => {

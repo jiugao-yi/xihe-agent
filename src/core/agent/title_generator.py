@@ -125,17 +125,23 @@ def generate_title(user_message: str, assistant_response: str = "",
 def maybe_auto_title(session_id: str, user_message: str,
                      aux: Any,
                      conversation_history: Optional[list] = None,
-                     on_done: Optional[Callable[[str, str], None]] = None) -> None:
+                     on_done: Optional[Callable[[str, str, bool], None]] = None) -> None:
     """Fire-and-forget title generation on the session's first user message.
 
     Gate: this is the session's first user message (the loaded history contains
-    no user turn yet) and no title is set yet. Generates from the user message
-    alone, *upfront* — so an interrupted/errored first turn still gets a title
-    instead of lingering as "新对话".
+    no user turn yet) and no title is set yet.
 
-    ``on_done(session_id, title)`` fires (best-effort, background thread)
-    when a title lands — serve wires it to a `title_updated` event so live
-    views update without waiting for the next /sessions pull.
+    Two title_updated pushes fire in sequence (both best-effort, background
+    thread):
+    1. **provisional** — the opening line, immediately (~1s): the sidebar
+       shows something meaningful while the aux LLM runs (the aux call is
+       non-streamed and often lands AFTER the main response finished
+       streaming — the user-visible gap this closes).
+    2. **refined** — the LLM-generated title, when it lands and improves on
+       the provisional one.
+
+    ``on_done(session_id, title, provisional)`` — serve wires it to
+    title_updated events; clients replace only provisional/untitled titles.
     """
     if not session_id or not user_message:
         return
@@ -157,8 +163,9 @@ def maybe_auto_title(session_id: str, user_message: str,
 
 def _auto_title_thread(session_id: str,
                        user_message: str, aux: Any,
-                       on_done: Optional[Callable[[str, str], None]]) -> None:
-    """Background thread: generate a title from the opening message + save it."""
+                       on_done: Optional[Callable[[str, str, bool], None]]) -> None:
+    """Background thread: provisional title immediately, refined title when
+    the aux LLM returns."""
     try:
         from core.session import session_store
         existing = session_store.get_session_title(session_id)
@@ -167,22 +174,35 @@ def _auto_title_thread(session_id: str,
     except Exception:
         return
 
+    def _emit(title: str, provisional: bool) -> None:
+        if on_done:
+            try:
+                on_done(session_id, title, provisional)
+            except Exception:
+                logger.debug("auto-title on_done failed", exc_info=True)
+
+    # 1. Provisional: the opening line, immediately — no LLM round-trip.
+    temp = (user_message or "").strip().split("\n", 1)[0].strip()
+    temp = _truncate_at_sentence(temp, 30) if temp else ""
+    if _is_degenerate_title(temp or ""):
+        temp = ""
+    if temp:
+        try:
+            session_store.set_session_title(session_id, temp)
+            logger.debug("Provisional session title: %s", temp)
+            _emit(temp, True)
+        except Exception as e:
+            logger.debug("Failed to set provisional title: %s", e)
+            temp = ""
+
+    # 2. Refined: the aux LLM's title, when it lands.
     title = generate_title(user_message, "", aux)
-    if not title:
-        # No usable content (reasoning model spent the budget on reasoning) —
-        # fall back to the opening line so the session isn't stuck as "新对话".
-        title = (user_message or "").strip().split("\n", 1)[0][:30]
-    if not title:
+    if not title or title == temp:
         return
 
     try:
         session_store.set_session_title(session_id, title)
         logger.debug("Auto-generated session title: %s", title)
+        _emit(title, False)
     except Exception as e:
         logger.debug("Failed to set auto-generated title: %s", e)
-        return
-    if on_done:
-        try:
-            on_done(session_id, title)
-        except Exception:
-            logger.debug("auto-title on_done failed", exc_info=True)
