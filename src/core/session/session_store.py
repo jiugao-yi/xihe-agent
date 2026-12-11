@@ -51,13 +51,27 @@ def set_session_workspace(session_key: str, workspace_id: "str | None") -> None:
     get_db().commit()
 
 
-def _key_for_sid(session_id: str) -> Optional[str]:
+def session_key_of(session_id: str) -> Optional[str]:
     """Reverse-lookup the owning session_key of a live session_id (message
-    writes stamp the key so the transcript survives round switches)."""
+    writes stamp the key so the transcript survives round switches).
+    Public face: consumers outside the store (e.g. the auto-title callback
+    translating session_id → conversation key)."""
     row = get_db().execute(
         "SELECT session_key FROM sessions WHERE session_id = ?",
         (session_id,)).fetchone()
     return row["session_key"] if row else None
+
+
+def now_iso() -> str:
+    """The store's canonical timestamp format (datetime.now().isoformat(),
+    local clock, no Z) — the same shape as sessions.updated_at. serve emits
+    it on activity events so clients sort on one consistent format."""
+    from core.session._types import _now
+    return _now()
+
+
+def _key_for_sid(session_id: str) -> Optional[str]:
+    return session_key_of(session_id)
 
 
 def _save_entry(entry: SessionEntry, commit: bool = True) -> None:

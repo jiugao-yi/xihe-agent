@@ -65,6 +65,9 @@ class TurnCallbacks:
     # Live span frames (phase start/end) — the desktop timing card grows
     # during the turn. CLI/gateway don't wire it (declared degradation).
     span_event: Callable[[dict], None] | None = None
+    # Auto-title background thread, on success (session_id, title). serve
+    # wires it to a title_updated event; other modes leave it None.
+    title_done: Callable[[str, str], None] | None = None
 
 
 class TurnState:
@@ -1119,7 +1122,8 @@ class XiheAgent:
         if not self.is_subagent:
             try:
                 from core.agent.title_generator import maybe_auto_title
-                maybe_auto_title(session_id, user_message, self.aux, messages)
+                maybe_auto_title(session_id, user_message, self.aux, messages,
+                                 on_done=cb.title_done)
             except Exception:
                 logger.debug("auto title skipped", exc_info=True)
 

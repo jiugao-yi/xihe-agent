@@ -21,7 +21,7 @@ export type ServeEvent =
   | { type: 'assistant_push'; session_key: string; kind: 'image' | 'file'; path: string; caption: string }
   /** Cross-endpoint reset (bridge /reset, CLI, another window) — live round divider */
   | { type: 'session_reset'; session_key: string; origin?: string }
-  | { type: 'turn_start'; turn_id: string; session_key: string; auto_reset?: string | null }
+  | { type: 'turn_start'; turn_id: string; session_key: string; auto_reset?: string | null; activity_at?: string }
   | { type: 'text_delta'; turn_id: string; session_key: string; text: string; by?: string }
   | { type: 'thought_delta'; turn_id: string; session_key: string; text: string; by?: string }
   | { type: 'tool_call'; turn_id: string; session_key: string; name: string; args: string; by?: string; id?: number; tool_goal?: string }
@@ -38,8 +38,11 @@ export type ServeEvent =
   | { type: 'approval_resolved'; turn_id: string; session_key: string; id: string; group?: string; approved: boolean; reason: string }
   | { type: 'clarify_request'; turn_id: string; session_key: string; id: string; question: string; options: string[] }
   | { type: 'clarify_resolved'; turn_id: string; session_key: string; id: string; status: string; answer?: string | null }
-  | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage }
-  | { type: 'error'; turn_id?: string; session_key?: string; message: string }
+  | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage; activity_at?: string }
+  | { type: 'error'; turn_id?: string; session_key?: string; message: string; activity_at?: string }
+  /** Auto-title landed on the server (aux-LLM background thread, after the
+   *  turn's terminal) — live sidebar updates without a /sessions pull. */
+  | { type: 'title_updated'; session_key: string; session_id?: string; title: string }
 
 export interface ServeHealth {
   ok: boolean

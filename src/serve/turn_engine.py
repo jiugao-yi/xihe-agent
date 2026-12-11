@@ -454,6 +454,10 @@ class TurnEngineMixin:
             "attachments": att_meta or None,
             "origin": frame.origin,
             "auto_reset": auto_reset,
+            # The conversation's activity clock, as seen by the SERVER: the
+            # sidebar's sort key. Riding the event (not pulled via /sessions)
+            # keeps every live view in phase without snapshot races.
+            "activity_at": session_store.now_iso(),
         }
         await self._fanout(frame.session_key, start_item)
         return att_meta
@@ -499,6 +503,25 @@ class TurnEngineMixin:
         q = _NotifyQueue(self._send_wake_drain(loop, drained))
         emitter = Emitter(q, frame.turn_id, frame.conv_id, frame.session_key)
         emitter._drain = (q, drained, loop)
+
+        # title_updated: the auto-title background thread fires AFTER the
+        # turn's terminal (aux LLM takes seconds) — fanout via call_soon_
+        # threadsafe so it lands on the event loop's ring/subscribers, not
+        # the (already-drained) turn emitter queue.
+        session_key = frame.session_key
+
+        def _emit_title(session_id: str, title: str) -> None:
+            def _fan():
+                asyncio.ensure_future(self._fanout(session_key, {
+                    "type": "title_updated", "session_key": session_key,
+                    "session_id": session_id, "title": title}))
+            try:
+                loop.call_soon_threadsafe(_fan)
+            except RuntimeError:
+                pass   # loop closed (serve shutdown mid-title)
+
+        cb = emitter_callbacks(emitter)
+        cb.title_done = _emit_title
         params = AgentTurnParams(
             session_key=frame.session_key,
             text=frame.text, cwd=cwd,
@@ -507,7 +530,7 @@ class TurnEngineMixin:
             regenerate=frame.regenerate,
             approval_key=approval_key,
             turn_id=frame.turn_id)
-        runner = AgentTurnRunner(self.ctx, params, emitter_callbacks(emitter))
+        runner = AgentTurnRunner(self.ctx, params, cb)
         return runner, emitter
 
     @staticmethod
@@ -601,10 +624,11 @@ class TurnEngineMixin:
             await self._fanout(frame.session_key, item)
 
         final, exit_reason, usage, err = await fut
+        activity_at = session_store.now_iso()
         if err:
             terminal = {"type": "error", "turn_id": frame.turn_id,
                         "session_key": frame.session_key, "message": err,
-                        "code": "turn_failed"}
+                        "code": "turn_failed", "activity_at": activity_at}
         else:
             # Tag interrupted turns so the desktop can render a stop
             # indicator, and api failures (chat() returns "API error: …"
@@ -612,7 +636,7 @@ class TurnEngineMixin:
             # replies.
             terminal = {"type": "complete", "turn_id": frame.turn_id,
                         "session_key": frame.session_key,
-                        "text": final or ""}
+                        "text": final or "", "activity_at": activity_at}
             if exit_reason in ("interrupted", "api_error", "api_timeout"):
                 terminal["reason"] = exit_reason
             if usage:

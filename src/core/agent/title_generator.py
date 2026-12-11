@@ -8,7 +8,7 @@ a daemon thread so it never adds latency to the user-facing reply.
 import logging
 import re
 import threading
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -124,13 +124,18 @@ def generate_title(user_message: str, assistant_response: str = "",
 
 def maybe_auto_title(session_id: str, user_message: str,
                      aux: Any,
-                     conversation_history: Optional[list] = None) -> None:
+                     conversation_history: Optional[list] = None,
+                     on_done: Optional[Callable[[str, str], None]] = None) -> None:
     """Fire-and-forget title generation on the session's first user message.
 
     Gate: this is the session's first user message (the loaded history contains
     no user turn yet) and no title is set yet. Generates from the user message
     alone, *upfront* — so an interrupted/errored first turn still gets a title
     instead of lingering as "新对话".
+
+    ``on_done(session_id, title)`` fires (best-effort, background thread)
+    when a title lands — serve wires it to a `title_updated` event so live
+    views update without waiting for the next /sessions pull.
     """
     if not session_id or not user_message:
         return
@@ -143,7 +148,7 @@ def maybe_auto_title(session_id: str, user_message: str,
 
     thread = threading.Thread(
         target=_auto_title_thread,
-        args=(session_id, user_message, aux),
+        args=(session_id, user_message, aux, on_done),
         daemon=True,
         name="auto-title",
     )
@@ -151,7 +156,8 @@ def maybe_auto_title(session_id: str, user_message: str,
 
 
 def _auto_title_thread(session_id: str,
-                       user_message: str, aux: Any) -> None:
+                       user_message: str, aux: Any,
+                       on_done: Optional[Callable[[str, str], None]]) -> None:
     """Background thread: generate a title from the opening message + save it."""
     try:
         from core.session import session_store
@@ -174,3 +180,9 @@ def _auto_title_thread(session_id: str,
         logger.debug("Auto-generated session title: %s", title)
     except Exception as e:
         logger.debug("Failed to set auto-generated title: %s", e)
+        return
+    if on_done:
+        try:
+            on_done(session_id, title)
+        except Exception:
+            logger.debug("auto-title on_done failed", exc_info=True)

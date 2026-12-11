@@ -283,7 +283,7 @@ interface DesktopState {
     plan?: boolean,
     regenerate?: boolean,
     attachments?: { name: string; path: string; size?: number; desc?: string }[]
-  ) => void
+  ) => Promise<void>
   /** Resend a user message: truncate the conversation to before it (serve
    * rows + local state) and send its text again as a fresh turn. No-ops while
    * a turn is streaming or serve is unreachable. */
@@ -302,7 +302,8 @@ interface DesktopState {
   /** Answer the active turn's pending clarify card (option click / free text). */
   answerClarify: (id: string, answer: string) => void
   newConversation: () => void
-  /** Async create via POST /convs — the server issues the session_key. */
+  /** Create a LOCAL shell conversation (no server row; the first send
+   *  materializes it — POST /convs happens then, with the binding). */
   newConversationAsync: (opts?: { workspaceId?: string }) => Promise<string | null>
   selectConversation: (convId: string) => void
   resetConversation: (convId: string) => Promise<void>
@@ -662,6 +663,8 @@ export const useStore = create<DesktopState>()((set, get) => {
       // Sidebar spinner: this conv has a live turn now (cleared on
       // complete/error — syncConversations re-syncs serve truth later).
       setConvRunning(conv, true)
+      // Server-clock activity bump (sort key, same clock as /sessions rows).
+      if (e.activity_at) bumpActivity(conv, e.activity_at)
       // Record the conv's serve session_key — the terminal panel joins
       // desktop quick-connects to the conversation they were opened from.
       if (e.session_key && !get().convSessionKeys[conv])
@@ -922,19 +925,14 @@ export const useStore = create<DesktopState>()((set, get) => {
         pendingClarify: expireClarify(m.pendingClarify),
         trace: sweepRunningTools(m.trace, interrupted ? 'interrupted' : 'done'),
       }))
+      // Activity clock: the event carries the SERVER's activity timestamp —
+      // bump the conversation's sort key immediately (in phase with every
+      // other view), no /sessions pull needed to re-sort.
+      if (e.activity_at) bumpActivity(conv, e.activity_at)
       if (get().serveConnected) {
-        // Refresh the conversation list so a serve-generated title (first turn)
-        // appears and the list re-sorts by recency. syncConversations never
-        // touches messages, so the just-finalised content is safe.
+        // Refresh the conversation list (message counts; title arrives via
+        // the title_updated event, not this pull).
         void syncConversations()
-        // serve generates the session title on a fire-and-forget aux-LLM thread
-        // started inside agent.chat, which lands AFTER `complete` — so the
-        // sync above usually reads the row before its title is written. Re-sync
-        // a moment later to pick up the generated title (manual refresh covers
-        // the slow-aux tail).
-        setTimeout(() => {
-          if (get().serveConnected) void syncConversations()
-        }, 2500)
       }
       trimSessions()
     } else if (e.type === 'error') {
@@ -942,6 +940,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // conv id is its tail segment.
       const conv = e.session_key || undefined
       if (!conv) return
+      if (e.activity_at) bumpActivity(conv, e.activity_at)
       localInflight.delete(conv)
       patchPending(conv, (m) => ({
         ...m,
@@ -954,6 +953,17 @@ export const useStore = create<DesktopState>()((set, get) => {
         trace: sweepRunningTools(m.trace),
       }))
       setConvRunning(conv, false)
+    } else if (e.type === 'title_updated') {
+      // Auto-title landed on the server (background aux-LLM thread, after
+      // the turn's terminal) — apply it directly; no sync/timer needed.
+      if (e.session_key && e.title) {
+        set((s) => ({
+          conversations: s.conversations.map((c) =>
+            c.id === e.session_key && (!c.title || c.title === '新对话')
+              ? { ...c, title: e.title }
+              : c),
+        }))
+      }
     }
     // hello: connection metadata, already applied via connectServe
   }
@@ -1027,6 +1037,12 @@ export const useStore = create<DesktopState>()((set, get) => {
   // a disconnect we never had.
   const localInflight = new Set<string>()
 
+  // Local shells with a POST /convs materialize in flight (first send).
+  // Keyed by the SHELL id; a second send during the POST waits on the same
+  // promise instead of issuing a second create (two server rows for one
+  // shell). Cleared in the promise's finally.
+  const materializing = new Map<string, Promise<void>>()
+
   function patchPending(convId: string | undefined, fn: (m: Message) => Message) {
     if (!convId) return
     const list = get().sessions[convId] ?? []
@@ -1061,6 +1077,23 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (idx < 0 || !!s.conversations[idx].running === running) return {}
       const next = s.conversations.slice()
       next[idx] = { ...next[idx], running: running || undefined }
+      return { conversations: next }
+    })
+  }
+
+  /** Set a conversation's sort key from the SERVER's activity clock (the
+   *  activity_at field on turn_start/complete). Events and /sessions rows
+   *  share one clock/format, so the sidebar's ordering never depends on
+   *  when a sync snapshot happened to land. */
+  function bumpActivity(convId: string, activityAt: string) {
+    set((s) => {
+      const idx = s.conversations.findIndex((c) => c.id === convId)
+      if (idx < 0) return {}
+      const cur = s.conversations[idx].updatedAt
+      // keep the newer of event vs row (string compare, one format)
+      if (cur && cur >= activityAt) return {}
+      const next = s.conversations.slice()
+      next[idx] = { ...next[idx], updatedAt: activityAt }
       return { conversations: next }
     })
   }
@@ -1136,10 +1169,17 @@ export const useStore = create<DesktopState>()((set, get) => {
         ?? (localTitle && localTitle !== '新对话' ? localTitle : undefined)
         ?? r.session_key.split(':').pop()
         ?? r.session_key
+      // Keep the NEWER of the row's updated_at and any event-bumped local
+      // value: activity events (turn_start/complete carry activity_at) land
+      // between snapshots and must not be rewound by an older snapshot row.
+      const rowAt = r.updated_at
+      const localAt = local.get(r.session_key)?.updatedAt
+      const updatedAt = rowAt && localAt
+        ? (rowAt > localAt ? rowAt : localAt)
+        : (rowAt ?? localAt)
       merged.push({ id: r.session_key, title, synced: true,
                     running: r.running || undefined,
-                    updatedAt: r.updated_at
-                      ?? local.get(r.session_key)?.updatedAt })
+                    updatedAt })
     }
     for (const c of localOnly) {
       if (seen.has(c.id)) continue
@@ -1477,9 +1517,92 @@ export const useStore = create<DesktopState>()((set, get) => {
 
     bumpFsVersion: () => set((s) => ({ fsVersion: s.fsVersion + 1 })),
 
-    sendMessage: (text: string, plan?: boolean, regenerate?: boolean, attachments?: { name: string; path: string; size?: number; desc?: string }[]) => {
-      const convId = get().activeConvId
+    sendMessage: async (text: string, plan?: boolean, regenerate?: boolean, attachments?: { name: string; path: string; size?: number; desc?: string }[]) => {
+      let convId = get().activeConvId
       if (!convId) return
+
+      // Local shell (unsent 新对话): materialize the server conversation NOW
+      // (first-send semantics, the CLI's anti-empty-row rule) and swap the
+      // shell's provisional id for the server key — every downstream map
+      // re-keys with it, so events and frames address the real conversation.
+      // A failed materialize ABORTS the send (the error bubble below shows
+      // why) — falling through would send under the provisional id with no
+      // key: events can never match, the stuck-thinking bug class.
+      // materializing = the shell already has a create in flight (a second
+      // send click during the POST would create a second server row);
+      // senders await the swap, they don't re-issue the POST.
+      const shell = get().conversations.find((c) => c.id === convId)
+      if (convId && shell && !shell.synced && !get().convSessionKeys[convId]) {
+        const shellId: string = convId
+        let waiter: Promise<void> | null = null
+        if (materializing.has(shellId)) {
+          waiter = materializing.get(shellId)!
+        } else if (get().serveConnected) {
+          const wid = get().convWorkspace[shellId]
+          // A shell the user RENAMED locally carries its title into the
+          // create body (server-persisted; auto-title skips titled rows).
+          const shellTitle = shell.title && shell.title !== '新对话' ? shell.title : undefined
+          const create = createConversation({
+            ...(wid ? { workspace_id: wid } : {}),
+            ...(shellTitle ? { title: shellTitle } : {}),
+          })
+          const done = create.then(() => undefined).catch(() => undefined)
+            .finally(() => materializing.delete(shellId))
+          materializing.set(shellId, done)
+          waiter = done
+          const created = await create
+          if (created) {
+            const newId = created.session_key
+            set((s) => {
+              const sessions = { ...s.sessions }
+              const rows = sessions[shellId] ?? []
+              delete sessions[shellId]
+              sessions[newId] = rows
+              const convWorkspace = { ...s.convWorkspace }
+              delete convWorkspace[shellId]
+              if (wid) convWorkspace[newId] = wid
+              const convSessionKeys = { ...s.convSessionKeys }
+              delete convSessionKeys[shellId]
+              const convSeqs = { ...s.convSeqs }
+              delete convSeqs[shellId]
+              return {
+                conversations: s.conversations.map((c) =>
+                  c.id === shellId
+                    ? { ...c, id: newId, synced: true,
+                        title: c.title ?? created.title ?? undefined }
+                    : c),
+                // Only pull the selection back if the user is still on the
+                // shell — they may have switched conversations mid-POST.
+                activeConvId: s.activeConvId === shellId ? newId : s.activeConvId,
+                sessions,
+                convSessionKeys: { ...convSessionKeys, [newId]: created.session_key },
+                convSeqs,
+                convWorkspace,
+              }
+            })
+            persistWs()
+            convId = newId
+          } else {
+            // Create failed (serve up, request failed) → abort the send.
+            set((s) => ({
+              sessions: {
+                ...s.sessions,
+                [shellId]: [
+                  ...(s.sessions[shellId] ?? []),
+                  { id: uid(), role: 'user', content: text,
+                    ts: new Date().toISOString(),
+                    ...(attachments?.length ? { attachments } : {}) },
+                  { id: uid(), role: 'assistant',
+                    content: '⚠️ 创建会话失败（serve 未响应），消息未发送。请重试。',
+                    ts: new Date().toISOString(), pending: false, error: true },
+                ],
+              },
+            }))
+            return
+          }
+        }
+        if (waiter) await waiter.catch(() => undefined)
+      }
 
       const prev = get().sessions[convId] ?? []
       const userMsg: Message = {
@@ -1510,13 +1633,6 @@ export const useStore = create<DesktopState>()((set, get) => {
           plan || undefined, regenerate || undefined,
           attachments?.length ? attachments : undefined)
         if (sent) {
-          // First send creates the session server-side → mark synced so a later
-          // delete knows to delete it there (not just locally).
-          set((s) => ({
-            conversations: s.conversations.map((c) =>
-              c.id === convId ? { ...c, synced: true } : c
-            ),
-          }))
           return
         }
         // sendTurn refused (stale closed socket — `stream` is only ever
@@ -1617,10 +1733,10 @@ export const useStore = create<DesktopState>()((set, get) => {
     },
 
     newConversation: () => {
-      // Blank reuse guard: an active blank conversation just created (its
-      // creation call already landed) prevents stacking empty entries.
+      // Blank reuse guard: an active UNSNT shell (no messages yet — it never
+      // reached the server) is reused instead of stacking local entries.
       const cur = get().conversations.find((c) => c.id === get().activeConvId)
-      if (cur && (get().sessions[cur.id] ?? []).length === 0) return
+      if (cur && !cur.synced && (get().sessions[cur.id] ?? []).length === 0) return
       // Inherit the active conversation's workspace binding — a new chat
       // opened while working in a workspace keeps that context (cwd, @
       // mentions, relative paths), matching the workspace-view fast path.
@@ -1629,35 +1745,31 @@ export const useStore = create<DesktopState>()((set, get) => {
       void get().newConversationAsync(activeWid ? { workspaceId: activeWid } : undefined)
     },
 
-    newConversationAsync: async (opts?: { workspaceId?: string }) => {
-      // The server is the sole issuer of session_keys — create the
-      // conversation there, then insert it locally keyed by the key's tail.
-      // The workspace binding rides the create body (server-side binding).
-      const created = await createConversation(opts?.workspaceId
-        ? { workspace_id: opts.workspaceId }
-        : undefined)
-      if (!created) return null
-      const convId = created.session_key
+    newConversationAsync: (opts?: { workspaceId?: string }) => {
+      // LOCAL SHELL only — no POST /convs, no server row: a conversation is
+      // real when it has interacted (same semantics as the CLI: first send
+      // materializes it). Clicking 新对话 repeatedly then closing leaves no
+      // 0-message rows behind. The first sendMessage creates the server
+      // session (with the workspace binding) and swaps the local shell's id
+      // for the server key — the "stuck 正在思考" bug class can't recur
+      // because the shell never sends frames or subscribes events under
+      // its provisional id.
+      const convId = 'local-' + uid()
       set((s) => ({
-        conversations: [{ id: convId, title: created.title || '新对话', synced: true,
-                          // ConvGroups sorts within a group by updatedAt DESC
-                          // (string compare) — the SERVER's format (local
-                          // time, no Z): a client-minted UTC string sorts
-                          // below every server row (Z-string < local digits).
-                          updatedAt: created.updated_at ?? undefined },
+        conversations: [{ id: convId, title: '新对话', synced: false },
           ...s.conversations],
         activeConvId: convId,
         sessions: { ...s.sessions, [convId]: [] },
-        convSessionKeys: { ...s.convSessionKeys, [convId]: created.session_key },
-        // Mirror the server-side binding locally (sidebar grouping, file
-        // tree, the input-bar workspace chip all read this map).
+        // Mirror the intended binding locally (sidebar grouping, file tree,
+        // the input-bar workspace chip read this map; the first send carries
+        // it into the create body).
         ...(opts?.workspaceId
           ? { convWorkspace: { ...s.convWorkspace, [convId]: opts.workspaceId } }
           : {}),
       }))
       persistWs()
       trimSessions()
-      return convId
+      return Promise.resolve(convId)
     },
 
     selectConversation: (convId) => {
@@ -1882,15 +1994,14 @@ export const useStore = create<DesktopState>()((set, get) => {
     // is the workspace fast path (also the "新对话" button inside workspace view).
     openConversationInWorkspace: async (workspaceId) => {
       if (!get().workspaces.some((w) => w.id === workspaceId)) return
-      // Reuse the active conv if it's still a blank, unsent "新对话" already
-      // bound to this workspace — avoids a stack of empty entries from repeated
-      // clicks in workspace view. Blank = no messages and no live turn; the
-      // conv is server-synced the moment it's created (key-direct), so
-      // synced-ness can't gate reuse — a running turn can.
+      // Reuse the active conv if it's still a blank LOCAL shell (never sent —
+      // no server row exists) already bound to this workspace — repeated
+      // clicks in workspace view reuse it instead of stacking shells.
       const activeConvId = get().activeConvId
       const cur = get().conversations.find((c) => c.id === activeConvId)
       if (
         cur &&
+        !cur.synced &&
         (get().sessions[cur.id] ?? []).length === 0 &&
         !cur.running &&
         get().convWorkspace[cur.id] === workspaceId

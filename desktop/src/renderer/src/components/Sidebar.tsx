@@ -547,7 +547,13 @@ function ConvGroups({
     g.convs.push(c)
   }
   for (const g of groups.values()) {
-    g.convs.sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
+    // Unsent local shells (no server row yet) always lead their group:
+    // they're the active intent, newest by definition, and have no server
+    // timestamp to sort by.
+    g.convs.sort((a, b) => {
+      if (a.synced !== b.synced) return a.synced ? 1 : -1
+      return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+    })
   }
   // Group order = the workspace list's own order (server: updated_at DESC);
   // 默认 always last. Workspaces with no conversations stay hidden.
