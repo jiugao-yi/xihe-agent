@@ -193,9 +193,9 @@ export interface Message {
  *  exists and the record's id IS the session_key. */
 export type ConvPhase = 'shell' | 'materializing' | 'live'
 
-/** Internal per-conversation truth (state.convs). The old public faces
- *  (conversations / convWorkspace / convSessionKeys / convSeqs) are derived
- *  projections refreshed by refreshConvProjections() inside mutateConv. */
+/** Internal per-conversation truth (state.convs). The public faces
+ *  (conversations / convWorkspace / convSessionKeys / sessions) are derived
+ *  projections refreshed by projectConvs() inside mutateConv. */
 export interface ConvRecord {
   /** live: server session_key; shell: 'local-<uid>' — never routes events. */
   id: string
@@ -256,15 +256,13 @@ function projectConvs(s: Pick<DesktopState, 'convs'>): Partial<DesktopState> {
   }))
   const convWorkspace: Record<string, string> = {}
   const convSessionKeys: Record<string, string> = {}
-  const convSeqs: Record<string, number> = {}
   const sessions: Record<string, Message[]> = {}
   for (const r of Object.values(s.convs)) {
     if (r.workspaceId) convWorkspace[r.id] = r.workspaceId
     if (r.phase === 'live') convSessionKeys[r.id] = r.sessionKey ?? r.id
-    if (r.lastSeq != null) convSeqs[r.id] = r.lastSeq
     if (r.messages !== undefined) sessions[r.id] = r.messages
   }
-  return { conversations, convWorkspace, convSessionKeys, convSeqs, sessions }
+  return { conversations, convWorkspace, convSessionKeys, sessions }
 }
 
 export interface DesktopState {
@@ -345,9 +343,6 @@ export interface DesktopState {
    *  panel uses the ACTIVE conversation's key when quick-connecting so the
    *  session is grouped with it; agent-triggered sessions carry it already. */
   convSessionKeys: Record<string, string>
-  /** conversation → last event seq seen (attach resumes from it — replay
-   *  replaces the transcript-refetch fallback for missed events). */
-  convSeqs: Record<string, number>
   /** reusable working-directory entities (desktop-only, persisted) */
   workspaces: Workspace[]
   /** conversation id → workspace_id binding; the single source of truth for which
@@ -423,7 +418,11 @@ export interface DesktopState {
   openWorkspace: (workspaceId: string) => void
   /** Leave workspace view; the sidebar returns to the full conversation list. */
   exitWorkspace: () => void
-  hydrateWorkspaceStore: () => Promise<void>
+  hydrateWorkspaceStore: () => Promise<string | null>
+  /** App-mount boot chain: hydrate window state → connect serve (sync prefers
+   *  the restored conv) → activate the picked conv. Single sequential chain —
+   *  component code never calls the stages individually. */
+  bootstrapSession: () => Promise<void>
   /** Read effective xihe config from ~/.xihe-agent/config.yaml into state. */
   hydrateXiheConfig: () => Promise<void>
   /** Desktop theme mode. 'dark' until hydrateTheme() reads the persisted
@@ -466,7 +465,12 @@ export interface DesktopState {
    *  re-read effective values into state. Returns whether the write succeeded.
    *  Edits take effect on the running serve only after serveRestart(). */
   saveXiheConfig: (patch: XiheConfigPatch) => Promise<boolean>
-  connectServe: () => Promise<boolean>
+  /** `prefer` = the boot chain's restored conv id, passed into the first sync
+   *  (pickActive preference). Later callers (xihe:status push) omit it. */
+  connectServe: (prefer?: string | null) => Promise<boolean>
+  /** Rebuild the conversation list from serve /sessions (exposed for the
+   *  boot-race tests; the boot chain goes through connectServe). */
+  syncConversations: (prefer?: string | null) => Promise<void>
   /** Apply a process-level status update from main. running → drive connectServe
    *  (the real connect trigger now); stopped/errored → drop serveConnected and
    *  stop the WS client from racing main's restart. */
@@ -483,10 +487,9 @@ export interface DesktopState {
 
 // View-state restore bookkeeping. `wsHydrated` gates the window-state writer —
 // before the store file has been read, boot-time nulls must not clobber it.
-// `restoredConvId` is the one-shot pickActive preference: consumed by the
-// first syncConversations (or dropped when the conv no longer exists).
+// The restored conv id is NOT a module variable: the boot chain
+// (bootstrapSession) passes it through hydrate → connect → sync as a local.
 let wsHydrated = false
-let restoredConvId: string | null = null
 // Stable identity of THIS window's persisted record. Future extra windows
 // each carry their own entry in windows.json's `windows` array.
 const WINDOW_ID = 'main'
@@ -537,8 +540,7 @@ function windowRecordOf(s: {
 const MAX_SESSIONS = 16
 
 export const useStore = create<DesktopState>()((set, get) => {
-  /** session_key of a live conv (undefined for shells) — new-code read path;
-   *  reading the convSessionKeys projection directly is transitional only. */
+  /** session_key of a live conv (undefined for shells). */
   function convKeyOf(convId: string | null | undefined): string | undefined {
     if (!convId) return undefined
     const r = get().convs[convId]
@@ -1173,7 +1175,10 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  are preserved at the top. Never touches messages. */
   let syncInFlight = false
   let syncQueued = false
-  async function syncConversations() {
+  /** `prefer` is the boot chain's restored conv id: honored only when no conv
+   *  is active yet and the record survived on the server; dropped otherwise
+   *  (the auto-pick or the user's selection stands). */
+  async function syncConversations(prefer?: string | null) {
     if (!get().serveConnected) return
     // Coalesce: event bursts (complete + cron_result + reconnect) each fire a
     // sync; overlap runs the same requests N times. One in-flight + one
@@ -1238,9 +1243,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     // and the server has history → land on the most recent so the chat isn't an
     // empty CTA despite a populated list. Self-limiting: once a conv is active
     // this never overrides the user's selection. A restored lastView convId
-    // (app restart) outranks recency — one-shot, consumed here.
-    const prefer = restoredConvId
-    restoredConvId = null
+    // (app restart, passed by the boot chain) outranks recency.
     const sorted = sortConvs(Object.values(mergedConvs))
     const pickActive =
       prevActive ??
@@ -1528,9 +1531,9 @@ export const useStore = create<DesktopState>()((set, get) => {
     shellCmdDraft: null,
     lightbox: null,
     convSessionKeys: {},
-    convSeqs: {},
-    // Empty until hydrateWorkspaceStore() loads ~/.xihe-desktop/workspaces.json
-    // on app mount (file IO is async, so the store can't seed synchronously).
+    // Empty until the boot chain's hydrate stage loads
+    // ~/.xihe-desktop/workspaces.json (file IO is async, so the store can't
+    // seed synchronously).
     workspaces: [],
     convWorkspace: {},
     activeWorkspaceId: null,
@@ -2126,17 +2129,19 @@ export const useStore = create<DesktopState>()((set, get) => {
 
     exitWorkspace: () => set({ activeWorkspaceId: null }),
 
-    // Load ~/.xihe-desktop/workspaces.json into state. Called once on app mount
-    // (file IO is async, so the store seeds empty and fills shortly after).
+    // Load ~/.xihe-desktop/workspaces.json into state. Called from the boot
+    // chain (bootstrapSession) — never concurrently with connectServe (that
+    // ordering is what used to need the restored-conv replay race patch).
     // Also restores this window's last view: the workspace the sidebar was
-    // scoped to, the conversation that was open, and each workspace's file
-    // tabs (seeded as buckets; the swap subscription mounts the right one).
-    hydrateWorkspaceStore: async () => {
+    // scoped to, and each workspace's file tabs (seeded as buckets; the swap
+    // subscription mounts the right one). Returns the restored conv id for
+    // the chain's pickActive preference.
+    hydrateWorkspaceStore: async (): Promise<string | null> => {
       // Window layout from the desktop-local file; the workspace registry and
       // conversation bindings come from serve (syncConversations merges them).
       const data = await loadWindowStore()
       const win = data.windows.find((w) => w.id === WINDOW_ID) ?? data.windows[0]
-      restoredConvId = win?.convId ?? null
+      const restoredConvId = win?.convId ?? null
       const seeded: typeof tabBuckets = {}
       for (const [k, rec] of Object.entries(win?.tabsByWorkspace ?? {})) {
         const tabs: EditorTab[] = rec.tabs.map((p) => ({
@@ -2154,6 +2159,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         }
       }
       tabBuckets = seeded
+      wsHydrated = true
       const wsId = win?.workspaceId ?? null
       // The workspace registry comes from serve (its durable home); the local
       // file no longer carries it. Offline (null) → empty until serve connects.
@@ -2166,31 +2172,23 @@ export const useStore = create<DesktopState>()((set, get) => {
         workspaces,
         activeWorkspaceId: wsOk ? wsId : null,
       })
-      // Remount the current key's bucket: the swap subscription may have
-      // mounted an empty one already when conversations synced before this
-      // file read landed (its buckets weren't seeded yet).
+      // Remount the current key's bucket: the swap subscription mounted an
+      // empty one at boot (buckets weren't seeded yet when the store started).
       const cur = tabBuckets[tabKeyOf(get())] ?? { tabs: [], active: null }
       useStore.setState({ editorTabs: cur.tabs, activeTabId: cur.active })
-      // Race: connectServe's sync may have ALREADY picked a conversation (the
-      // auto-pick couldn't see restoredConvId yet) — re-apply the restored one
-      // on top. Conversations still empty → leave the preference for pickActive.
-      const convs = get().convs
-      if (restoredConvId && restoredConvId in convs) {
-        if (get().activeConvId !== restoredConvId) {
-          const convId = restoredConvId
-          set({ activeConvId: convId })
-          // activate (load + attach): restored conv must join the event
-          // stream, not just render — cross-endpoint turns invisible here
-          // otherwise until a manual re-select.
-          void activateConversation(convId)
-        }
-        restoredConvId = null
-      } else if (Object.keys(convs).length > 0) {
-        // Synced, but the restored conv is gone (deleted elsewhere / was an
-        // unsent local 新对话) — the auto-pick stands.
-        restoredConvId = null
-      }
-      wsHydrated = true
+      return restoredConvId
+    },
+
+    /** Boot chain (App mount): hydrate the window file FIRST, then connect
+     *  (sync carries the restored conv as pickActive preference), then
+     *  activate the picked conv (load + attach — cross-endpoint turns stream
+     *  immediately). Sequential on purpose: the old concurrent mount raced
+     *  hydrate against connect's sync and needed a replay patch to recover. */
+    bootstrapSession: async () => {
+      const restored = await get().hydrateWorkspaceStore()
+      await get().connectServe(restored)
+      const active = get().activeConvId
+      if (active) await activateConversation(active)
     },
 
     hydrateXiheConfig: async () => {
@@ -2248,6 +2246,8 @@ export const useStore = create<DesktopState>()((set, get) => {
       }, { onlyIfLoaded: true })
     },
 
+    syncConversations: (prefer?: string | null) => syncConversations(prefer),
+
     applyXiheStatus: (s) => {
       set({ xiheStatus: s })
       if (s.state === 'running') {
@@ -2265,7 +2265,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       }
     },
 
-    connectServe: async () => {
+    connectServe: async (prefer?: string | null) => {
       // Idempotent vs concurrent re-entry (xihe:status pull+push + App mount).
       if (connectInFlight || get().serveConnected) return get().serveConnected
       connectInFlight = true
@@ -2286,10 +2286,12 @@ export const useStore = create<DesktopState>()((set, get) => {
         // pre-connect) — refill it now; workspaces live on serve.
         void refreshWorkspaces()
         // Sync the conversation list first (it may auto-select a conv when
-        // none is active), THEN load that conv's history — firing both
-        // concurrently makes load bail on the pre-sync null activeConvId and
-        // leaves the just-selected conv empty.
-        void syncConversations().then(() => loadActiveHistory())
+        // none is active — the boot chain's restored id, if the record
+        // survived), THEN load that conv's history — firing both concurrently
+        // makes load bail on the pre-sync null activeConvId and leaves the
+        // just-selected conv empty. Awaited: the boot chain reads activeConvId
+        // right after connectServe resolves.
+        await syncConversations(prefer).then(() => loadActiveHistory())
         return true
       } finally {
         connectInFlight = false

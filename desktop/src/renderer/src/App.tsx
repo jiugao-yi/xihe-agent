@@ -41,8 +41,7 @@ function EdgeStrip({ side, title, onClick, children }: {
 }
 
 export default function App() {
-  const connectServe = useStore((s) => s.connectServe)
-  const hydrateWorkspaceStore = useStore((s) => s.hydrateWorkspaceStore)
+  const bootstrapSession = useStore((s) => s.bootstrapSession)
   const hydrateXiheConfig = useStore((s) => s.hydrateXiheConfig)
   const activeTab = useStore((s) => s.activeTab)
   const setTab = useStore((s) => s.setTab)
@@ -87,10 +86,13 @@ export default function App() {
   const activeEditorPath =
     activeEditorTab?.kind === 'file' && activeEditorTab.path ? activeEditorTab.path : null
 
-  // Fallback: if main's xihe:status push never arrives, this /health probe still connects.
+  // Boot chain for session state: hydrate window file → connect (sync) →
+  // activate the restored conv. One sequential async chain — a second
+  // concurrent connectServe (the xihe:status pull below) is safe: the
+  // in-flight guard dedups it.
   useEffect(() => {
-    void connectServe()
-  }, [connectServe])
+    void bootstrapSession()
+  }, [bootstrapSession])
 
   // Dev only: monaco sits outside the dep optimizer (worker imports), so its
   // first load streams hundreds of source modules. Warm it shortly after
@@ -120,10 +122,6 @@ export default function App() {
   }, [applyXiheStatus])
 
   useEffect(() => {
-    void hydrateWorkspaceStore()
-  }, [hydrateWorkspaceStore])
-
-  useEffect(() => {
     void hydrateXiheConfig()
   }, [hydrateXiheConfig])
 
@@ -149,8 +147,7 @@ export default function App() {
   }, [theme])
 
   // Workspace bound to the active conversation. Derived here (not stored on
-  // ConvMeta) so it survives syncConversations rebuilds — the binding lives
-  // only in the convWorkspace map.
+  // ConvMeta) so it survives syncConversations rebuilds.
   const activeConvId = useStore((s) => s.activeConvId)
   const boundWsId = activeConvId ? convWorkspace[activeConvId] : undefined
   const activeWs = boundWsId ? workspaces.find((w) => w.id === boundWsId) : undefined

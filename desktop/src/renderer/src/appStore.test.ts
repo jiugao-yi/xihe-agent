@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // ---- environment shims (must land before importing appStore) ----
 // desktop.ts reads window.desktop at module level; persist.ts only wraps it.
 const desktopStub = {
-  windowsLoad: vi.fn(async () => ({ windows: [] })),
+  windowsLoad: vi.fn(async (): Promise<{ windows: { id: string; workspaceId: string | null; convId: string | null; tabsByWorkspace: Record<string, { tabs: string[]; active: string | null }> }[] }> => ({ windows: [] })),
   windowsSave: vi.fn(async () => undefined),
   xiheConfigLoad: vi.fn(async () => ({})),
   settingsLoad: vi.fn(async () => ({ theme: 'dark', layoutMode: 'chat' })),
@@ -93,7 +93,6 @@ beforeEach(() => {
     conversations: [],
     convWorkspace: {},
     convSessionKeys: {},
-    convSeqs: {},
     sessions: {},
     activeConvId: null,
     serveConnected: false,
@@ -141,7 +140,6 @@ describe('批 2 回归 1/2: 新对话 shell —— 不发 POST、无残留', () 
     expect(after.conversations.length).toBe(0)
     expect(after.convWorkspace).toEqual({})
     expect(after.convSessionKeys).toEqual({})
-    expect(after.convSeqs).toEqual({})
   })
 })
 
@@ -281,7 +279,6 @@ describe('批 2 回归 7: 删除 live 会话 → 全投影清净', () => {
     expect(s.conversations).toEqual([])
     expect(s.convWorkspace).toEqual({})
     expect(s.convSessionKeys).toEqual({})
-    expect(s.convSeqs).toEqual({})
     expect(s.sessions[KEY]).toBeUndefined()
   })
 })
@@ -338,7 +335,7 @@ describe('批 2 回归 8: 排序随事件即时归位', () => {
 })
 
 describe('投影一致性', () => {
-  it('mutateConv 后 conversations/convWorkspace/convSessionKeys/convSeqs 同步', async () => {
+  it('mutateConv 后 conversations/convWorkspace/convSessionKeys 同步', async () => {
     const shellId = (await useStore.getState().newConversationAsync({ workspaceId: 'ws1' }))!
     let s = useStore.getState()
     expect(s.convWorkspace[shellId]).toBe('ws1')
@@ -355,10 +352,9 @@ describe('投影一致性', () => {
     expect(s.convSessionKeys[KEY]).toBe(KEY)
     expect(s.conversations.find((c) => c.id === KEY)?.synced).toBe(true)
 
-    // 事件 seq 进 record，投影同步
+    // 事件 seq 进 record
     fire({ type: 'text_delta', turn_id: 't', session_key: KEY, text: 'x', seq: 5 })
     expect(useStore.getState().convs[KEY].lastSeq).toBe(5)
-    expect(useStore.getState().convSeqs[KEY]).toBe(5)
 
     // 改绑定 → 投影换键
     useStore.setState({ workspaces: [{ id: 'ws2', name: 'w2', workdir: 'd' }] })
@@ -479,5 +475,69 @@ describe('批 3: messages 归位 + 守卫简化', () => {
     fire({ type: 'text_delta', turn_id: 't', session_key: KEY, text: 'x', seq: 9 })
     expect(useStore.getState().sessions[KEY]).toBeUndefined()
     expect(Object.keys(useStore.getState().convs).length).toBe(0)
+  })
+})
+
+describe('批 4: 启动链编排', () => {
+  it('bootstrapSession: hydrate → connect → 激活 restored conv（load + attach）', async () => {
+    desktopStub.windowsLoad.mockResolvedValue({
+      windows: [{ id: 'main', workspaceId: null, convId: KEY, tabsByWorkspace: {} }],
+    })
+    httpHandler = async (path) => {
+      if (path === '/health')
+        return { ok: true, version: 'v', service: 's', model: 'm', capabilities: [] }
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: 'x', updated_at: T0, msg_count: 2 }] }
+      if (path === '/history')
+        return { messages: [{ id: 'u1', role: 'user', content: 'hi' }] }
+      return null
+    }
+    await useStore.getState().bootstrapSession()
+    const s = useStore.getState()
+    expect(s.activeConvId).toBe(KEY)
+    expect(s.convs[KEY].phase).toBe('live')
+    // activated: transcript loaded AND event stream attached under the server key
+    expect(s.convs[KEY].messages!.length).toBe(1)
+    expect(s.sessions[KEY].length).toBe(1)
+    expect(fakeStream.attach).toHaveBeenCalledWith(KEY, KEY, undefined)
+  })
+
+  it('restored conv 已不存在 → 自动选最近会话，restored 不复活', async () => {
+    desktopStub.windowsLoad.mockResolvedValue({
+      windows: [{ id: 'main', workspaceId: null, convId: 'agent:main:ns:dm:gone', tabsByWorkspace: {} }],
+    })
+    httpHandler = async (path) => {
+      if (path === '/health')
+        return { ok: true, version: 'v', service: 's', model: 'm', capabilities: [] }
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: 'x', updated_at: T0, msg_count: 1 }] }
+      if (path === '/history') return { messages: [] }
+      return null
+    }
+    await useStore.getState().bootstrapSession()
+    expect(useStore.getState().activeConvId).toBe(KEY)
+    expect(Object.keys(useStore.getState().convs)).toEqual([KEY])
+  })
+
+  it('并发 sync 不双跑（in-flight 合并）', async () => {
+    await connectedServe()
+    let fetches = 0
+    let release: ((v: unknown) => void) | null = null
+    httpHandler = async (path) => {
+      if (path === '/sessions') {
+        fetches++
+        await new Promise((r) => (release = r))
+        return { sessions: [{ session_key: KEY, title: 'x', updated_at: T0, msg_count: 1 }] }
+      }
+      return null
+    }
+    const a = useStore.getState().syncConversations()
+    const b = useStore.getState().syncConversations()
+    release!(null)
+    await Promise.all([a, b])
+    // one /sessions fetch for the overlapping pair (the queued follow-up, if
+    // any, fires only 300ms later and finds the same rows)
+    expect(fetches).toBe(1)
+    expect(Object.keys(useStore.getState().convs).length).toBe(1)
   })
 })
