@@ -39,7 +39,7 @@ const fakeStream = {
 }
 let onEvent: ((e: unknown) => void) | null = null
 
-vi.mock('./lib/serveClient', async () => {
+vi.mock('../src/lib/serveClient', async () => {
   return {
     getHealth: async () => httpHandler('/health'),
     listSessions: async () => {
@@ -71,7 +71,7 @@ vi.mock('./lib/serveClient', async () => {
   }
 })
 
-const { useStore } = await import('./appStore')
+const { useStore } = await import('../src/appStore')
 
 const T0 = '2025-01-01 10:00:00'
 const T1 = '2025-01-01 11:00:00'

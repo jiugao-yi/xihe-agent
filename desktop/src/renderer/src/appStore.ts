@@ -1060,16 +1060,11 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'title_updated') {
       // Auto-title landed on the server (background aux-LLM thread, after
       // the turn's terminal) — apply it directly; no sync/timer needed.
-      // Guard: user-named titles win. '新对话' AND the sync-merge uuid-tail
-      // fallback (32-hex — installed when the snapshot landed before the
-      // title write) are both provisional and MUST be replaceable, or the
-      // event is permanently rejected and the sidebar sticks with garbage.
+      // Guard: user-named titles win; '新对话' (and the untitled sync
+      // placeholder) are provisional and MUST be replaceable.
       if (e.session_key && e.title) {
-        const uuidTail = /^[0-9a-f]{16,}$/.test(e.session_key.split(':').pop() ?? '')
         mutateConv(e.session_key, (r) =>
-          !r.title || r.title === '新对话' || (uuidTail && r.title === e.session_key.split(':').pop())
-            ? { ...r, title: e.title }
-            : r)
+          !r.title || r.title === '新对话' ? { ...r, title: e.title } : r)
       }
     }
     // hello: connection metadata, already applied via connectServe
@@ -1261,14 +1256,14 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (seen.has(r.session_key)) continue
       seen.add(r.session_key)
       const local = before[r.session_key]
-      // Local shell title ("新对话" / pre-send placeholder) beats a server row
-      // with no title yet (auto-title placeholder) — never a uuid-tail
-      // fallback label.
+      // Untitled server row ('新对话' placeholder, NOT a uuid-tail label): the
+      // auto-title lands seconds later and title_updated replaces it live.
+      // A uuid-tail fallback would install garbage that sticks for the whole
+      // window until the event arrives.
       const localTitle = local?.title
       const title = r.title
         ?? (localTitle && localTitle !== '新对话' ? localTitle : undefined)
-        ?? r.session_key.split(':').pop()
-        ?? r.session_key
+        ?? '新对话'
       // Keep the NEWER of the row's updated_at and any event-bumped local
       // value: activity events (turn_start/complete carry activity_at) land
       // between snapshots and must not be rewound by an older snapshot row.
