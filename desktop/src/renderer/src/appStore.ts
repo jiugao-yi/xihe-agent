@@ -235,9 +235,11 @@ function baseNameOf(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p
 }
 
-/** Conversation sort: unsent shells stay pinned at the top of their group;
- *  everything else by activityAt (desc), undefined last. Used both by the
- *  projection and by sync's insertion — one ordering, no re-sort drift. */
+/** Conversation sort: by activityAt (desc), undefined/-Infinity last — so
+ *  unsent shells SINK (auto-pick's "most recent" never lands on an empty
+ *  shell). Sidebar's shell-pinning-at-top is its own synced-aware sort —
+ *  the two orderings are intentionally different views. Used by the
+ *  projection and sync's insertion — one ordering, no re-sort drift. */
 function convSortKey(r: ConvRecord): number {
   return r.phase !== 'live' || !r.activityAt ? -Infinity : Date.parse(r.activityAt) || 0
 }
@@ -1303,6 +1305,12 @@ export const useStore = create<DesktopState>()((set, get) => {
     }
     for (const rec of Object.values(before)) {
       if (rec.phase !== 'live') mergedConvs[rec.id] = rec
+      // A live record the server's rows don't know YET (its GET raced the
+      // first send's POST /convs and lost): keep it — dropping it would
+      // vanish the conversation (sidebar + open chat) until the next sync.
+      else if (!serverIds.has(rec.sessionKey ?? '') && !seen.has(rec.id)) {
+        mergedConvs[rec.id] = rec
+      }
     }
     // Nothing selected yet (fresh boot, or the user just deleted the last conv)
     // and the server has history → land on the most recent so the chat isn't an

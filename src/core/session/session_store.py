@@ -70,10 +70,6 @@ def now_iso() -> str:
     return _now()
 
 
-def _key_for_sid(session_id: str) -> Optional[str]:
-    return session_key_of(session_id)
-
-
 def _save_entry(entry: SessionEntry, commit: bool = True) -> None:
     """Persist a SessionEntry.
 

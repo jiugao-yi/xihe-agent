@@ -183,10 +183,13 @@ describe('批 2 回归 3/4/5: 首条消息物化', () => {
     expect(useStore.getState().convs[KEY].title).toBe('招呼记录')
     expect(useStore.getState().convs[KEY].titleProvisional).toBe(false)
     expect(useStore.getState().conversations.find((c) => c.id === KEY)?.title).toBe('招呼记录')
-    // 用户改名后事件不再覆盖
+    // 用户改名后事件不再覆盖（rename 先落 server——mock /title 成功——
+    // 失败时 rename 直接 return，本地也不改，所以这里必须让 POST 成功）
+    httpHandler = async (path) => (path === '/title' ? { ok: true } : null)
     await useStore.getState().renameConversation(KEY, '手动名')
     fire({ type: 'title_updated', session_key: KEY, title: '又生成', provisional: false })
     expect(useStore.getState().convs[KEY].title).toBe('手动名')
+    expect(useStore.getState().convs[KEY].titleProvisional).toBe(false)
   })
 
   it('慢网络双击发送 → 单个 server 行，且两条消息都可达（F1 回归）', async () => {
@@ -284,6 +287,40 @@ describe('批 2 回归 6: sync 与物化并发 → 无双行', () => {
     expect(s.conversations[0].id).toBe(KEY)
     expect(s.conversations[0].synced).toBe(true)
     expect(s.activeConvId).toBe(KEY)
+  })
+
+  it('P1: sync rows 落后于物化（GET 先于 POST 到达）→ live conv 不被丢弃', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    // POST /convs succeeds and materializes the shell; the CONCURRENT
+    // /sessions snapshot predates it (GET lost the race server-side) —
+    // rows carry nothing. The live record must survive the merge.
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      if (path === '/sessions') return { sessions: [] }
+      return null
+    }
+    const sendP = useStore.getState().sendMessage('你好')
+    // fire the racing sync while the POST is in flight; its rows were
+    // fetched before the server saw the create
+    const syncP = useStore.getState().syncConversations()
+    await Promise.all([sendP, syncP])
+    const s = useStore.getState()
+    // survived the merge (not dropped by the live-row sweep)
+    expect(s.convs[KEY]).toBeDefined()
+    expect(s.convs[KEY].phase).toBe('live')
+    expect(s.conversations.some((c) => c.id === KEY)).toBe(true)
+    // messages intact (own open chat must not go blank)
+    expect(s.sessions[KEY].length).toBe(2)
+    // next sync (server caught up) merges cleanly, no duplicate
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: null, updated_at: T1, msg_count: 2 }] }
+      return null
+    }
+    await useStore.getState().syncConversations()
+    expect(Object.keys(useStore.getState().convs).length).toBe(1)
   })
 })
 

@@ -195,9 +195,15 @@ def _auto_title_thread(session_id: str,
             logger.debug("Failed to set provisional title: %s", e)
             temp = ""
 
-    # 2. Refined: the aux LLM's title, when it lands.
+    # 2. Refined: the aux LLM's title, when it lands. Equal to the
+    # provisional → no second content push, but STILL emit (provisional
+    # false) so clients clear their titleProvisional flag — a stuck flag
+    # would let some future title event clobber the settled title.
     title = generate_title(user_message, "", aux)
-    if not title or title == temp:
+    if not title:
+        return
+    if title == temp:
+        _emit(temp, False)
         return
 
     try:

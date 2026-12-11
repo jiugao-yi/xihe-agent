@@ -26,7 +26,7 @@ def append_message(session_id: str, role: str,
             "INSERT INTO messages (id, session_id, role, content, tool_calls, tool_call_id, ord, created_at, session_key) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (uuid.uuid4().hex, session_id, role, content, tool_calls, tool_call_id,
-             _next_ord(session_id), now, session_store._key_for_sid(session_id)),
+             _next_ord(session_id), now, session_store.session_key_of(session_id)),
         )
     db.execute(
         "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
@@ -40,7 +40,7 @@ def _next_ord(session_id: str) -> int:
     Keyed by conversation, not round — reset switches session_id but the
     transcript order must keep increasing."""
     from core.session import session_store
-    key = session_store._key_for_sid(session_id)
+    key = session_store.session_key_of(session_id)
     if key is None:
         return 0
     row = get_db().execute(
@@ -510,7 +510,7 @@ def rewrite_messages(session_id: str, messages: list[dict]) -> None:
     messages = [m for m in messages if m.get("role") != "system"]
     db = get_db()
     with db.transaction():
-        conv_key = session_store._key_for_sid(session_id)
+        conv_key = session_store.session_key_of(session_id)
         next_ord = _next_ord(session_id)
         now = _now()
         inserted = False
