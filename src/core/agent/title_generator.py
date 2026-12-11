@@ -54,11 +54,22 @@ def _truncate_at_sentence(text: str, limit: int) -> str:
 
 
 def _is_degenerate_title(title: str) -> bool:
-    """Reject model outputs like '十', '1', '。' — too short or content-free."""
-    if len(title.strip()) < 2:
+    """Reject model outputs like '十', 'Xi', 'In', '今日' — reasoning-model
+    fragments (CoT ate the budget, content got a 1-2 char remnant). The old
+    `< 2 chars` gate let exactly-2-char fragments through; the prompt asks
+    for 4-12 CJK chars / 3-7 words, so anything shorter than that floor is
+    degenerate regardless of what the model meant."""
+    t = title.strip()
+    if len(t) < 2:
         return True
-    stripped = re.sub(r"[\W\d_]+", "", title, flags=re.UNICODE)
-    return not stripped
+    stripped = re.sub(r"[\W\d_]+", "", t, flags=re.UNICODE)
+    if not stripped:
+        return True
+    cjk = sum(1 for c in stripped if "一" <= c <= "鿿")
+    latin = sum(1 for c in stripped if c.isascii() and c.isalpha())
+    # Floor of the title prompt: 4+ CJK chars OR 4+ latin letters total —
+    # anything under is a fragment ("Xi", "今日", "查API"), never a title.
+    return cjk < 4 and latin < 4
 
 
 def generate_title(user_message: str, assistant_response: str = "",
