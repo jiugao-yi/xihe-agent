@@ -1066,11 +1066,15 @@ export const useStore = create<DesktopState>()((set, get) => {
       // Auto-title landed on the server. TWO pushes per first turn:
       // provisional (opening line, ~1s) then refined (aux LLM). Guard:
       // user-named titles (titleProvisional cleared by rename) never
-      // clobber; '新对话'/empty accept anything; a provisional title is
-      // replaced by the refined event.
+      // clobber; replaceable = '新对话' / empty / the sync-merge uuid-tail
+      // fallback (a key-tail "title" is the no-title-yet marker — without
+      // this clause the event is permanently rejected and the sidebar
+      // sticks with garbage).
       if (e.session_key && e.title) {
+        const keyTail = e.session_key.split(':').pop() ?? ''
         mutateConv(e.session_key, (r) => {
-          const replaceable = !r.title || r.title === '新对话' || r.titleProvisional === true
+          const replaceable = !r.title || r.title === '新对话'
+            || r.titleProvisional === true || r.title === keyTail
           if (!replaceable) return r
           return { ...r, title: e.title, titleProvisional: e.provisional === true }
         })
@@ -1265,14 +1269,17 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (seen.has(r.session_key)) continue
       seen.add(r.session_key)
       const local = before[r.session_key]
-      // Untitled server row ('新对话' placeholder, NOT a uuid-tail label): the
-      // auto-title lands seconds later and title_updated replaces it live.
-      // A uuid-tail fallback would install garbage that sticks for the whole
-      // window until the event arrives.
+      // Title fallback chain (user's call): server title → local rename →
+      // session_key (the tail uuid DISTINGUISHES untitled conversations —
+      // all-'新对话' made them unresumable) → full key. For NEW conversations
+      // the uuid tail is a seconds-window placeholder only: the provisional/
+      // refined title_updated events replace it (guard treats key-tail as
+      // provisional). Old sessions without a title keep it permanently.
       const localTitle = local?.title
       const title = r.title
         ?? (localTitle && localTitle !== '新对话' ? localTitle : undefined)
-        ?? '新对话'
+        ?? r.session_key.split(':').pop()
+        ?? r.session_key
       // Keep the NEWER of the row's updated_at and any event-bumped local
       // value: activity events (turn_start/complete carry activity_at) land
       // between snapshots and must not be rewound by an older snapshot row.
