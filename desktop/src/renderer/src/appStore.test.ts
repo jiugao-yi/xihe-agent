@@ -1,0 +1,397 @@
+// Store-layer test harness for 批 2 (ConvRecord 归一): drives the real appStore
+// against a fake serve — fetch is intercepted for /health /sessions /convs;
+// WS event frames are injected through the connectStream mock. State-machine
+// assertions run directly against useStore.getState().convs.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// ---- environment shims (must land before importing appStore) ----
+// desktop.ts reads window.desktop at module level; persist.ts only wraps it.
+const desktopStub = {
+  windowsLoad: vi.fn(async () => ({ windows: [] })),
+  windowsSave: vi.fn(async () => undefined),
+  xiheConfigLoad: vi.fn(async () => ({})),
+  settingsLoad: vi.fn(async () => ({ theme: 'dark', layoutMode: 'chat' })),
+  notify: vi.fn(),
+}
+;(globalThis as unknown as { window: unknown }).window = { desktop: desktopStub }
+
+// serveClient mock: record + reply per HTTP call; connectStream gives a
+// controllable fake stream whose frames funnel into the app's event handler.
+type HttpHandler = (
+  path: string,
+  init?: { body?: unknown },
+) => Promise<unknown>
+
+let httpHandler: HttpHandler = async () => null
+
+const fakeStream = {
+  frames: [] as Array<(e: unknown) => void>,
+  attach: vi.fn(),
+  sendTurn: vi.fn(() => true),
+  interrupt: vi.fn(),
+  steer: vi.fn(),
+  approve: vi.fn(),
+  answerClarify: vi.fn(),
+  isOpen: vi.fn(() => true),
+  close: vi.fn(),
+}
+let onEvent: ((e: unknown) => void) | null = null
+
+vi.mock('./lib/serveClient', async () => {
+  return {
+    getHealth: async () => httpHandler('/health'),
+    listSessions: async () => {
+      const r = (await httpHandler('/sessions')) as { sessions?: unknown[] } | null
+      return (r?.sessions ?? []) as never[]
+    },
+    listWorkspaces: async () => httpHandler('/workspaces'),
+    createConversation: async (body?: unknown) => httpHandler('/convs', { body }),
+    deleteSession: async () => httpHandler('/delete'),
+    setConversationTitle: async () => httpHandler('/title'),
+    regenerateConversationTitle: async () => httpHandler('/title/regenerate'),
+    getHistory: async () => {
+      const r = (await httpHandler('/history')) as { messages?: unknown[] } | null
+      return (r ?? { messages: [] }) as never
+    },
+    truncateConversation: async () => httpHandler('/truncate'),
+    resetSession: async () => httpHandler('/reset'),
+    setConvWorkspace: async () => httpHandler('/workspace'),
+    connectStream: async (handler: (e: unknown) => void, onStatus: (c: boolean) => void) => {
+      onEvent = handler
+      onStatus(true)
+      return fakeStream
+    },
+    listMcp: async () => [],
+    listSkills: async () => [],
+    listCron: async () => ({ jobs: [], scheduler: null }),
+    getTrace: async () => ({ trace: [] }),
+    getConvTiming: async () => null,
+  }
+})
+
+const { useStore } = await import('./appStore')
+
+const T0 = '2025-01-01 10:00:00'
+const T1 = '2025-01-01 11:00:00'
+const KEY = 'agent:main:ns:dm:chat1'
+
+function createReply(session_key: string, updated_at?: string) {
+  return { session_key, title: null, session_id: 's1', updated_at: updated_at ?? null }
+}
+function fire(e: Record<string, unknown>) {
+  onEvent?.(e)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  onEvent = null
+  httpHandler = async () => null
+  useStore.setState({
+    convs: {},
+    conversations: [],
+    convWorkspace: {},
+    convSessionKeys: {},
+    convSeqs: {},
+    sessions: {},
+    activeConvId: null,
+    serveConnected: false,
+    workspaces: [],
+    activeWorkspaceId: null,
+  })
+})
+
+/** Bring the store to "connected with an open stream": real connectServe over
+ *  the mocked health/fetch/WS. syncConversations' /sessions and history fetch
+ *  go to the CURRENT httpHandler — set it before calling. */
+async function connectedServe() {
+  httpHandler = async (path) => {
+    if (path === '/health')
+      return { ok: true, version: 'v', service: 's', model: 'm', capabilities: [] }
+    if (path === '/sessions') return { sessions: [] }
+    return null
+  }
+  await useStore.getState().connectServe()
+}
+
+describe('批 2 回归 1/2: 新对话 shell —— 不发 POST、无残留', () => {
+  it('点 N 次新对话产生 N 个 shell record，全部无 server 行、无 POST', async () => {
+    httpHandler = vi.fn(async () => null)
+    const ids: string[] = []
+    for (let i = 0; i < 3; i++) {
+      ids.push((await useStore.getState().newConversationAsync())!)
+    }
+    const s = useStore.getState()
+    expect(Object.keys(s.convs).length).toBe(3)
+    for (const id of ids) {
+      expect(s.convs[id].phase).toBe('shell')
+      expect(s.convs[id].title).toBe('新对话')
+    }
+    // 投影同步：3 条 conversation、synced=false、无 sessionKey/seq
+    expect(s.conversations.length).toBe(3)
+    expect(s.conversations.every((c) => !c.synced)).toBe(true)
+    expect(Object.keys(s.convSessionKeys).length).toBe(0)
+
+    // 逐个删除（本地 shell 不走 DELETE）→ 全投影清净
+    httpHandler = async () => ({ deleted: true })
+    for (const id of ids) await useStore.getState().deleteConversation(id)
+    const after = useStore.getState()
+    expect(Object.keys(after.convs).length).toBe(0)
+    expect(after.conversations.length).toBe(0)
+    expect(after.convWorkspace).toEqual({})
+    expect(after.convSessionKeys).toEqual({})
+    expect(after.convSeqs).toEqual({})
+  })
+})
+
+describe('批 2 回归 3/4/5: 首条消息物化', () => {
+  it('send → POST /convs（带 workspace）→ re-key → 事件路由到新 id', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    let createdCount = 0
+    let sendKey: string | undefined
+    fakeStream.sendTurn.mockImplementation((...args: unknown[]) => {
+      sendKey = args[0] as string
+      return true
+    })
+    httpHandler = async (path) => {
+      if (path === '/convs') {
+        createdCount++
+        return createReply(KEY, T0)
+      }
+      return null
+    }
+    await useStore.getState().sendMessage('你好')
+    const s = useStore.getState()
+    expect(createdCount).toBe(1)
+    expect(s.convs[KEY].phase).toBe('live')
+    expect(s.convs[KEY].sessionKey).toBe(KEY)
+    expect(s.convs[shellId]).toBeUndefined()
+    // 选择跟随（用户仍在 shell 上）
+    expect(s.activeConvId).toBe(KEY)
+    // sendTurn 用的是物化后的 id
+    expect(sendKey).toBe(KEY)
+    // optimistic 气泡 re-key 到 sessions[KEY]
+    expect(s.sessions[KEY].length).toBe(2)
+    expect(s.sessions[KEY][0].content).toBe('你好')
+
+    // title_updated 即时出现
+    fire({ type: 'title_updated', session_key: KEY, title: '招呼记录' })
+    expect(useStore.getState().convs[KEY].title).toBe('招呼记录')
+    expect(useStore.getState().conversations.find((c) => c.id === KEY)?.title).toBe('招呼记录')
+  })
+
+  it('慢网络双击发送 → 单个 server 行（createInFlight 双发守卫）', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    let createdCount = 0
+    let resolveCreate: ((v: unknown) => void) | null = null
+    httpHandler = async (path) => {
+      if (path === '/convs') {
+        createdCount++
+        await new Promise((r) => (resolveCreate = r))
+        return createReply(KEY, T0)
+      }
+      return null
+    }
+    const first = useStore.getState().sendMessage('第一条')
+    // 第二次点击在 POST 在途时进来 → 等同一个 createInFlight，不重发 POST
+    const second = useStore.getState().sendMessage('第二条')
+    resolveCreate!(null)
+    await Promise.all([first, second])
+    expect(createdCount).toBe(1)
+    const s = useStore.getState()
+    expect(s.convs[KEY].phase).toBe('live')
+    expect(s.convs[shellId]).toBeUndefined()
+  })
+
+  it('POST 失败 → 回 shell + 错误气泡，不发 turn', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    httpHandler = async () => null // create fails
+    await useStore.getState().sendMessage('你好')
+    const s = useStore.getState()
+    expect(s.convs[shellId].phase).toBe('shell')
+    expect(s.convs[shellId].createInFlight).toBeUndefined()
+    const msgs = s.sessions[shellId]
+    expect(msgs.some((m) => m.error)).toBe(true)
+    expect(fakeStream.sendTurn).not.toHaveBeenCalled()
+  })
+
+  it('发送期间切换会话 → 选择不被拉回', async () => {
+    // three shells; send from the middle one, switch to the first mid-POST
+    const stay = (await useStore.getState().newConversationAsync())!
+    const sendShell = (await useStore.getState().newConversationAsync())!
+    const third = (await useStore.getState().newConversationAsync())!
+    expect(useStore.getState().activeConvId).toBe(third)
+    useStore.setState({ activeConvId: sendShell })
+    await connectedServe()
+    expect(useStore.getState().activeConvId).toBe(sendShell)
+    httpHandler = async (path) => {
+      if (path === '/convs') {
+        // POST in flight: user switches away during the await
+        useStore.getState().selectConversation(stay)
+        return createReply(KEY, T0)
+      }
+      return null
+    }
+    await useStore.getState().sendMessage('你好')
+    // Materialize swapped the shell's record but NOT the user's selection.
+    expect(useStore.getState().activeConvId).toBe(stay)
+    expect(useStore.getState().convs[KEY].phase).toBe('live')
+  })
+})
+
+describe('批 2 回归 6: sync 与物化并发 → 无双行', () => {
+  it('物化后 sync 到同一 server 行 → 单条 record', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: null, updated_at: T1, msg_count: 2 }] }
+      return null
+    }
+    await useStore.getState().sendMessage('你好')
+    await useStore.getState().refreshConversation()
+    const s = useStore.getState()
+    expect(Object.keys(s.convs).length).toBe(1)
+    expect(s.conversations.length).toBe(1)
+    expect(s.conversations[0].id).toBe(KEY)
+    expect(s.conversations[0].synced).toBe(true)
+    expect(s.activeConvId).toBe(KEY)
+  })
+})
+
+describe('批 2 回归 7: 删除 live 会话 → 全投影清净', () => {
+  it('delete live conv', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      if (path === '/delete') return { deleted: true }
+      return null
+    }
+    await useStore.getState().sendMessage('你好')
+    fire({ type: 'turn_start', turn_id: 't1', session_key: KEY, activity_at: T1 })
+    await useStore.getState().deleteConversation(KEY)
+    const s = useStore.getState()
+    expect(s.convs[KEY]).toBeUndefined()
+    expect(s.conversations).toEqual([])
+    expect(s.convWorkspace).toEqual({})
+    expect(s.convSessionKeys).toEqual({})
+    expect(s.convSeqs).toEqual({})
+    expect(s.sessions[KEY]).toBeUndefined()
+  })
+})
+
+describe('批 2 回归 8: 排序随事件即时归位', () => {
+  it('turn_start/complete 的 activity_at 驱动排序，不回卷', async () => {
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/sessions')
+        return {
+          sessions: [
+            { session_key: 'kA', title: 'A', updated_at: T0, msg_count: 1 },
+            { session_key: 'kB', title: 'B', updated_at: T1, msg_count: 1 },
+          ],
+        }
+      return null
+    }
+    // refreshConversation targets the active conv — pick one first.
+    useStore.setState({ activeConvId: 'kA' })
+    await useStore.getState().refreshConversation()
+    let s = useStore.getState()
+    expect(s.conversations.map((c) => c.id)).toEqual(['kB', 'kA'])
+    // kB 有了新活动 → 仍在前；kA 的事件活动晚于快照 → kA 归位到前
+    fire({ type: 'turn_start', turn_id: 't1', session_key: 'kA', activity_at: '2025-01-01 12:00:00' })
+    s = useStore.getState()
+    expect(s.conversations.map((c) => c.id)).toEqual(['kA', 'kB'])
+    // 一次旧快照 sync 不得回卷事件已写的 activity
+    await useStore.getState().refreshConversation()
+    expect(useStore.getState().conversations.map((c) => c.id)).toEqual(['kA', 'kB'])
+  })
+
+  it('complete 清 running 并结算 ownTurn', async () => {
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: 'x', updated_at: T0, msg_count: 1 }] }
+      return null
+    }
+    await useStore.getState().refreshConversation()
+    useStore.setState({
+      sessions: { [KEY]: [{ id: 'm1', role: 'assistant', content: '', pending: true }] },
+    })
+    useStore.setState((s) => ({
+      convs: { ...s.convs, [KEY]: { ...s.convs[KEY], ownTurn: true, running: true } },
+    }))
+    fire({ type: 'complete', turn_id: 't1', session_key: KEY, text: 'ok', activity_at: T1 })
+    const s = useStore.getState()
+    expect(s.convs[KEY].running).toBeUndefined()
+    expect(s.convs[KEY].ownTurn).toBeUndefined()
+    expect(s.convs[KEY].activityAt).toBe(T1)
+    expect(s.sessions[KEY][0].pending).toBe(false)
+  })
+})
+
+describe('投影一致性', () => {
+  it('mutateConv 后 conversations/convWorkspace/convSessionKeys/convSeqs 同步', async () => {
+    const shellId = (await useStore.getState().newConversationAsync({ workspaceId: 'ws1' }))!
+    let s = useStore.getState()
+    expect(s.convWorkspace[shellId]).toBe('ws1')
+    expect(s.conversations.find((c) => c.id === shellId)?.synced).toBe(false)
+
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      return null
+    }
+    await useStore.getState().sendMessage('hi')
+    s = useStore.getState()
+    expect(s.convWorkspace[KEY]).toBe('ws1')
+    expect(s.convSessionKeys[KEY]).toBe(KEY)
+    expect(s.conversations.find((c) => c.id === KEY)?.synced).toBe(true)
+
+    // 事件 seq 进 record，投影同步
+    fire({ type: 'text_delta', turn_id: 't', session_key: KEY, text: 'x', seq: 5 })
+    expect(useStore.getState().convs[KEY].lastSeq).toBe(5)
+    expect(useStore.getState().convSeqs[KEY]).toBe(5)
+
+    // 改绑定 → 投影换键
+    useStore.setState({ workspaces: [{ id: 'ws2', name: 'w2', workdir: 'd' }] })
+    useStore.getState().bindConversationWorkspace(KEY, 'ws2')
+    expect(useStore.getState().convWorkspace[KEY]).toBe('ws2')
+    useStore.getState().bindConversationWorkspace(KEY, null)
+    expect(useStore.getState().convWorkspace[KEY]).toBeUndefined()
+  })
+
+  it('重命名（shell 与 live 各一路径）', async () => {
+    const shellId = (await useStore.getState().newConversationAsync())!
+    await useStore.getState().renameConversation(shellId, '我的草稿')
+    expect(useStore.getState().conversations[0].title).toBe('我的草稿')
+
+    await connectedServe()
+    httpHandler = async (path) => {
+      if (path === '/convs') return createReply(KEY, T0)
+      if (path === '/title') return { ok: true }
+      return null
+    }
+    await useStore.getState().sendMessage('hi')
+    await useStore.getState().renameConversation(KEY, '正式名')
+    expect(useStore.getState().convs[KEY].title).toBe('正式名')
+  })
+
+  it('openConversationInWorkspace 复用空 shell / 新建即绑定', async () => {
+    useStore.setState({ workspaces: [{ id: 'ws1', name: 'w', workdir: 'd' }] })
+    await useStore.getState().openConversationInWorkspace('ws1')
+    let s = useStore.getState()
+    const first = s.activeConvId!
+    expect(s.convs[first].workspaceId).toBe('ws1')
+    // 再点一次：空 shell 复用，不叠加
+    await useStore.getState().openConversationInWorkspace('ws1')
+    s = useStore.getState()
+    expect(Object.keys(s.convs).length).toBe(1)
+    expect(s.activeConvId).toBe(first)
+  })
+})
