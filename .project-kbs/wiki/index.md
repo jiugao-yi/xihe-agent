@@ -42,6 +42,7 @@
 - [0049 能力商店](concepts/0049_capability-store.md) — `core/services/store.py` 的**薄目录 + 安装器 + 挂载台账**三层：skill 装 `skills/<id>/`（zip-slip/布局白名单防线，装完立即可见）、MCP 只写 `store/installed.json` 台账经 `_load_mcp_config` 合并（config 手写同名优先；仅远程 streamable-http；secrets 只写不读）；「给谁用」= 台账挂载（token：mcp-<id> / skill frontmatter name，替换语义），**main 重启生效 / specialist 热生效**；绝不程序改写 config.yaml/agents yaml；/store* REST + 桌面 StorePage（手动配置/源已下架/手动放置/可升级徽章体系）；信任模型=内网无签名校验
 - [0052 三模式调用架构](concepts/0052_three-mode-architecture.md) — 入口/Runner/核心三层：**SharedContext**（应用装配——重状态持有 + `create_agent` 唯一构造实现 + bootstrap_process 组合根）/ **XiheAgent**（一轮执行机器——chat 门面 + run_turn 分相（_prepare_turn/_tool_loop/_finish_turn，0080）+ _dispatch_tools 调度 + TurnState 轮内状态；messages=账本落库，API 形态=快照含 turn 层）/ **AgentTurnRunner**（轮装配调度——Params+Callbacks 进、TurnResult+PlanOutcome 出；构造即就绪传 agent 复用未传自建）+ 入口只剩协议/串行化/投递；plan mode（roster 物理只读+clarify 结构化批准）、regenerate 遗忘语义、CLI 长生命周期 vs 其他 per-message 的理由
 - [0079 一次对话的代码走读](concepts/0079_conversation-code-walk.md) — send 帧到 WS 回帧的完整调用链（turn_engine 收编后的形态）：control 入口 → _handle_send 五阶段 → AgentTurnRunner → run_turn 三阶段 → registry.dispatch → Emitter/_NotifyQueue 排空 → _fanout；模块地图 + 机制性跳转路标 + 检索锚点
+- [0081 LLM 模型能力维度](concepts/0081_llm-model-capability-axes.md) — 流式（服务栈能力）与 CoT（模型能力）两独立维度 + "参数是否被网关透传"第三问；CoT 机理（自回归草稿物化计算/RL 训练出行为/草稿与答案共享 max_tokens——短输出残片事故根源）；国内各家参数速查（智谱 thinking/Qwen enable_thinking/DeepSeek 模型名切换）；本网关实证：全模型带 CoT 且 thinking 参数被静默忽略、-zp 组不可访问（探针 scripts/probe_reasoning_fields.py）；短输出防残片三件套
 
 ## Entities (实体)
 

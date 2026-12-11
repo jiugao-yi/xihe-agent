@@ -46,6 +46,9 @@ export interface ConvMeta {
   /** Server-side last-activity timestamp (ISO) — syncs fill it; local-only
    *  convs (never sent) have none. Sidebar group sorting keys off it. */
   updatedAt?: string
+  /** sync-row message count (undefined for local shells) — 0 = conversation
+   *  exists but never had a transcript (no title regenerate possible) */
+  msgCount?: number
   /** true once this conv exists on the server (sent at least once, or seen in
    *  /sessions). An unsent "新对话" is local-only and can be removed without a
    *  server round-trip — DELETE on a conv serve never created returns
@@ -203,6 +206,9 @@ export interface ConvRecord {
   title: string
   /** sort truth: event activity_at vs sync-row updated_at, newer wins */
   activityAt?: string
+  /** message count from the sync row — gates UI actions that need a real
+   *  transcript (e.g. 重新生成标题 is a 400 on a 0-message conversation). */
+  msgCount?: number
   running?: boolean
   /** local seed (create body); after live the sync row's workspace_id wins */
   workspaceId?: string
@@ -259,6 +265,7 @@ function projectConvs(s: Pick<DesktopState, 'convs'>): Partial<DesktopState> {
     title: r.title,
     updatedAt: r.activityAt,
     synced: r.phase === 'live',
+    msgCount: r.msgCount,
     running: r.running || undefined,
   }))
   const convWorkspace: Record<string, string> = {}
@@ -1294,6 +1301,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         title,
         sessionKey: r.session_key,
         activityAt,
+        msgCount: r.msg_count ?? undefined,
         // Server-wins: a disconnect that crossed a turn's end never delivers
         // the complete event — local running=true would otherwise pin the
         // sidebar spinner forever (title/activity are the local-wins fields;
@@ -2048,6 +2056,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       const title = await regenerateConversationTitle(convId)
       if (title) {
         mutateConv(convId, (r) => ({ ...r, title, titleProvisional: false }))
+      } else {
+        // Silent null made the click a no-op with zero feedback (the 400
+        // "no user message" case — e.g. a legacy empty session row).
+        void desktop.notify('标题重新生成失败',
+          '该会话还没有可用的对话内容，无法生成标题。')
       }
       return title
     },

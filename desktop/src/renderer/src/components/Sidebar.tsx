@@ -223,7 +223,9 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
                 active={c.id === activeConvId}
                 onSelect={() => selectConversation(c.id)}
                 onRename={(t) => void renameConversation(c.id, t)}
-                onRegenerate={c.synced ? () => regenerateTitle(c.id) : undefined}
+                // 重新生成标题需要真实 transcript（0 消息会话 serve 400 no-user-message）
+                onRegenerate={c.synced && (c.msgCount ?? 1) > 0
+                  ? () => regenerateTitle(c.id) : undefined}
                 onRefresh={() => void refreshConversation(c.id)}
                 onDelete={() => void deleteConversation(c.id)}
               />
