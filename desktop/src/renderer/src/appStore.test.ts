@@ -180,11 +180,16 @@ describe('批 2 回归 3/4/5: 首条消息物化', () => {
     expect(useStore.getState().conversations.find((c) => c.id === KEY)?.title).toBe('招呼记录')
   })
 
-  it('慢网络双击发送 → 单个 server 行（createInFlight 双发守卫）', async () => {
+  it('慢网络双击发送 → 单个 server 行，且两条消息都可达（F1 回归）', async () => {
     const shellId = (await useStore.getState().newConversationAsync())!
     await connectedServe()
     let createdCount = 0
     let resolveCreate: ((v: unknown) => void) | null = null
+    const sentKeys: (string | undefined)[] = []
+    fakeStream.sendTurn.mockImplementation((...args: unknown[]) => {
+      sentKeys.push(args[0] as string | undefined)
+      return true
+    })
     httpHandler = async (path) => {
       if (path === '/convs') {
         createdCount++
@@ -194,14 +199,25 @@ describe('批 2 回归 3/4/5: 首条消息物化', () => {
       return null
     }
     const first = useStore.getState().sendMessage('第一条')
-    // 第二次点击在 POST 在途时进来 → 等同一个 createInFlight，不重发 POST
+    // 第二次点击在 POST 在途时进来 → 等同一个 createInFlight，不重发 POST。
+    // 先让两个 send 都跑到各自的 await（first: POST gate，second: waiter）。
     const second = useStore.getState().sendMessage('第二条')
-    resolveCreate!(null)
+    await new Promise((r) => setTimeout(r, 0))
+    // release the pending create → handler returns createReply → materialize
+    resolveCreate!({})
     await Promise.all([first, second])
+    await new Promise((r) => setTimeout(r, 0))
     expect(createdCount).toBe(1)
     const s = useStore.getState()
     expect(s.convs[KEY].phase).toBe('live')
     expect(s.convs[shellId]).toBeUndefined()
+    // F1：两条消息都必须以物化后的 id 发出（keyless/壳 id 发送 = 静默丢失）
+    expect(sentKeys).toHaveLength(2)
+    expect(sentKeys[0]).toBe(KEY)
+    expect(sentKeys[1]).toBe(KEY)
+    // 两条消息都进了物化后的会话（无静默丢失）
+    expect(s.sessions[KEY].filter((m) => m.role === 'user').map((m) => m.content))
+      .toEqual(['第一条', '第二条'])
   })
 
   it('POST 失败 → 回 shell + 错误气泡，不发 turn', async () => {
@@ -352,8 +368,11 @@ describe('投影一致性', () => {
     expect(s.convSessionKeys[KEY]).toBe(KEY)
     expect(s.conversations.find((c) => c.id === KEY)?.synced).toBe(true)
 
-    // 事件 seq 进 record
+    // 事件 seq 进 record——经 50ms delta flush 缓冲（每事件 mutateConv 会
+    // 重建全投影 + IPC persist，per-chunk 税已移除），flush 后落定
     fire({ type: 'text_delta', turn_id: 't', session_key: KEY, text: 'x', seq: 5 })
+    expect(useStore.getState().convs[KEY].lastSeq).toBeUndefined()
+    await new Promise((r) => setTimeout(r, 80))
     expect(useStore.getState().convs[KEY].lastSeq).toBe(5)
 
     // 改绑定 → 投影换键

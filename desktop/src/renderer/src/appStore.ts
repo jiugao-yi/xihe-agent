@@ -212,8 +212,10 @@ export interface ConvRecord {
   /** loaded transcript; undefined = not yet loaded (lazy refetch on open);
    *  [] while a shell. Written ONLY via mutateConv (批 3). */
   messages?: Message[]
-  /** materializing 段的 POST /convs（双发守卫：同 shell 的后续 send 等它） */
-  createInFlight?: Promise<void>
+  /** materializing 段的 POST /convs（双发守卫：同 shell 的后续 send 等它）。
+   *  resolves with the MATERIALIZED session key（re-key 落定后），null = 失败/
+   *  壳被删——等待者据此继续或中止。 */
+  createInFlight?: Promise<string | null>
   /** 本端发起的 turn 在途（原 localInflight 语义） */
   ownTurn?: boolean
   /** 跨端 turn_start 去重（原 seenTurnStarts 语义） */
@@ -466,11 +468,15 @@ export interface DesktopState {
    *  Edits take effect on the running serve only after serveRestart(). */
   saveXiheConfig: (patch: XiheConfigPatch) => Promise<boolean>
   /** `prefer` = the boot chain's restored conv id, passed into the first sync
-   *  (pickActive preference). Later callers (xihe:status push) omit it. */
+   *  (pickActive preference). Later callers (xihe:status push) omit it — the
+   *  preference rides state.restorePref so ANY sync trigger honors it. */
   connectServe: (prefer?: string | null) => Promise<boolean>
   /** Rebuild the conversation list from serve /sessions (exposed for the
    *  boot-race tests; the boot chain goes through connectServe). */
   syncConversations: (prefer?: string | null) => Promise<void>
+  /** One-shot restored-conv preference consumed by sync's pickActive —
+   *  written by bootstrapSession, survives any sync trigger. */
+  restorePref: string | null
   /** Apply a process-level status update from main. running → drive connectServe
    *  (the real connect trigger now); stopped/errored → drop serveConnected and
    *  stop the WS client from racing main's restart. */
@@ -490,6 +496,9 @@ export interface DesktopState {
 // The restored conv id is NOT a module variable: the boot chain
 // (bootstrapSession) passes it through hydrate → connect → sync as a local.
 let wsHydrated = false
+// Workspace view to restore once the registry arrives (hydrate ran while
+// offline — refreshWorkspaces re-evaluates and consumes it).
+let restoredWorkspaceId: string | null = null
 // Stable identity of THIS window's persisted record. Future extra windows
 // each carry their own entry in windows.json's `windows` array.
 const WINDOW_ID = 'main'
@@ -516,7 +525,10 @@ function windowRecordOf(s: {
 }): WindowState {
   const tabsByWorkspace: WindowState['tabsByWorkspace'] = {}
   for (const [k, b] of Object.entries(tabBuckets)) {
-    if (k !== '' && !s.workspaces.some((w) => w.id === k)) continue
+    // Unknown workspace id → KEEP the bucket, not drop: hydrate runs before
+    // connect (registry still empty) — a cold-start persist here would wipe
+    // the user's saved tabs for workspaces whose rows haven't arrived.
+    // Stale-id pruning is the workspace delete's job (its own flow).
     const tabs: string[] = []
     let active: string | null = null
     for (const t of b.tabs) {
@@ -563,6 +575,10 @@ export const useStore = create<DesktopState>()((set, get) => {
   // complete/error still force-flush.
   type DeltaOp = (m: Message) => Message
   const deltaBuf = new Map<string, DeltaOp[]>()
+  // convId → highest event seq not yet written to the record (drains with
+  // the delta flush — per-event mutateConv would rebuild the projections
+  // and fire an IPC persist per chunk).
+  const seqBuf = new Map<string, number>()
   let deltaTimer: ReturnType<typeof setTimeout> | null = null
 
   function bufferDelta(convId: string | undefined, op: DeltaOp) {
@@ -604,7 +620,13 @@ export const useStore = create<DesktopState>()((set, get) => {
 
   /** Apply every conv's buffered delta ops as one message patch + one set. */
   function flushDeltas() {
-    if (deltaBuf.size === 0) return
+    // Seq bumps buffered alongside deltas drain here (one mutateConv per
+    // touched conv instead of one per event).
+    if (seqBuf.size === 0 && deltaBuf.size === 0) return
+    for (const [convId, seq] of seqBuf) {
+      seqBuf.delete(convId)
+      mutateConv(convId, (r) => (seq > (r.lastSeq ?? 0) ? { ...r, lastSeq: seq } : r))
+    }
     for (const [convId, ops] of [...deltaBuf]) {
       deltaBuf.delete(convId)
       if (ops.length === 0) continue
@@ -687,16 +709,34 @@ export const useStore = create<DesktopState>()((set, get) => {
     // current pending bubble with a stale complete. Active-turn replay
     // (unmarked) flows normally. Same chokepoint semantics as the CLI.
     if ((e as { replay?: boolean }).replay) return
+    // Protocol errors (missing_session_key / empty_text) carry no
+    // conversation — dropping them silently would strand the sender's
+    // pending bubble. Surface on the ACTIVE conversation's bubble.
+    if (e.type === 'error' && !conv) {
+      const active = get().activeConvId
+      if (active) patchPending(active, (m) => ({
+        ...m,
+        content: `⚠️ ${e.message}`,
+        pending: false,
+        error: true,
+        trace: sweepRunningTools(m.trace),
+      }))
+      return
+    }
     // Track the per-conversation event seq — the next attach resumes
-    // replay from here (A-only: missed events replay, no refetch).
+    // replay from here (A-only: missed events replay, no refetch). Buffers
+    // with the delta flush instead of a per-event mutateConv: seq bumps
+    // ride the SAME 50ms coalesced write (a per-delta full projection
+    // rebuild + windowsSave IPC is a per-chunk tax — probe: 20 deltas → 21
+    // IPC writes).
     const evSeq = (e as { seq?: number }).seq
+    const isDelta = e.type === 'text_delta' || e.type === 'thought_delta'
     if (evSeq && conv) {
-      const cur = get().convs[conv]?.lastSeq ?? 0
-      if (evSeq > cur) mutateConv(conv, (r) => ({ ...r, lastSeq: evSeq }))
+      seqBuf.set(conv, Math.max(seqBuf.get(conv) ?? 0, evSeq))
     }
     // Non-delta events flush any buffered deltas first — a tool_call/complete
-    // must observe the text that streamed before it.
-    if (e.type !== 'text_delta' && e.type !== 'thought_delta') flushDeltas()
+    // must observe the text that streamed before it (and drain seqBuf).
+    if (!isDelta) flushDeltas()
     if (e.type === 'text_delta')
       bufferDelta(conv, (m) => {
         return { ...m, content: m.content + e.text, pending: true }
@@ -1020,9 +1060,16 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'title_updated') {
       // Auto-title landed on the server (background aux-LLM thread, after
       // the turn's terminal) — apply it directly; no sync/timer needed.
+      // Guard: user-named titles win. '新对话' AND the sync-merge uuid-tail
+      // fallback (32-hex — installed when the snapshot landed before the
+      // title write) are both provisional and MUST be replaceable, or the
+      // event is permanently rejected and the sidebar sticks with garbage.
       if (e.session_key && e.title) {
+        const uuidTail = /^[0-9a-f]{16,}$/.test(e.session_key.split(':').pop() ?? '')
         mutateConv(e.session_key, (r) =>
-          !r.title || r.title === '新对话' ? { ...r, title: e.title } : r)
+          !r.title || r.title === '新对话' || (uuidTail && r.title === e.session_key.split(':').pop())
+            ? { ...r, title: e.title }
+            : r)
       }
     }
     // hello: connection metadata, already applied via connectServe
@@ -1165,9 +1212,19 @@ export const useStore = create<DesktopState>()((set, get) => {
     const rows = await listWorkspaces()
     if (rows === null) return // request failed — keep local state
     if (wsRegistryVersion !== v0) return
-    set({ workspaces: rows.map((r) => ({
+    const workspaces = rows.map((r) => ({
       id: r.id, name: r.name, workdir: r.workdir,
-    })) })
+    }))
+    // Re-evaluate the restored workspace view: hydrate ran pre-connect
+    // (empty registry forced activeWorkspaceId null) — the first successful
+    // pull restores it if the window record asked for it.
+    const wanted = restoredWorkspaceId
+    const ok = wanted != null && workspaces.some((w) => w.id === wanted)
+    set({
+      workspaces,
+      ...(ok ? { activeWorkspaceId: wanted } : {}),
+    })
+    restoredWorkspaceId = null
   }
 
   /** Rebuild the conversation list from serve `/sessions`: server rows
@@ -1175,10 +1232,11 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  are preserved at the top. Never touches messages. */
   let syncInFlight = false
   let syncQueued = false
-  /** `prefer` is the boot chain's restored conv id: honored only when no conv
-   *  is active yet and the record survived on the server; dropped otherwise
-   *  (the auto-pick or the user's selection stands). */
-  async function syncConversations(prefer?: string | null) {
+  /** `explicitPrefer` is the boot chain's restored conv id: honored only when
+   *  no conv is active yet and the record survived on the server; dropped
+   *  otherwise (the auto-pick or the user's selection stands). Also honored
+   *  via the store's restorePref (survives ANY sync trigger — see pickActive). */
+  async function syncConversations(explicitPrefer?: string | null) {
     if (!get().serveConnected) return
     // Coalesce: event bursts (complete + cron_result + reconnect) each fire a
     // sync; overlap runs the same requests N times. One in-flight + one
@@ -1225,7 +1283,11 @@ export const useStore = create<DesktopState>()((set, get) => {
         title,
         sessionKey: r.session_key,
         activityAt,
-        running: local?.running ?? r.running ?? undefined,
+        // Server-wins: a disconnect that crossed a turn's end never delivers
+        // the complete event — local running=true would otherwise pin the
+        // sidebar spinner forever (title/activity are the local-wins fields;
+        // running is serve lifecycle truth).
+        running: r.running ?? undefined,
         workspaceId: r.workspace_id ?? local?.workspaceId,
         // Optimistic rows survive the snapshot replace — phase/ownTurn/messages
         // are local truth the row can't know (materializing turns, queued turns).
@@ -1245,6 +1307,13 @@ export const useStore = create<DesktopState>()((set, get) => {
     // this never overrides the user's selection. A restored lastView convId
     // (app restart, passed by the boot chain) outranks recency.
     const sorted = sortConvs(Object.values(mergedConvs))
+    // The boot chain's restored-conv preference survives ANY sync trigger:
+    // xihe:status-driven connectServe (racing the chain's own call) omits
+    // `prefer`, so it must be readable from store state — one-shot, cleared
+    // on consumption.
+    const pendingRestore = get().restorePref
+    const prefer = pendingRestore ?? explicitPrefer
+    if (pendingRestore) set({ restorePref: null })
     const pickActive =
       prevActive ??
       (prefer && prefer in mergedConvs
@@ -1510,6 +1579,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     conversations: [],
     convs: {},
     activeConvId: null,
+    restorePref: null,
     serveModel: null,
     sessions: {}, // projection of convs (empty until the first record write)
     serveConnected: false,
@@ -1650,10 +1720,17 @@ export const useStore = create<DesktopState>()((set, get) => {
       const shell = get().convs[convId]
       if (shell && shell.phase !== 'live') {
         const shellId = convId
-        let waiter: Promise<void> | null =
+        let waiter: Promise<string | null> | null =
           get().convs[shellId]?.createInFlight ?? null
         if (waiter) {
-          await waiter.catch(() => undefined)
+          // Another send's POST materialized this shell while we waited.
+          // The waiter resolves with the NEW key (the record re-keyed —
+          // `convs[shellId]` no longer exists) or null (create failed /
+          // shell deleted mid-POST): the awaiting sender either continues
+          // under the live id or aborts; sending under the dead 'local-*'
+          // id would vanish the message (stuck-thinking bug class).
+          convId = await waiter.catch(() => null)
+          if (!convId) return
         } else if (get().serveConnected) {
           const wid = get().convs[shellId]?.workspaceId
           // A shell the user RENAMED locally carries its title into the
@@ -1663,7 +1740,12 @@ export const useStore = create<DesktopState>()((set, get) => {
             ...(wid ? { workspace_id: wid } : {}),
             ...(shellTitle ? { title: shellTitle } : {}),
           })
-          const voided: Promise<void> = create.then(() => undefined)
+          // The in-flight marker resolves with the MATERIALIZED key only
+          // after the re-key has fully landed — a concurrent send waiting on
+          // it must observe the live record, not the still-materializing one
+          // (the POST's own resolution races the set() by one microtask).
+          let resolveDone: (key: string | null) => void = () => undefined
+          const voided: Promise<string | null> = new Promise((res) => { resolveDone = res })
           mutateConv(shellId, (r) =>
             r.phase === 'shell' ? { ...r, phase: 'materializing', createInFlight: voided } : r)
           const created = await create
@@ -1671,6 +1753,7 @@ export const useStore = create<DesktopState>()((set, get) => {
             const moved = materializeConv(shellId, created)
             // The shell vanished mid-POST (deleted): the server row is empty
             // and harmless; drop the send either way.
+            resolveDone(moved ? created.session_key : null)
             if (!moved) return
             convId = created.session_key
           } else {
@@ -1685,6 +1768,7 @@ export const useStore = create<DesktopState>()((set, get) => {
                 content: '⚠️ 创建会话失败（serve 未响应），消息未发送。请重试。',
                 ts: new Date().toISOString(), pending: false, error: true },
             ])
+            resolveDone(null)
             return
           }
         }
@@ -2163,6 +2247,10 @@ export const useStore = create<DesktopState>()((set, get) => {
       const wsId = win?.workspaceId ?? null
       // The workspace registry comes from serve (its durable home); the local
       // file no longer carries it. Offline (null) → empty until serve connects.
+      // A restorable view id survives as restorePref does for convs: the boot
+      // chain runs BEFORE connect, so the first pull usually sees an empty
+      // registry — refreshWorkspaces re-evaluates it on arrival.
+      restoredWorkspaceId = wsId
       const rows = await listWorkspaces() ?? []
       const workspaces: Workspace[] = rows.map((r) => ({
         id: r.id, name: r.name, workdir: r.workdir,
@@ -2172,6 +2260,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         workspaces,
         activeWorkspaceId: wsOk ? wsId : null,
       })
+      restoredWorkspaceId = wsOk ? null : wsId
       // Remount the current key's bucket: the swap subscription mounted an
       // empty one at boot (buckets weren't seeded yet when the store started).
       const cur = tabBuckets[tabKeyOf(get())] ?? { tabs: [], active: null }
@@ -2186,6 +2275,11 @@ export const useStore = create<DesktopState>()((set, get) => {
      *  hydrate against connect's sync and needed a replay patch to recover. */
     bootstrapSession: async () => {
       const restored = await get().hydrateWorkspaceStore()
+      // Stash the preference in store state: a xihe:status-driven
+      // connectServe may run the first sync BEFORE the chain's own call —
+      // a chain-parameter `prefer` would be lost; the store field survives
+      // any trigger (consumed once by pickActive).
+      if (restored) set({ restorePref: restored })
       await get().connectServe(restored)
       const active = get().activeConvId
       if (active) await activateConversation(active)
