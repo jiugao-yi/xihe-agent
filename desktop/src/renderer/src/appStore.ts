@@ -209,7 +209,8 @@ export interface ConvRecord {
   /** live 后 = id；shell 期 undefined（不做 sentinel） */
   sessionKey?: string
   lastSeq?: number
-  /** 批 2 保留 undefined 不用 — messages 仍走并行 sessions map（批 3 迁入） */
+  /** loaded transcript; undefined = not yet loaded (lazy refetch on open);
+   *  [] while a shell. Written ONLY via mutateConv (批 3). */
   messages?: Message[]
   /** materializing 段的 POST /convs（双发守卫：同 shell 的后续 send 等它） */
   createInFlight?: Promise<void>
@@ -242,10 +243,10 @@ function sortConvs(list: ConvRecord[]): ConvRecord[] {
 
 /** Recompute every derived projection from convs. Call ONLY inside a single
  *  set() right after the convs write — one mutate = one set = one render.
- *  sessions/ConvRecord.messages stay separate (批 3). */
-function projectConvs(
-  s: Pick<DesktopState, 'convs' | 'sessions'>,
-): Partial<DesktopState> {
+ *  `sessions` is a projection too (批 3): {id: messages} for records whose
+ *  messages are loaded; message arrays keep their reference, so component
+ *  selectors don't rerender on unrelated meta mutations. */
+function projectConvs(s: Pick<DesktopState, 'convs'>): Partial<DesktopState> {
   const conversations: ConvMeta[] = sortConvs(Object.values(s.convs)).map((r) => ({
     id: r.id,
     title: r.title,
@@ -256,12 +257,14 @@ function projectConvs(
   const convWorkspace: Record<string, string> = {}
   const convSessionKeys: Record<string, string> = {}
   const convSeqs: Record<string, number> = {}
+  const sessions: Record<string, Message[]> = {}
   for (const r of Object.values(s.convs)) {
     if (r.workspaceId) convWorkspace[r.id] = r.workspaceId
     if (r.phase === 'live') convSessionKeys[r.id] = r.sessionKey ?? r.id
     if (r.lastSeq != null) convSeqs[r.id] = r.lastSeq
+    if (r.messages !== undefined) sessions[r.id] = r.messages
   }
-  return { conversations, convWorkspace, convSessionKeys, convSeqs }
+  return { conversations, convWorkspace, convSessionKeys, convSeqs, sessions }
 }
 
 export interface DesktopState {
@@ -277,7 +280,9 @@ export interface DesktopState {
   activeConvId: string | null
   /** model name of the connected serve (from /health); null until connected */
   serveModel: string | null
-  /** keyed by conversation id — one message list per conversation */
+  /** projection of convs.messages: {convId: loaded transcript}. A missing key =
+   *  not yet loaded (lazy refetch on open). NEVER write here — write
+   *  record.messages via mutateConv. */
   sessions: Record<string, Message[]>
   serveConnected: boolean
   serveVersion: string | null
@@ -606,27 +611,26 @@ export const useStore = create<DesktopState>()((set, get) => {
   }
 
   /** Keep the resident transcript cache bounded: evict the oldest
-   * non-protected conv entries (whole key — reopening lazily refetches from
-   * serve, `convId in sessions` is the cache sentinel). Protected: the
-   * active conv and any conv with a live turn. */
+   * non-protected convs' messages (undefined = not loaded — reopening
+   * lazily refetches from serve). Protected: the active conv and any conv
+   * with an own turn in flight. */
   function trimSessions() {
     const s = get()
-    const keys = Object.keys(s.sessions)
+    const keys = Object.keys(s.convs).filter((k) => s.convs[k].messages !== undefined)
     if (keys.length <= MAX_SESSIONS) return
     const protect = new Set([s.activeConvId ?? ''])
     for (const k of keys) {
-      if ((s.sessions[k] ?? []).some((m) => m.role === 'assistant' && m.pending))
-        protect.add(k)
+      if (s.convs[k].ownTurn) protect.add(k)
     }
     let excess = keys.length - MAX_SESSIONS
-    const sessions = { ...s.sessions }
+    const evict: string[] = []
     for (const k of keys) {
       if (excess <= 0) break
       if (protect.has(k)) continue
-      delete sessions[k]
+      evict.push(k)
       excess--
     }
-    if (Object.keys(sessions).length !== keys.length) set({ sessions })
+    for (const k of evict) mutateConv(k, (r) => ({ ...r, messages: undefined }))
   }
 
   function retryStreamConnection() {
@@ -765,9 +769,7 @@ export const useStore = create<DesktopState>()((set, get) => {
             ts: new Date().toISOString(),
             ...(t.attachments?.length ? { attachments: t.attachments } : {}),
           }
-          set((s) => ({
-            sessions: { ...s.sessions, [conv]: [...(s.sessions[conv] ?? []), msg] },
-          }))
+          mutateMessages(conv, (list) => [...list, msg])
         }
       }
       // This send crossed a reset boundary server-side (auto reset fires
@@ -775,27 +777,23 @@ export const useStore = create<DesktopState>()((set, get) => {
       // just-appended user bubble so the round divider shows live, not only
       // after the next transcript refetch.
       if (e.auto_reset) {
-        set((s) => {
-          const list = s.sessions[conv]
-          if (!list) return {}
+        mutateMessages(conv, (list) => {
           for (let i = list.length - 1; i >= 0; i--) {
             if (list[i].role === 'user') {
               const next = list.slice()
               next[i] = { ...next[i], roundStart: true, resetReason: e.auto_reset ?? undefined }
-              return { sessions: { ...s.sessions, [conv]: next } }
+              return next
             }
           }
-          return {}
-        })
+          return null
+        }, { onlyIfLoaded: true })
       }
       // The pending assistant bubble is created optimistically in
       // sendMessage. Interrupt targets the conversation, not turn_id.
     } else if (e.type === 'span_frames') {
       // 实时 span 批量帧：时间线随轮次生长，一次 set 应用整批（运行中行
       // durationMs 缺省，前端按 started_at 本地跳秒）。
-      set((s) => {
-        const list = s.sessions[conv]
-        if (!list) return {}
+      mutateMessages(conv, (list) => {
         for (let i = list.length - 1; i >= 0; i--) {
           const m = list[i]
           if (m.role === 'assistant' && m.pending) {
@@ -814,16 +812,14 @@ export const useStore = create<DesktopState>()((set, get) => {
             }
             const next = list.slice()
             next[i] = { ...m, turnId: e.turn_id, timing: { ...t, spans } }
-            return { sessions: { ...s.sessions, [conv]: next } }
+            return next
           }
         }
-        return {}
-      })
+        return null
+      }, { onlyIfLoaded: true })
     } else if (e.type === 'turn_trace') {
       // 轮末耗时归因：结算本轮 timing（保留已累积的 spans，卡片切归因形态）。
-      set((s) => {
-        const list = s.sessions[conv]
-        if (!list) return {}
+      mutateMessages(conv, (list) => {
         for (let i = list.length - 1; i >= 0; i--) {
           const m = list[i]
           if (m.role === 'assistant' && m.pending) {
@@ -835,30 +831,26 @@ export const useStore = create<DesktopState>()((set, get) => {
               timing: { ...t, totalMs: e.total_ms ?? 0, status: e.status,
                         attribution: e.attribution ?? {} },
             }
-            return { sessions: { ...s.sessions, [conv]: next } }
+            return next
           }
         }
-        return {}
-      })
+        return null
+      }, { onlyIfLoaded: true })
     } else if (e.type === 'assistant_push') {
       // agent 主动媒体投递落库后的推送（send_image/send_file，桌面通道）：
       // 消息行已在 serve 落库（带 attachments），已加载会话就地追加渲染。
       const convId = e.session_key
-      if (convId && get().sessions[convId]) {
-        set((s) => ({
-          sessions: {
-            ...s.sessions,
-            [convId]: [
-              ...(s.sessions[convId] ?? []),
-              {
-                id: uid(),
-                role: 'assistant',
-                content: e.caption ?? '',
-                attachments: [{ name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path }],
-              },
-            ],
+      const loaded = convId != null && get().convs[convId]?.messages !== undefined
+      if (loaded) {
+        mutateMessages(convId, (list) => [
+          ...list,
+          {
+            id: uid(),
+            role: 'assistant',
+            content: e.caption ?? '',
+            attachments: [{ name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path }],
           },
-        }))
+        ])
       } else {
         void syncConversations()
       }
@@ -866,16 +858,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       // 定时任务结果推送（DesktopChannel，serve 模式）：已加载的会话就地
       // 追加一条；未加载只刷新列表。非当前会话时弹系统通知。
       const convId = e.session_key
-      if (convId && get().sessions[convId]) {
-        set((s) => ({
-          sessions: {
-            ...s.sessions,
-            [convId]: [
-              ...(s.sessions[convId] ?? []),
-              { id: uid(), role: 'assistant', content: e.text ?? '' },
-            ],
-          },
-        }))
+      if (convId && get().convs[convId]?.messages !== undefined) {
+        mutateMessages(convId, (list) => [
+          ...list,
+          { id: uid(), role: 'assistant', content: e.text ?? '' },
+        ])
       }
       void syncConversations()
       // 任务跑完，调度列表里的 next/last/state 已变——顺带刷新管理面板数据
@@ -890,16 +877,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       // live. The resetting endpoint already refetched its own view.
       const conv = e.session_key || ''
       if (!conv) return
-      set((s) => ({
-        sessions: {
-          ...s.sessions,
-          [conv]: [
-            ...(s.sessions[conv] ?? []),
-            { id: uid(), role: 'assistant', content: '', dividerOnly: true,
-              resetReason: 'manual' },
-          ],
-        },
-      }))
+      mutateMessages(conv, (list) => [
+        ...list,
+        { id: uid(), role: 'assistant', content: '', dividerOnly: true,
+          resetReason: 'manual' },
+      ])
     } else if (e.type === 'attached') {
       // serve's attach ack. running=false with a local pending bubble → the
       // turn settled server-side while we were disconnected; no complete is
@@ -916,10 +898,9 @@ export const useStore = create<DesktopState>()((set, get) => {
         void refetchConv(e.session_key, true)
       }
       if (!e.running && !hasOwnTurn(e.session_key)) {
-        const live = (get().sessions[e.session_key] ?? []).some(
-          (m) => m.role === 'assistant' && m.pending
-        )
-        if (live) void settleDroppedTurn(e.session_key)
+        const list = get().convs[e.session_key]?.messages ?? []
+        if (list.some((m) => m.role === 'assistant' && m.pending))
+          void settleDroppedTurn(e.session_key)
       }
     } else if (e.type === 'approval_request') {
       patchPending(conv, (m) => {
@@ -1059,7 +1040,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     // 直到手动刷新。判别：快照尾部的 user 行内容 == 本地尾部 user 内容
     // → 这是断线前已完成的那轮本身（快照已覆盖，勿补）；不同 → 是更新的
     // 排队轮，补。取当前状态尾部（fetch 期间 delta 可能已推进）。
-    const cur = get().sessions[convId] ?? []
+    const cur = get().convs[convId]?.messages ?? []
     const tailUser = cur[cur.length - 2]
     const tailPending = cur[cur.length - 1]
     const snapLastUser = [...mapped].reverse().find((m) => m.role === 'user')
@@ -1067,14 +1048,8 @@ export const useStore = create<DesktopState>()((set, get) => {
       tailUser?.role === 'user' && !tailUser.serveId &&
       tailPending?.role === 'assistant' && tailPending.pending &&
       tailUser.content !== snapLastUser?.content
-    const trailingPair = isNewerQueuedTurn ? [tailUser, tailPending] : []
-    if (trailingPair.length) {
-      set((s) => ({
-        sessions: {
-          ...s.sessions,
-          [convId]: [...mapped, ...trailingPair],
-        },
-      }))
+    if (isNewerQueuedTurn) {
+      mutateConv(convId, (r) => ({ ...r, messages: [...mapped, tailUser, tailPending] }))
     }
     const last = mapped[mapped.length - 1]
     // Normal finish: the transcript ends with a settled assistant reply.
@@ -1089,27 +1064,16 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (again && again[again.length - 1]?.role === 'assistant'
           && !again[again.length - 1].incomplete) return
     }
-    set((s) => ({
-      sessions: {
-        ...s.sessions,
-        [convId]: [
-          ...(s.sessions[convId] ?? []),
-          {
-            id: uid(),
-            role: 'assistant',
-            content: '⚠️ 连接中断，本轮回复未完成。已执行的工具调用结果已保留，可点上方未完成标记旁的「继续」按钮续跑。',
-            error: true,
-          },
-        ],
+    mutateMessages(convId, (list) => [
+      ...list,
+      {
+        id: uid(),
+        role: 'assistant',
+        content: '⚠️ 连接中断，本轮回复未完成。已执行的工具调用结果已保留，可点上方未完成标记旁的「继续」按钮续跑。',
+        error: true,
       },
-    }))
+    ])
   }
-
-  /** Routes a streaming event to the pending assistant bubble of its conversation.
-   * Events already carry the conv id, so we index sessions directly (no agent
-   * reverse-lookup needed). */
-  // 批 2 注：materializing / localInflight / seenTurnStarts 三个闭包的语义已
-  // 完全并入 ConvRecord（createInFlight / ownTurn / lastSeenTurnId）。
 
   /** Record-backed ownTurn read (localInflight semantics). */
   function hasOwnTurn(convId: string): boolean {
@@ -1123,27 +1087,27 @@ export const useStore = create<DesktopState>()((set, get) => {
 
   function patchPending(convId: string | undefined, fn: (m: Message) => Message) {
     if (!convId) return
-    const list = get().sessions[convId] ?? []
-    let idx = -1
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i].role === 'assistant' && list[i].pending) {
-        idx = i
-        break
+    mutateMessages(convId, (list) => {
+      let idx = -1
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].role === 'assistant' && list[i].pending) {
+          idx = i
+          break
+        }
       }
-    }
-    // No pending bubble — normally events can't precede the optimistic bubble
-    // sendMessage creates, but after a reconnect resync replaced the
-    // transcript, resumed deltas arrive with no bubble to land on. Create one.
-    if (idx < 0) {
-      const fresh: Message = { id: uid(), role: 'assistant', content: '', pending: true }
-      set((s) => ({
-        sessions: { ...s.sessions, [convId]: [...list, fn(fresh)] },
-      }))
-      return
-    }
-    const next = list.slice()
-    next[idx] = fn(next[idx])
-    set((s) => ({ sessions: { ...s.sessions, [convId]: next } }))
+      // No pending bubble — normally events can't precede the optimistic bubble
+      // sendMessage creates, but after a reconnect resync replaced the
+      // transcript, resumed deltas arrive with no bubble to land on. Create one
+      // (which also loads the list for an unloaded conv — the cross-endpoint
+      // fallback bubble path).
+      if (idx < 0) {
+        const fresh: Message = { id: uid(), role: 'assistant', content: '', pending: true }
+        return [...list, fn(fresh)]
+      }
+      const next = list.slice()
+      next[idx] = fn(next[idx])
+      return next
+    })
   }
 
   /** Flip a conversation's sidebar running flag in place (WS turn lifecycle:
@@ -1174,7 +1138,7 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  patchPending's fallback bubble would render thinking ABOVE the
    *  still-unfetched user row. */
   async function activateConversation(convId: string) {
-    if (convId in get().sessions) {
+    if (get().convs[convId]?.messages !== undefined) {
       await refetchConv(convId)
     } else {
       await loadActiveHistory()
@@ -1258,9 +1222,13 @@ export const useStore = create<DesktopState>()((set, get) => {
         activityAt,
         running: local?.running ?? r.running ?? undefined,
         workspaceId: r.workspace_id ?? local?.workspaceId,
+        // Optimistic rows survive the snapshot replace — phase/ownTurn/messages
+        // are local truth the row can't know (materializing turns, queued turns).
+        ...(local?.phase != null ? { phase: local.phase } : {}),
+        ...(local?.messages !== undefined ? { messages: local.messages } : {}),
+        ...(local?.ownTurn != null ? { ownTurn: local.ownTurn } : {}),
         ...(local?.lastSeenTurnId != null ? { lastSeenTurnId: local.lastSeenTurnId } : {}),
         ...(local?.lastSeq != null ? { lastSeq: local.lastSeq } : {}),
-        ...(local?.ownTurn != null ? { ownTurn: local.ownTurn } : {}),
       }
     }
     for (const rec of Object.values(before)) {
@@ -1299,7 +1267,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     set((s) => ({
       convs: mergedConvs,
       activeConvId: pickActive,
-      ...projectConvs({ convs: mergedConvs, sessions: s.sessions }),
+      ...projectConvs({ convs: mergedConvs }),
     }))
     if (wsUpserts.length) {
       persistWs()
@@ -1371,20 +1339,22 @@ export const useStore = create<DesktopState>()((set, get) => {
    *  ack): the stale bubble must be replaced by the persisted final text.
    *  Returns the applied transcript, or null when skipped. */
   async function refetchConv(convId: string, force = false): Promise<Message[] | null> {
-    // Only a locally-initiated turn guards the refetch (its user row + bubble
-    // exist client-side; a stale snapshot would wipe them). A cross-endpoint
-    // turn's fallback bubble has NO user row before it — the refetch is what
-    // brings that row in, so it must not be guarded.
-    const localTurn = () => {
-      const list = get().sessions[convId] ?? []
-      const pending = list.some((m) => m.role === 'assistant' && m.pending)
-      const hasOwnUser = list.some((m) => m.role === 'user')
-      return pending && hasOwnUser
+    // Guard by record state (批 3): ownTurn covers a locally-initiated turn
+    // (its user row + bubble exist client-side; a stale snapshot would wipe
+    // them), and materializing covers optimistic rows the server can't know
+    // yet. A cross-endpoint turn's fallback bubble has NO user row before it
+    // (ownTurn unset) — the refetch is what brings that row in, so it is not
+    // guarded. `force` bypasses both: serve confirmed the turn settled.
+    const guarded = () => {
+      const r = get().convs[convId]
+      if (!r) return false
+      return r.ownTurn === true || r.phase === 'materializing'
     }
-    if (!force && localTurn()) return null
+    if (!force && guarded()) return null
     const mapped = await fetchHistory(convId)
-    if (!force && localTurn()) return null
-    set((s) => ({ sessions: { ...s.sessions, [convId]: mapped } }))
+    if (!force && guarded()) return null
+    mutateConv(convId, (r) =>
+      r.messages === mapped ? r : { ...r, messages: mapped })
     return mapped
   }
 
@@ -1393,22 +1363,19 @@ export const useStore = create<DesktopState>()((set, get) => {
   async function loadActiveHistory() {
     if (!get().serveConnected) return
     const convId = get().activeConvId
-    if (!convId || convId in get().sessions) return
+    if (!convId || get().convs[convId]?.messages !== undefined) return
     const mapped = await fetchHistory(convId)
-    // Post-await guard (same as refetchConv): a send that started mid-fetch
-    // appended optimistic bubbles — the stale snapshot must not wipe them;
-    // nor may a fetch for a conversation the user already left land. The
-    // defer only applies while a turn can still be LIVE (connected + open
-    // stream): a bubble orphaned by a dead socket must not block history
-    // loading forever.
+    // Post-await guard (批 3, by record state): the conv is still active; a
+    // turn started mid-fetch (ownTurn / materializing) owns optimistic rows
+    // the stale snapshot must not wipe; a bubble orphaned by a dead socket
+    // (stream closed) must not block history loading forever.
     if (convId !== get().activeConvId) return
-    const hasPending = (get().sessions[convId] ?? [])
-      .some((m) => m.role === 'assistant' && m.pending)
-    // `stream` is only ever replaced, never nulled — truthiness is vacuous.
-    // isOpen() is the real liveness: a bubble orphaned by a dead socket must
-    // not block history loading forever.
-    if (hasPending && get().serveConnected && stream?.isOpen()) return
-    set((s) => ({ sessions: { ...s.sessions, [convId]: mapped } }))
+    const r = get().convs[convId]
+    if (!r) return
+    if ((r.ownTurn === true || r.phase === 'materializing')
+        && get().serveConnected && stream?.isOpen()) return
+    if (r.messages !== undefined) return // raced a load/refetch that landed first
+    mutateConv(convId, (rec) => ({ ...rec, messages: mapped }))
   }
 
   /** Mirror workspaces + bindings to ~/.xihe-desktop/workspaces.json. Called
@@ -1429,7 +1396,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       console.warn('[rollback] skipped: no active conv or serve disconnected')
       return
     }
-    if ((get().sessions[convId] ?? []).some((m) => m.role === 'assistant' && m.pending)) {
+    if ((get().convs[convId]?.messages ?? []).some((m) => m.role === 'assistant' && m.pending)) {
       console.warn('[rollback] skipped: a turn is still streaming')
       return
     }
@@ -1449,15 +1416,15 @@ export const useStore = create<DesktopState>()((set, get) => {
     // tells serve to inject a no-persist "answer independently" hint — the
     // industry regenerate semantics: the model must not anchor on its own
     // earlier answer to the same prompt.
-    set((s) => ({ sessions: { ...s.sessions, [convId]: mapped.slice(0, index) } }))
+    mutateConv(convId, (r) => ({ ...r, messages: mapped.slice(0, index) }))
     // 重发保留原消息的附件（serve 重新注入路径提示，模型上下文不丢）。
     get().sendMessage(text ?? target.content, undefined, opts.regenerate, target.attachments)
   }
 
   /** The ONE write primitive for conversation meta. Applies fn to the record
    *  (null return = delete), rewrites convs, refreshes every derived
-   *  projection in the SAME set, and triggers persistWs. A no-op write (record
-   *  absent or fn returns the same object) does not set. */
+   *  projection (incl. sessions) in the SAME set, and triggers persistWs. A
+   *  no-op write (record absent or fn returns the same object) does not set. */
   function mutateConv(
     id: string,
     fn: (r: ConvRecord) => ConvRecord | null,
@@ -1472,17 +1439,36 @@ export const useStore = create<DesktopState>()((set, get) => {
         if (next === prev) return {}
         convs[id] = next
       }
-      return { convs, ...projectConvs({ convs, sessions: s.sessions }) }
+      return { convs, ...projectConvs({ convs }) }
     })
     persistWs()
   }
 
+  /** Message-list write primitive (批 3): patch record.messages through
+   *  mutateConv. fn gets the current list ([] when not yet loaded — unless
+   *  onlyIfLoaded) and returns the next list, or null for no change. An
+   *  undefined record / absent record is a no-op: events route only to convs
+   *  the sidebar knows. */
+  function mutateMessages(
+    convId: string,
+    fn: (list: Message[]) => Message[] | null,
+    opts: { onlyIfLoaded?: boolean } = {},
+  ): void {
+    mutateConv(convId, (r) => {
+      const prev = r.messages
+      if (prev === undefined && opts.onlyIfLoaded) return r
+      const next = fn(prev ?? [])
+      if (next === null || next === prev) return r
+      return { ...r, messages: next }
+    })
+  }
+
   /** The ONE re-key point: a shell's server conversation arrived — move the
-   *  whole record under its server session_key, flip phase to live, re-key the
-   *  parallel sessions map, and pull activeConvId along only if the user is
-   *  still on the shell. Returns false when the shell no longer exists (e.g.
-   *  deleted mid-POST — the create is then dropped locally; serve-side the row
-   *  is empty and harmless). */
+   *  whole record (messages included) under its server session_key, flip
+   *  phase to live, and pull activeConvId along only if the user is still on
+   *  the shell. Returns false when the shell no longer exists (e.g. deleted
+   *  mid-POST — the create is then dropped locally; serve-side the row is
+   *  empty and harmless). */
   function materializeConv(shellId: string, created: {
     session_key: string
     title?: string | null
@@ -1507,15 +1493,10 @@ export const useStore = create<DesktopState>()((set, get) => {
       const convs = { ...s.convs }
       delete convs[shellId]
       convs[newId] = record
-      const sessions = { ...s.sessions }
-      const rows = sessions[shellId]
-      delete sessions[shellId]
-      if (rows) sessions[newId] = rows
       return {
         convs,
-        sessions,
         activeConvId: s.activeConvId === shellId ? newId : s.activeConvId,
-        ...projectConvs({ convs, sessions }),
+        ...projectConvs({ convs }),
       }
     })
     persistWs()
@@ -1527,7 +1508,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     convs: {},
     activeConvId: null,
     serveModel: null,
-    sessions: {},
+    sessions: {}, // projection of convs (empty until the first record write)
     serveConnected: false,
     serveVersion: null,
     // null until the first xihe:status push/pull lands (main starts the serve
@@ -1692,26 +1673,20 @@ export const useStore = create<DesktopState>()((set, get) => {
           } else {
             // Create failed (serve up, request failed) → back to shell + abort.
             mutateConv(shellId, (r) => ({ ...r, phase: 'shell', createInFlight: undefined }))
-            set((s) => ({
-              sessions: {
-                ...s.sessions,
-                [shellId]: [
-                  ...(s.sessions[shellId] ?? []),
-                  { id: uid(), role: 'user', content: text,
-                    ts: new Date().toISOString(),
-                    ...(attachments?.length ? { attachments } : {}) },
-                  { id: uid(), role: 'assistant',
-                    content: '⚠️ 创建会话失败（serve 未响应），消息未发送。请重试。',
-                    ts: new Date().toISOString(), pending: false, error: true },
-                ],
-              },
-            }))
+            mutateMessages(shellId, (list) => [
+              ...list,
+              { id: uid(), role: 'user', content: text,
+                ts: new Date().toISOString(),
+                ...(attachments?.length ? { attachments } : {}) },
+              { id: uid(), role: 'assistant',
+                content: '⚠️ 创建会话失败（serve 未响应），消息未发送。请重试。',
+                ts: new Date().toISOString(), pending: false, error: true },
+            ])
             return
           }
         }
       }
 
-      const prev = get().sessions[convId] ?? []
       const userMsg: Message = {
         id: uid(), role: 'user', content: text, ts: new Date().toISOString(),
         ...(attachments?.length ? { attachments } : {}),
@@ -1720,10 +1695,8 @@ export const useStore = create<DesktopState>()((set, get) => {
       // A fresh turn re-arms the browser panel's auto-open (an explicit close
       // only mutes within that turn). The terminal drawer stays muted — its
       // close means "stop popping this session" until a manual reopen.
-      set((s) => ({
-        sessions: { ...s.sessions, [convId]: [...prev, userMsg, pending] },
-        browserAutoMuted: false,
-      }))
+      mutateMessages(convId, (list) => [...list, userMsg, pending])
+      set({ browserAutoMuted: false })
 
       if (get().serveConnected && stream) {
         // The turn's cwd comes from the conversation's workspace binding
@@ -1749,21 +1722,17 @@ export const useStore = create<DesktopState>()((set, get) => {
       setOwnTurn(convId, false)
       // Not connected to serve — no mock fallback. Mark the pending bubble as
       // an error so the user sees the message didn't go through.
-      set((s) => ({
-        sessions: {
-          ...s.sessions,
-          [convId]: (s.sessions[convId] ?? []).map((m) =>
-            m.id === pending.id
-              ? {
-                  ...m,
-                  content: '⚠️ xihe未连接，无法发送。请在「设置」页检查连接后重试。',
-                  pending: false,
-                  error: true,
-                }
-              : m
-          ),
-        },
-      }))
+      mutateMessages(convId, (list) =>
+        list.map((m) =>
+          m.id === pending.id
+            ? {
+                ...m,
+                content: '⚠️ xihe未连接，无法发送。请在「设置」页检查连接后重试。',
+                pending: false,
+                error: true,
+              }
+            : m
+        ))
     },
 
     // Live-sent messages carry no serve row id, so both rollback paths re-pull
@@ -1844,7 +1813,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // reached the server) is reused instead of stacking local entries.
       const convId = get().activeConvId
       const cur = convId ? get().convs[convId] : undefined
-      if (cur && cur.phase !== 'live' && (get().sessions[cur.id] ?? []).length === 0) return
+      if (cur && cur.phase !== 'live' && (cur.messages ?? []).length === 0) return
       // Inherit the active conversation's workspace binding — a new chat
       // opened while working in a workspace keeps that context (cwd, @
       // mentions, relative paths), matching the workspace-view fast path.
@@ -1867,6 +1836,7 @@ export const useStore = create<DesktopState>()((set, get) => {
           id: convId,
           phase: 'shell',
           title: '新对话',
+          messages: [],
           // Seed the workspace binding on the record (sidebar grouping, file
           // tree, the input-bar chip read the projection; the first send
           // carries it into the create body).
@@ -1876,8 +1846,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         return {
           convs,
           activeConvId: convId,
-          sessions: { ...s.sessions, [convId]: [] },
-          ...projectConvs({ convs, sessions: s.sessions }),
+          ...projectConvs({ convs }),
         }
       })
       persistWs()
@@ -1896,7 +1865,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // pre-reset history stays visible); the title is conversation-scoped
       // and survives the round switch. Offline: nothing server-backed to keep.
       if (!get().serveConnected) {
-        set((s) => ({ sessions: { ...s.sessions, [convId]: [] } }))
+        mutateConv(convId, (r) => ({ ...r, messages: [] }))
         return
       }
       const ok = await resetSession(convId)
@@ -1910,7 +1879,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       // turn keeps persisting and get_or_create_session would resurrect the
       // session we just deleted on its next write.
       if (wasActive) {
-        const list = get().sessions[convId] ?? []
+        const list = get().convs[convId]?.messages ?? []
         if (list.some((m) => m.role === 'assistant' && m.pending) && stream) {
           stream.interrupt(convId, convKeyOf(convId))
         }
@@ -1925,12 +1894,10 @@ export const useStore = create<DesktopState>()((set, get) => {
         if (!ok) return
       }
       set((s) => {
-        // mutateConv alone can't touch the parallel sessions map — delete
-        // both here, projections follow from convs in the same set.
+        // Record deletion IS transcript deletion (messages live on the record);
+        // projections follow from convs in the same set.
         const convs = { ...s.convs }
         delete convs[convId]
-        const sessions = { ...s.sessions }
-        delete sessions[convId]
         const remaining = sortConvs(Object.values(convs))
         // Deleted the active one → fall back to the next conversation, or null
         // when that was the last one (the chat panel then shows its "start new
@@ -1943,8 +1910,8 @@ export const useStore = create<DesktopState>()((set, get) => {
               : null
             : s.activeConvId
         return {
-          convs, sessions, activeConvId,
-          ...projectConvs({ convs, sessions }),
+          convs, activeConvId,
+          ...projectConvs({ convs }),
         }
       })
       // Deleted the active conversation → the fallback selection was never
@@ -2102,7 +2069,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       if (
         cur &&
         cur.phase !== 'live' &&
-        (get().sessions[cur.id] ?? []).length === 0 &&
+        (cur.messages ?? []).length === 0 &&
         !cur.running &&
         cur.workspaceId === workspaceId
       ) {
@@ -2262,7 +2229,7 @@ export const useStore = create<DesktopState>()((set, get) => {
 
     loadTrace: async (convId, msgId) => {
       // No-op if the message is gone or already has a trace (re-expand guard).
-      const list = get().sessions[convId] ?? []
+      const list = get().convs[convId]?.messages ?? []
       const idx = list.findIndex((m) => m.traceAnchor === msgId)
       if (idx < 0 || list[idx].trace) return
       const msg = list[idx]
@@ -2272,14 +2239,13 @@ export const useStore = create<DesktopState>()((set, get) => {
         getTrace(convId, msgId),
         msg.turnId && !msg.timing ? getConvTiming(convId, msg.turnId) : Promise.resolve(null),
       ])
-      set((s) => {
-        const cur = s.sessions[convId] ?? []
+      mutateMessages(convId, (cur) => {
         const i = cur.findIndex((m) => m.traceAnchor === msgId)
-        if (i < 0 || cur[i].trace) return {} // raced / already loaded
+        if (i < 0 || cur[i].trace) return null // raced / already loaded
         const next = cur.slice()
         next[i] = { ...next[i], trace: trace as TraceEvent[], timing: timing ?? next[i].timing }
-        return { sessions: { ...s.sessions, [convId]: next } }
-      })
+        return next
+      }, { onlyIfLoaded: true })
     },
 
     applyXiheStatus: (s) => {

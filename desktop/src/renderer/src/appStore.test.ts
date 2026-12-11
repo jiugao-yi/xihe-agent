@@ -1,7 +1,8 @@
-// Store-layer test harness for 批 2 (ConvRecord 归一): drives the real appStore
-// against a fake serve — fetch is intercepted for /health /sessions /convs;
-// WS event frames are injected through the connectStream mock. State-machine
-// assertions run directly against useStore.getState().convs.
+// Store-layer test harness for 批 2/3: drives the real appStore against a
+// fake serve — fetch is intercepted for /health /sessions /convs; WS event
+// frames are injected through the connectStream mock. State-machine
+// assertions run directly against useStore.getState().convs (messages live
+// on the record since 批 3; `sessions` is a read-only projection).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -324,14 +325,15 @@ describe('批 2 回归 8: 排序随事件即时归位', () => {
       sessions: { [KEY]: [{ id: 'm1', role: 'assistant', content: '', pending: true }] },
     })
     useStore.setState((s) => ({
-      convs: { ...s.convs, [KEY]: { ...s.convs[KEY], ownTurn: true, running: true } },
+      convs: { ...s.convs, [KEY]: { ...s.convs[KEY], ownTurn: true, running: true,
+        messages: [{ id: 'm1', role: 'assistant', content: '', pending: true }] } },
     }))
     fire({ type: 'complete', turn_id: 't1', session_key: KEY, text: 'ok', activity_at: T1 })
     const s = useStore.getState()
     expect(s.convs[KEY].running).toBeUndefined()
     expect(s.convs[KEY].ownTurn).toBeUndefined()
     expect(s.convs[KEY].activityAt).toBe(T1)
-    expect(s.sessions[KEY][0].pending).toBe(false)
+    expect(s.convs[KEY].messages![0].pending).toBe(false)
   })
 })
 
@@ -393,5 +395,89 @@ describe('投影一致性', () => {
     s = useStore.getState()
     expect(Object.keys(s.convs).length).toBe(1)
     expect(s.activeConvId).toBe(first)
+  })
+})
+
+describe('批 3: messages 归位 + 守卫简化', () => {
+  /** live conv with loaded messages (one settled exchange) */
+  async function liveConv(messages: unknown[] = [
+    { id: 'u1', role: 'user', content: 'hi', ts: T0 },
+    { id: 'a1', role: 'assistant', content: 'ok', ts: T0 },
+  ]) {
+    httpHandler = async (path) => {
+      if (path === '/health')
+        return { ok: true, version: 'v', service: 's', model: 'm', capabilities: [] }
+      if (path === '/sessions')
+        return { sessions: [{ session_key: KEY, title: 'x', updated_at: T0, msg_count: 2 }] }
+      if (path === '/history') return { messages }
+      return null
+    }
+    await useStore.getState().connectServe()
+    // connectServe fires sync+load without awaiting (void); let the chain land
+    await new Promise((r) => setTimeout(r, 0))
+    await useStore.getState().refreshConversation()
+    return useStore.getState().convs[KEY]
+  }
+
+  it('refetch 竞态：ownTurn 在途时快照不覆盖乐观行', async () => {
+    await liveConv()
+    // user sends mid-refetch: optimistic pair appended, ownTurn set
+    useStore.setState({ activeConvId: KEY })
+    // simulate a send in flight on KEY
+    useStore.setState((s) => ({
+      convs: {
+        ...s.convs,
+        [KEY]: {
+          ...s.convs[KEY],
+          ownTurn: true,
+          messages: [
+            ...(s.convs[KEY].messages ?? []),
+            { id: 'u2', role: 'user', content: '第二条', ts: T1 },
+            { id: 'a2', role: 'assistant', content: '', pending: true },
+          ],
+        },
+      },
+    }))
+    const before = useStore.getState().convs[KEY].messages!
+    await useStore.getState().refreshConversation() // refetchConv guarded
+    const after = useStore.getState().convs[KEY].messages!
+    expect(after).toBe(before)
+    expect(after.some((m) => m.pending)).toBe(true)
+  })
+
+  it('trim 后重开 → 懒加载恢复消息', async () => {
+    await liveConv()
+    expect(useStore.getState().convs[KEY].messages!.length).toBe(2)
+    // force-evict (simulate trim: messages = undefined, the projection
+    // follows in the same set — trimSessions writes exactly this)
+    useStore.setState((s) => ({
+      convs: { ...s.convs, [KEY]: { ...s.convs[KEY], messages: undefined } },
+      sessions: {},
+    }))
+    expect(useStore.getState().sessions[KEY]).toBeUndefined()
+    // reopen: selectConversation triggers lazy loadActiveHistory
+    useStore.setState({ activeConvId: KEY })
+    await useStore.getState().selectConversation(KEY)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(useStore.getState().convs[KEY].messages!.length).toBe(2)
+    // projection serves the refetched list
+    expect(useStore.getState().sessions[KEY].length).toBe(2)
+  })
+
+  it('删除记录后消息不可达（无泄漏引用）', async () => {
+    await liveConv()
+    expect(useStore.getState().sessions[KEY]).toBeDefined()
+    httpHandler = async (path) => {
+      if (path === '/delete') return { deleted: true }
+      return null
+    }
+    await useStore.getState().deleteConversation(KEY)
+    const s = useStore.getState()
+    expect(s.convs[KEY]).toBeUndefined()
+    expect(s.sessions[KEY]).toBeUndefined()
+    // a late event for the deleted conv routes nowhere (no record, no bubble)
+    fire({ type: 'text_delta', turn_id: 't', session_key: KEY, text: 'x', seq: 9 })
+    expect(useStore.getState().sessions[KEY]).toBeUndefined()
+    expect(Object.keys(useStore.getState().convs).length).toBe(0)
   })
 })

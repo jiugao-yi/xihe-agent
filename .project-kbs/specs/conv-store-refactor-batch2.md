@@ -72,10 +72,36 @@ interface ConvRecord {
 - 不动：Message 类型、trace 层、批 1 已交付的事件消费逻辑语义
 - 兼容投影是过渡手段：**禁止新代码直接读 5 张旧 map**（新代码一律读 convs / ConvRecord）
 
-## 批 3（下一批，本文件仅存概要）
+## 批 3 —— sessions 并入 + 守卫简化（本批实施规格）
 
-sessions 并入 record.messages；sync 彻底降级对账；refetchConv/loadActiveHistory/settleDroppedTurn 守卫按状态机简化；ConvGroups 的 synced 特判移除（phase 进 selector）。
+批 2 已落地（commit 56ddea3）：convs/ConvRecord/mutateConv/materializeConv/投影/测试基座。批 3 目标：
 
-## 批 4（收尾概要）
+### 3.1 messages 归位
+- `state.sessions: Record<string, Message[]>` 删除；消息住 `record.messages`（undefined = 未加载）
+- `sessions` 变投影（与批 2 的其他投影同批生成）——消费方（ChatPanel 等经 `useStore(s => s.sessions[...])`）零改动
+- trimSessions 改 per-conv `messages = undefined`（LRU：保护 active 与 ownTurn 的记录）
+- patchPending/refetchConv/loadActiveHistory/rollbackAndSend/settleDroppedTurn/handleEvent 的 messages 写全部经 mutateConv；re-key（materialize）天然带消息搬家
 
-启动链编排（hydrate→connect→sync→restore 单链）；persistWs/windowRecordOf 改读 convs；删兼容投影与闭包残余。
+### 3.2 守卫简化（状态机判断替代地鼠补丁）
+- refetchConv 的 localTurn 守卫 → `record.ownTurn`
+- loadActiveHistory 的 post-await 三重守卫 → phase/active 判断
+- settleDroppedTurn 尾部配对补偿 → 按 phase 判（materializing 段乐观行幸免于快照替换）
+- patchPending 的"无 bubble 凭空造" fallback 保留（跨端事件仍需要）
+
+### 3.3 验收
+- 批 2 的 12 个 vitest 用例全过（必要时随接口微调断言，语义不得放宽）
+- 新增用例：refetch 竞态（ownTurn 时不覆盖）、trim 后重开懒加载、删除记录后消息不可达（无泄漏引用）
+- tsc 0 错 + npm run build 成功 + pytest 749（内核未动）
+- 组件零改动（messages 经投影消费）
+
+### 3.4 纪律
+- 不改 serveClient/协议；不动批 1 事件消费语义
+- 仍不 commit（统一验收提交）
+
+## 批 4 —— 收尾（实施规格）
+
+- 启动链编排：App mount 的三个并发 useEffect（hydrateWorkspaceStore / connectServe / hydrateXiheConfig+theme）中会话相关者改**单链 async**（hydrate → connect → sync → activate restored），消灭 hydrate 竞态重放段
+- persistWs/windowRecordOf 改读 convs（投影已同批一致）
+- 删除兼容投影层中已无消费方的项（逐个 grep 消费方，仍有消费方的不删、注明）
+- 回归：vitest 全过 + 启动竞态新用例（restored conv 激活且 attach）+ build/pytest
+
