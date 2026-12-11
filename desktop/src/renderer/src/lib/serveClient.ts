@@ -435,6 +435,10 @@ export interface CreatedConversation {
   session_key: string
   title: string | null
   session_id: string
+  /** Server-clock timestamp (server format — local time, no Z): the sidebar
+   *  sorts conversations by string compare on it, so the client must reuse
+   *  the server's value/format, never mint a UTC ISO string. */
+  updated_at?: string | null
 }
 
 export function createConversation(body?: { title?: string; workspace_id?: string }): Promise<CreatedConversation | null> {

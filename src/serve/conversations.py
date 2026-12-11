@@ -308,8 +308,13 @@ class ChatMixin:
             if workspace_id:
                 session_store.set_session_workspace(session_key,
                                                     str(workspace_id))
+            # updated_at rides the response: the client's sidebar sorts by
+            # it and MUST use the server's format (local-time, no Z) — a
+            # client-minted UTC ISO string sorts BELOW every server row.
+            entry = session_store.get_entry(session_key)
             return {"session_key": session_key, "title": title,
-                    "session_id": session_id}
+                    "session_id": session_id,
+                    "updated_at": entry.updated_at if entry else None}
 
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, work)

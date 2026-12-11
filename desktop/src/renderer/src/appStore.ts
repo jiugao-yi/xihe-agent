@@ -1138,7 +1138,8 @@ export const useStore = create<DesktopState>()((set, get) => {
         ?? r.session_key
       merged.push({ id: r.session_key, title, synced: true,
                     running: r.running || undefined,
-                    updatedAt: r.updated_at ?? undefined })
+                    updatedAt: r.updated_at
+                      ?? local.get(r.session_key)?.updatedAt })
     }
     for (const c of localOnly) {
       if (seen.has(c.id)) continue
@@ -1639,10 +1640,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       const convId = created.session_key
       set((s) => ({
         conversations: [{ id: convId, title: created.title || '新对话', synced: true,
-                          // ConvGroups sorts within a group by updatedAt
-                          // DESC — a timestampless new row would sink to the
-                          // bottom of its group instead of leading it.
-                          updatedAt: new Date().toISOString() },
+                          // ConvGroups sorts within a group by updatedAt DESC
+                          // (string compare) — the SERVER's format (local
+                          // time, no Z): a client-minted UTC string sorts
+                          // below every server row (Z-string < local digits).
+                          updatedAt: created.updated_at ?? undefined },
           ...s.conversations],
         activeConvId: convId,
         sessions: { ...s.sessions, [convId]: [] },
