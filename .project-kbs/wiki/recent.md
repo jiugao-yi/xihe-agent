@@ -3,6 +3,12 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-12-11
+
+- **新增 Concept** [[0081_llm-model-capability-axes]] — LLM 模型能力维度判断框架：流式（服务栈能力）与 CoT（模型能力）两独立维度 + "参数是否被网关透传"第三问；CoT 机理（自回归草稿物化计算/RL 训练出草稿行为/草稿与答案共享 max_tokens——标题残片事故机理）；国内各家参数控制速查（智谱 thinking / Qwen enable_thinking / DeepSeek 模型名切换）；**本网关实证：全模型带 CoT 且 `thinking:{type:disabled}` 被静默忽略（reasoning_tokens 双跑相同）、`-zp` 组不在团队可访问清单（403 报错即清单）、CoT 最短可用模型 deepseek-v4.1-flash-maas**；探针脚本 `scripts/probe_reasoning_fields.py`。配套落地：config 补 `auxiliary.title.model` + title_generator degenerate 门槛收紧（4+ CJK/4+ 拉丁，事故集回归全过）。
+- **数据清理**：messages 表 25134 行化石数据（2026-05 schema 演进前 ord 装 session_key/created_at 缺列 + 11 月 goal 中间版本列序错位——当前写入路径验证无错位，非现行 bug）+ 150 个 0 消息空会话行（旧"新对话即建行"路径残留）。脚本 `scripts/cleanup_legacy_message_rows.py` / `cleanup_empty_session_rows.py`（幂等 + 备份至 AGENT_HOME/cleanup-backup/），库 140MB→24MB。
+- **桌面会话状态重构**：ConvRecord 归一（批 2）+ sessions 归位/守卫状态机化（批 3）+ bootstrapSession 启动链编排（批 4）+ 终审修复 7 项（双击发送静默丢失 HIGH / per-delta IPC 税 / running 卡死 / uuid 标题 / restorePref / keyless error）+ 复审四项（sync 竞态丢 live conv HIGH / convSortKey 注释 / titleProvisional 残留 / _key_for_sid 别名）+ 无标题会话兜底 session_key（用户定调可区分性优先）+ 空会话不显示重新生成标题按钮 + 失败系统通知。vitest 19/19。详见 commits aa6c7f7..a251491。
+
 ## 2026-12-07
 
 - **新增 Change + Concept** [[0080_readability-refactor-turn-phases-and-turn-engine]] [[0079_conversation-code-walk]] — **可读性重构：agent 回合分相 + serve mixin 三角环收编 turn_engine**（"跟着代码读完一次对话"目标驱动）。agent 侧：`_chat_turn`(417行) 拆 `run_turn → _prepare_turn/_tool_loop/_finish_turn`（函数名即阶段路标）+ `_model_turn` 提方法 + 轮内状态外提 `TurnState`（每轮新建，`active_turn_state()` 公开句柄——delegation/external_agent 的 4 处 getattr 偷父回调归零，并发覆盖隐患结构性排除）；serve 侧：conversations/control/commands 三 mixin 互相摸私有方法的三角环（control↔conversations 双向 + commands 借 4 私有件 + IDE Find Usages 全跟丢）收编为一个 `turn_engine.py`（回合全生命周期 967 行，`_handle_send` 3 个调用点与定义同文件），conversations.py 退化纯历史/CRUD（783 行），control.py 删除，commands.py 撤 mixin 剩注册表纯函数（/help 从注册表渲染）。守门：ruff（E,F,B,C901，tools+三重构文件复杂度豁免）+ test_architecture（AST 断言 core 无模块级 import tools）+ 死状态 `_sub_fails` 删除。review 抓回两处压缩路径行为回归（`_maybe_compress_midloop` 成功后未重置 noop 计数→门永久关闭；empty 二级压缩 turn_base 未归 0——返 `(retries, turn_base)` 元组修复）。745 passed + 重构文件 ruff 零问题。需重启 serve/gateway。
