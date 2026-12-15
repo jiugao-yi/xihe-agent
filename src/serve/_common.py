@@ -2,8 +2,40 @@
 wire limits, and the plain-function helpers the stateless modules use."""
 
 import asyncio
+import json as _json
+from functools import wraps
 
 from aiohttp import web
+
+# --- UTF-8 JSON: preserve non-ASCII in serve responses --------------------
+# aiohttp's json_response / WebSocketResponse.send_json default to
+# json.dumps(ensure_ascii=True), which escapes Chinese as \u4e2d\u6587.
+# Both accept a `dumps` kwarg, so we inject ensure_ascii=False here —
+# one patch fixes all 99 REST json_response calls + 12 ws.send_json calls
+# across the serve layer without touching each call site.
+_orig_json_response = web.json_response
+
+
+@wraps(_orig_json_response)
+def _utf8_json_response(*args, dumps=None, **kwargs):
+    if dumps is None:
+        dumps = lambda obj, **kw: _json.dumps(obj, ensure_ascii=False, **kw)
+    return _orig_json_response(*args, dumps=dumps, **kwargs)
+
+
+web.json_response = _utf8_json_response
+
+_orig_send_json = web.WebSocketResponse.send_json
+
+
+@wraps(_orig_send_json)
+async def _utf8_send_json(self, *args, dumps=None, **kwargs):
+    if dumps is None:
+        dumps = lambda obj, **kw: _json.dumps(obj, ensure_ascii=False, **kw)
+    return await _orig_send_json(self, *args, dumps=dumps, **kwargs)
+
+
+web.WebSocketResponse.send_json = _utf8_send_json
 
 # Platform id for serve sessions; grep-visible in sessions.db/logs. Coupled to
 # the desktop's session filters — rename in both places.

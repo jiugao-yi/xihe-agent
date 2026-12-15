@@ -111,7 +111,7 @@ class SharedContext:
         )
 
 
-def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None) -> None:
+def bootstrap_process(ctx: "SharedContext") -> None:
     """Process-level composition root — every mode entrypoint calls this
     once, explicitly (SharedContext construction is side-effect-free, so
     tests can build one without spawning threads).
@@ -128,9 +128,7 @@ def bootstrap_process(ctx: "SharedContext", adapter: Optional[object] = None) ->
     sync_specialist_agent_tools()
 
     from core.services.scheduler import (
-        set_agent_factory, set_platform_adapter, start_scheduler,
+        set_agent_factory, start_scheduler,
     )
     set_agent_factory(ctx.create_agent)
     start_scheduler()
-    if adapter is not None:
-        set_platform_adapter(adapter)

@@ -1,6 +1,6 @@
 ---
 type: insight
-title: 三端会话打通——hub-and-spoke 架构定调（未实施）
+title: 三端会话打通——hub-and-spoke 架构定调（已实施）
 slug: 0060_unified-session-hub-architecture
 tags:
   - architecture
@@ -10,7 +10,7 @@ tags:
   - cli
 status: active
 created: 2026-10-22
-updated: 2026-10-22
+updated: 2026-12-14
 confidence: high
 derived_from:
   - wiki/concepts/0011_gateway-architecture.md
@@ -23,13 +23,13 @@ supersedes: []
 superseded_by: []
 ---
 
-# 三端会话打通——hub-and-spoke 架构定调（未实施）
+# 三端会话打通——hub-and-spoke 架构定调（已实施）
 
-> **状态：方案定调，未实施。** 2026-10-22 会话内多轮锤炼定稿（用户连续质询驱动：统一进程 → bot 免重启热插拔 → 桥进程分离 → workspace/并发语义 → 通信方式）。2026-11-26 二轮设计增量（多端同见同续/企微 bind 语义/包布局）补入「设计增量（2026-11-26 二轮）」节。动手改造前以本页为准，实施后转为 change 页 + 本页订正。
+> **状态：已实施（2026-11-26 落地，[[0077_unified-session-hub-implementation]]；2026-12-04 多端认领协调/单 serve 收敛为 [[0078]]）。本页保留为设计定调存档；以下标 ⚠️ 的条目为实施后的方向修正。** 2026-10-22 会话内多轮锤炼定稿（用户连续质询驱动：统一进程 → bot 免重启热插拔 → 桥进程分离 → workspace/并发语义 → 通信方式）。2026-11-26 二轮设计增量（多端同见同续/企微 bind 语义/包布局）补入「设计增量（2026-11-26 二轮）」节。
 
 ## 摘要
 
-企微（gateway）/ 桌面（serve）/ CLI 三端会话目前完全独立——`build_session_key` 的 platform 段隔离（`agent:main:wecom:dm:{chat_id}` / `agent:main:serve:dm:{uuid conv_id}` / `agent:main:cli:dm:{会话名}`）。目标形态：**hub-and-spoke**——serve 是唯一 hub（agent 核心/会话/回合队列/单例资源），企微/飞书做成**独立桥进程**（平台 WS ↔ serve WS 翻译器），桌面/CLI 作为 localhost WS 客户端；CLI 保留嵌入式回退。已确认前提：gateway 与 serve 同机同 AGENT_HOME（共用 sessions.db），打通无数据同置障碍。
+企微（gateway）/ 桌面（serve）/ CLI 三端会话目前完全独立——`build_session_key` 的 platform 段隔离（`agent:main:wecom:dm:{chat_id}` / `agent:main:serve:dm:{uuid conv_id}` / `agent:main:cli:dm:{会话名}`）。目标形态：**hub-and-spoke**——serve 是唯一 hub（agent 核心/会话/回合队列/单例资源），企微/飞书做成**独立桥进程**（平台 WS ↔ serve WS 翻译器），桌面/CLI 作为 localhost WS 客户端；（⚠️ 已实施修正：CLI 无嵌入式回退，缺 serve 即拉起）。已确认前提：gateway 与 serve 同机同 AGENT_HOME（共用 sessions.db），打通无数据同置障碍。
 
 ## 决策内容
 
@@ -56,7 +56,7 @@ superseded_by: []
 2. 故障隔离——桥崩溃不伤 hub，反之亦然
 3. 协议归一——桌面/CLI/桥全说同一套 serve WS 协议（桌面已用，命令分发现为 commands.py 的注册表 + turn_engine.py 的 /command 壳），不发明新协议；远程服务器网关 = 同一桥进程把 serve 地址换成远程（本期不做，架构留好）
 4. 单例资源归一——浏览器登录态（module-global）/ OCR worker(~600MB) / MCP / 工具 schema 只此一份
-5. cron 跨进程防双跑锁（scheduler CrossProcessLock）从日常防御退化为安全网
+5. ⚠️ 已实施修正：cron 走单 serve 收敛，`CrossProcessLock`/process_lock.py **全部退役删除**（0078），无安全网残留
 
 ## 备选方案对比
 
@@ -88,13 +88,12 @@ superseded_by: []
 - 桥进程从现 adapter 改造：平台 WS 侧不动；消息→serve WS `start`，事件流/审批卡反向转发给平台
 - **出站投递**：桥进程向 serve 注册为平台的 delivery channel（复用 cron `register_channel` 的 `async send(target, message) -> bool` 抽象）；cron/主动消息经 channel 出桥
 - serve 侧回合枢纽：从 bot.py 抽出 runtime（建议 `gateway/runtime.py`），内含统一 per-session 回合队列 + 会话 workspace 亲和
-- **bot 热插拔**：`POST/DELETE /platforms` 起/停桥进程（serve spawn+supervise，复用桌面 supervise 模式），不重启 serve；改动落盘 config.yaml（唯一事实源）；`GET /platforms` 回报桥状态；多 bot = 多桥进程（`platforms.wecom` 支持列表形态）
-- serve 重启期间桥进程保持平台连接、hub 恢复后自动重连
-- 远程服务器 `xihe gateway` 独立入口保留；scheduler CrossProcessLock 保留为安全网
+- ⚠️ 已实施修正：`POST/DELETE /platforms` 热插拔**未做**——platforms_admin.py 仅 `GET /platforms` 回报桥状态，桥进程自持生命周期（`xihe gateway` 起/停）。serve 重启期间桥保持平台连接、自动重连已落地
+- ⚠️ 已实施修正：scheduler CrossProcessLock 退役删除（0078 单 serve 收敛）
 
 ### Phase 2：CLI 客户端化（2~3 天）
 - `xihe chat` 探测本机 serve（HTTP 端口）→ WS/HTTP 客户端模式：发消息=WS `start`，渲染=订阅流式事件，会话切换=REST；复用桌面已在用的协议（重连/乐观气泡/审批卡已磨过）
-- serve 不在时回退嵌入式模式（离线可用、单测不依赖网络）；run_hybrid/run_fallback 保持为嵌入式实现
+- ⚠️ 已实施修正：**无嵌入式回退**——CLI 缺 serve 时拉起它（ensure_serve + absence watchdog），`run_hybrid`/`run_fallback` 均为纯客户端 REPL
 
 ### Phase 3：跨端实时（1~2 天）
 - agent 回调（stream_delta/tool_call/tool_result）广播给订阅了该 session_key 的连接；企微端回合实时出现在绑定的桌面会话
@@ -102,23 +101,22 @@ superseded_by: []
 
 ## 风险与缓解
 
-- 单点故障（serve 挂 = 三端全断）：桌面 supervise 自动重启；CLI 嵌入式回退；桥进程独立存活
-- CLI 客户端化是最大工作量块：独立成 Phase 2，嵌入式回退保底
+- 单点故障（serve 挂 = 三端全断）：桌面 supervise 自动重启；CLI/桥 absence watchdog 拉起；桥进程独立存活（已实施，无嵌入式回退）
 - 企微 adapter WS 长稳需在桥进程内验证重连（bot.py 现有 RECONNECT_BACKOFF 逻辑直接搬）
 
 ## 关键复用点
 
 - `bootstrap_process(ctx, adapter)` / `BasePlatformAdapter` 体系（core/context.py）
 - serve WS 协议全套（桌面在用：start/interrupt/steer/approve/clarify + 事件流）
-- `SessionSource.from_dict` + sessions 表 origin_json（session.py:486-498）；`list_sessions(platform=...)`；`load_transcript_bubbles`
-- cron `register_channel` 出站通道抽象；`CrossProcessLock`（core/support/process_lock.py）防双跑
+- `SessionSource.from_dict` + conv_bindings 表（⚠️ 已实施修正：sessions 删五列，origin_json 不复存在；绑定映射归 conv_bindings）；`load_transcript_bubbles`
+- cron `register_channel` 出站通道抽象（⚠️ CrossProcessLock 已退役删除）
 - 桌面 supervise 模式（serve.ts ServeSupervisor）
 
 ## 验证要点（实施时）
 
 - Phase 0：企微发消息 → 桌面 `?scope=all` 可见 → 绑定续聊上下文衔接 → CLI `--session` 直达
 - Phase 1：桥接企微 + 桌面同会话续聊；`POST /platforms` 加 bot 不重启即收发；重启 serve 期间企微消息缓冲恢复后送达
-- Phase 2：CLI 连 serve 与桌面同会话互见；杀 serve 回退嵌入式
+- Phase 2：CLI 连 serve 与桌面同会话互见；杀 serve 由 watchdog 重启拉起
 - Phase 3：企微 turn 进行中桌面实时可见、可中断
 
 ## 相关页面

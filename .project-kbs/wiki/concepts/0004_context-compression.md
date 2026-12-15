@@ -11,7 +11,7 @@ tags:
   - core
 status: active
 created: 2026-07-01
-updated: 2026-10-22
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0057_context-compression-v32.md
   - wiki/entities/0001_xihe-agent.md
@@ -144,7 +144,7 @@ return cjk + (len(text) - cjk) // 4
 ## 涉及文件
 
 - `core/agent/compressor.py` — `ContextCompressor` 全部逻辑
-- `core/session.py` — `compactions` 表读写 / `load_context_messages` 视图重建
+- `core/session/message_store.py`（0073 拆包后）— `compactions` 表读写 / `load_context_messages` 视图重建
 - `core/agent/agent.py` — 触发调用入口
 - `core/agent/auxiliary_client.py` — 摘要 LLM 调用
 

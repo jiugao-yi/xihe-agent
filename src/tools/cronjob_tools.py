@@ -27,7 +27,6 @@ from core.services.scheduler import (  # noqa: F401 - legacy import paths
     parse_schedule,
     scheduler_health,
     set_agent_factory,
-    set_platform_adapter,
     start_scheduler,
 )
 def _create_job(args: dict, **kw) -> str:

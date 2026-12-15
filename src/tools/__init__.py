@@ -121,7 +121,7 @@ def load_all_tools():
             "mcp_tool", "memory_tool", "model_info_tool", "node_version_tool",
             "ocr_tool", "office_tool", "process_tool", "request_tools_tool",
             "sandbox_tool",
-            "send_message_tool", "session_search_tool", "skills_tool",
+            "media_send_tool", "session_search_tool", "skills_tool",
             "skill_manager_tool", "specialist_agent_tool", "ssh_tool",
             "terminal", "todo_tool", "tts_tool", "vision_tools",
             "web_record_tool", "web_tools",

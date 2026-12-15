@@ -169,8 +169,10 @@ BEHAVIOR_RULES = (
     "1. **Act don't ask**: Obvious default outside code changes → act immediately\n"
     "2. **Safety first**: Warn before destructive operations\n"
     "3. **Error handling**: Tool fails → retry differently\n"
-    "4. **Workspace clean**: Throwaway artifacts → ${AGENT_HOME}/scratch/<task>/ "
-    "(absolute path, not relative). Reusable scripts → scripts/.\n"
+    "4. **Workspace clean**: Throwaway artifacts → {scratch_dir} "
+    "(absolute path, not relative). Reusable scripts → scripts/. "
+    "Deliverables for the user (charts, pushed files) never go to "
+    "scratch — image_render chooses its own delivery path.\n"
 )
 
 # Conditional continuations of the Behavior Rules list — appended only when
@@ -324,6 +326,7 @@ class PromptCtx:
     load_cursorrules: bool = True
     project_context: bool = True
     language: str = "zh"
+    scratch_dir: str = ""
 
 
 Layer = Callable[[PromptCtx], Optional[str]]
@@ -419,7 +422,11 @@ def _coding_guidance(ctx: PromptCtx) -> Optional[str]:
 
 
 def _behavior_rules(ctx: PromptCtx) -> str:
-    behavior = BEHAVIOR_RULES
+    # scratch is written by the model's own scripts (terminal/sandbox), so
+    # only the prompt can steer it — inject the conversation's actual dir.
+    from core.support.paths import session_artifacts_dir
+    scratch = ctx.scratch_dir or str(session_artifacts_dir("", "scratch"))
+    behavior = BEHAVIOR_RULES.replace("{scratch_dir}", f"{scratch}<task>/")
     if "model_info" in ctx.tools:
         behavior += MODEL_INFO_RULE
     if "request_tools" in ctx.tools:
@@ -501,6 +508,7 @@ def build_system_prompt(
     kbs_read_note: bool = False,
     cwd: Optional[Path] = None,
     language: str = "zh",
+    scratch_dir: str = "",
 ) -> str:
     """Assemble the system prompt by walking LAYERS with a PromptCtx.
 
@@ -522,6 +530,7 @@ def build_system_prompt(
         load_cursorrules=load_cursorrules,
         project_context=project_context,
         language=language,
+        scratch_dir=scratch_dir,
     )
     from core.config import expand_agent_vars
     return expand_agent_vars("\n\n".join(

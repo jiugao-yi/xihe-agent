@@ -570,9 +570,9 @@ class WeComAdapter(BasePlatformAdapter):
             logger.error("[WeCom] Failed to send media: %s", e)
             return SendResult(success=False, error=str(e))
 
-        # Send caption and downgrade note as follow-up text
-        if caption:
-            await self.send(chat_id, caption, reply_to_msg_id=reply_to)
+        # caption NOT sent as follow-up text — the image alone is the
+        # deliverable (caption lives in meta.deliveries for the desktop
+        # bubble; a separate text bubble duplicated it on every push).
         if size_check["downgraded"] and size_check["downgrade_note"]:
             await self.send(chat_id, f"ℹ️ {size_check['downgrade_note']}",
                             reply_to_msg_id=reply_to)

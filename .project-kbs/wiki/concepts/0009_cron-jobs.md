@@ -12,7 +12,7 @@ tags:
   - scheduler
 status: active
 created: 2026-07-03
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0002_tool-registry-and-dispatch.md
   - wiki/changes/0010_cdp-default-and-cron-job-forms.md
@@ -36,6 +36,8 @@ sources: []
 ## 投递（deliver / channels）
 
 job 的 `deliver` 字段决定结果发到哪：`origin`（创建会话）/ `local`（仅落盘）/ `platform:chat_id`，**支持逗号分隔或列表多目标**（部分失败只记日志不整体失败）。出站走 **channels**（`register_channel(name, sender)`，契约 `async send(target, message) -> bool`，按目标平台名路由）；gateway 的平台 adapter 是旧回落。serve 注册 `DesktopChannel`（同时挂 `desktop` 和 `serve` 两个名）——桌面创建的 job `deliver: origin` 会把 `cron_result` WS 事件推回创建它的对话。agent 输出含 `[SILENT]` 标记则完全不投递。CLI 创建可带 `--deliver` 旗标。
+
+**多端投递（2026-12-09 起）**：投递目标按 session_key **实时解析**——每次执行把结果发给该会话的**全部绑定端点**（`conv_bindings` 全量）+ serve 面，不再冻结创建时的 origin 地址（企微 `/bind` 后即可收到任务结果）。**投递失败上浮**：`deliver_result` 返回失败目标，job 行标 `last_status="error"` + `last_error` 带原因；`deliver` 冒号前平台名固定格式校验（unknown → 明确报错），错误标记不再被目标过滤器静默吞掉。
 
 **cron 审批卡**：危险命令审批的记忆桶按任务名（`cron_job:{任务名}`）；有投递通道的任务把审批卡发到目标聊天，回复整词 y/n/a 折批复（"a" 落任务名桶后静默放行）；发卡失败维持无人值守即拒。见 [[0037_approval-permission-system]] / [[0039_ask-rules-approval-dimensions]]。
 

@@ -534,8 +534,9 @@ class FeishuAdapter(BasePlatformAdapter):
             payload = json.dumps({"file_key": file_key}, ensure_ascii=False)
             result = await self._send_raw(chat_id, "file", payload, reply_to_msg_id)
 
-            if caption:
-                await self.send(chat_id, caption, reply_to_msg_id=reply_to_msg_id)
+            # caption NOT sent as follow-up text — same policy as images:
+            # the file alone is the deliverable (caption lives in
+            # meta.deliveries for the desktop bubble).
 
             return result
 

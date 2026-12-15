@@ -295,6 +295,11 @@ class XiheAgent:
         # never gains foldable material from tool-row growth.
         self._compress_noop_count = 0
 
+    def _scratch_root(self, session_key: str | None) -> str:
+        """Conversation-scoped scratch root for the prompt's rule 4."""
+        from core.support.paths import session_artifacts_dir
+        return str(session_artifacts_dir(session_key or "", "scratch"))
+
     def _build_system_prompt(self, session_key: str | None = None) -> str:
         """Build system prompt from modular layers."""
         from core.agent.prompts import build_system_prompt
@@ -343,6 +348,7 @@ class XiheAgent:
             agent_roster=agent_roster,
             cwd=self.cwd,
             language=self.config.get("language", "zh"),
+            scratch_dir=self._scratch_root(session_key),
         )
 
         # One-time debug dump of the built prompt.
@@ -1595,7 +1601,8 @@ class XiheAgent:
         from core.support.interrupt import bind_current_agent, reset_current_agent
         from core.support.session_ctx import set_current_session
         _ctx_token = bind_current_agent(self)
-        set_current_session((tool_context or {}).get("session_key") or "")
+        set_current_session((tool_context or {}).get("session_key") or "",
+                            self._current_turn_id or "")
         try:
             result = registry.dispatch(tc["name"], tc.get("clean_arguments") or tc["arguments"],
                                        context=tool_context, parent_agent=self)

@@ -24,7 +24,7 @@ related_pages:
 # Toolset Scope 与按需工具展开
 
 > **⚠️ 目录与配置形态已过时（2026-08-16 订正 + 2026-09-14 再订正）**：下文「12 个 toolset 分层表」是历史形态。现行要点：
-> 1. **18 个平铺组**（14 组之后又增 `base` 读面地板 / `computer` 桌面 / `external_agents` / `meta` 工具自扩展），组目录以 `core/toolsets.py` 与 [[0033_specialist-toolset-overhaul]] 为准。
+> 1. **19 个平铺组**（含 `base` 读面地板 / `computer` 桌面 / `external_agents` / `meta` / `office` / `ssh` / `kbs` 等，2026-12-14 核实），组目录以 `core/toolsets.py` 与 [[0033_specialist-toolset-overhaul]] 为准。
 > 2. **`DEFAULT_TOOLSETS` 常量已不存在**。主 agent 名单 = config.yaml **顶层 `toolsets`/`skills` 键**：不写或 `[]` = 只剩 `base` 读面地板（14 工具，2026-11-11：office_read/pdf_to_images 回归 base）；`["*"]` = 全量；名单 = 白名单（`mcp`/`mcp-<server>` 永远保留）。CLI **同样**走主名单（无「CLI 始终全量」）；delegate 无请求时默认 `[files, terminal, dev_tool, http, web, media]`。见 [[0034_three-layer-agent-roster]]。
 > 3. 下文的 `session.toolset_scope: smart|all` 配置**从未实现**，忽略。
 > 4. `request_tools` 不再 always-on——注册在 `http`（`meta` 亦有工具自扩展），名单没含它就没有按需展开；其 schema 为静态枚举 `["web","media","scheduler"]`。展开状态 `_expansion_state` 无清空逻辑，靠 gateway/serve 每回合新 agent 自然重置（长生命周期 CLI agent 会累积）。

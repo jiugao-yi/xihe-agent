@@ -1,11 +1,11 @@
-"""L1 — delivery infrastructure: channel registration + chat routing.
+"""L1 — delivery infrastructure: channel registration + routing.
 
 The send tools are a thin face over core.protocols.delivery (this is the
-backbone); these tests pin its routing contract: bound chats route to
-their owning channel, unbound chats fall back to the sole channel, no
-channel → explicit failure. The gateway-era pending-media bucket was
-deleted with the old bot — "current chat" delivers immediately through
-the same routing.
+backbone); these tests pin its routing contract:
+- deliver_to_conversation: session-keyed, serve face ALWAYS + every bound
+  endpoint (multi-endpoint semantics matching the turn-event fanout);
+- deliver_to_chat: explicit (platform, chat_id) — cron's fixed targets;
+- channel_supports_media: capability flag feeding send-tool check_fn gating.
 """
 import pytest
 
@@ -22,6 +22,10 @@ class _FakeChannel:
         self.sent.append(("text", chat_id, message))
         return True
 
+    async def send_image(self, chat_id, image_path, caption=None, turn_id=None):
+        self.sent.append(("image", chat_id, image_path))
+        return True
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
@@ -30,51 +34,6 @@ def _clean_registry():
     yield
     with delivery._channels_lock:
         delivery._channels.clear()
-
-
-def test_registration_and_single_channel_fallback():
-    ch = _FakeChannel("serve")
-    delivery.register_channel("serve", ch)
-    assert delivery.has_channel()
-    # unbound chat + sole channel → routes there
-    assert delivery.channel_for_chat("any-chat") is ch
-
-
-def test_bound_chat_routes_to_owning_channel():
-    wecom = _FakeChannel("wecom")
-    serve = _FakeChannel("serve")
-    delivery.register_channel("wecom", wecom)
-    delivery.register_channel("serve", serve)
-    from core.session import conv_bindings
-    conv_bindings.set_binding("wecom", "chatA", "agent:main:cli:dm:work")
-    assert delivery.channel_for_chat("chatA") is wecom
-    assert delivery.channel_for_chat("other") is None  # two channels, no owner
-    conv_bindings.set_binding("wecom", "chatA", None)
-
-
-def test_deliver_routes_and_reports():
-    ch = _FakeChannel("serve")
-    delivery.register_channel("serve", ch)
-    ok, error = delivery.deliver("chat1", "text", message="hello")
-    assert ok and error is None
-    assert ch.sent == [("text", "chat1", "hello")]
-
-
-def test_deliver_without_channel_fails_explicitly():
-    ok, error = delivery.deliver("chat1", "text", message="x")
-    assert not ok and "No delivery channel" in error
-
-
-def test_deliver_missing_capability():
-    class _TextOnly:
-        supports_media = False
-
-        async def send(self, chat_id, message, **kw):
-            return True
-
-    delivery.register_channel("serve", _TextOnly())
-    ok, error = delivery.deliver("chat1", "image", image_path="/x.png")
-    assert not ok and "does not support" in error
 
 
 def test_deliver_to_chat_routes_by_platform_name():
@@ -92,5 +51,81 @@ def test_deliver_to_chat_routes_by_platform_name():
 
 def test_media_capability_flag():
     delivery.register_channel("serve", _FakeChannel("serve", supports_media=False))
-    assert delivery.has_channel()
     assert not delivery.channel_supports_media()
+    delivery.register_channel("wecom", _FakeChannel("wecom"))
+    assert delivery.channel_supports_media()
+
+
+def test_deliver_missing_capability():
+    class _TextOnly:
+        supports_media = False
+
+        async def send(self, chat_id, message, **kw):
+            return True
+
+    delivery.register_channel("serve", _TextOnly())
+    ok, error = delivery.deliver_to_chat("serve", "chat1", "image",
+                                         image_path="/x.png")
+    assert not ok and "does not support" in error
+
+
+def _bind(platform, chat_id, key):
+    from core.session import conv_bindings
+    conv_bindings.set_binding(platform, chat_id, key)
+
+
+def _unbind(platform, chat_id):
+    from core.session import conv_bindings
+    conv_bindings.set_binding(platform, chat_id, None)
+
+
+def test_deliver_to_conversation_serve_face_only_when_unbound():
+    serve = _FakeChannel("serve")
+    delivery.register_channel("serve", serve)
+    ok, error = delivery.deliver_to_conversation(
+        "agent:main:serve:dm:conv1", "text", message="hello")
+    assert ok and error is None
+    # The conversation lives ON the hub → the serve face is addressed by
+    # session_key itself, and it's the only target with no bindings.
+    assert serve.sent == [("text", "agent:main:serve:dm:conv1", "hello")]
+
+
+def test_deliver_to_conversation_multi_endpoint():
+    """serve face ALWAYS + every binding — a wecom binding must not starve
+    the desktop view (observed regression: chart pushed to wecom only)."""
+    serve = _FakeChannel("serve")
+    wecom = _FakeChannel("wecom")
+    delivery.register_channel("serve", serve)
+    delivery.register_channel("wecom", wecom)
+    _bind("wecom", "WR1", "agent:main:serve:dm:conv2")
+    ok, error = delivery.deliver_to_conversation(
+        "agent:main:serve:dm:conv2", "image", image_path="/x.png")
+    assert ok and error is None
+    # serve face lands the row (DesktopChannel → inbound; here the fake just
+    # records) AND the bridge carries it to the platform.
+    assert ("image", "agent:main:serve:dm:conv2", "/x.png") in serve.sent
+    assert ("image", "WR1", "/x.png") in wecom.sent
+    _unbind("wecom", "WR1")
+
+
+def test_deliver_to_conversation_partial_failure_still_ok():
+    serve = _FakeChannel("serve")
+    delivery.register_channel("serve", serve)
+    # wecom named in bindings but its channel not registered → serve face
+    # still delivers; partial failure doesn't fail the call.
+    _bind("wecom", "WR2", "agent:main:serve:dm:conv3")
+    ok, error = delivery.deliver_to_conversation(
+        "agent:main:serve:dm:conv3", "text", message="m")
+    assert ok and error is None
+    assert serve.sent == [("text", "agent:main:serve:dm:conv3", "m")]
+    _unbind("wecom", "WR2")
+
+
+def test_deliver_to_conversation_all_fail_reported():
+    """No serve channel registered + binding to an unregistered platform →
+    everything failed → explicit error (nothing landed anywhere)."""
+    _bind("wecom", "WR3", "agent:main:serve:dm:conv4")
+    ok, error = delivery.deliver_to_conversation(
+        "agent:main:serve:dm:conv4", "text", message="m")
+    assert not ok and "not connected" in error
+    _unbind("wecom", "WR3")

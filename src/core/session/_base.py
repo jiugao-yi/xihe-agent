@@ -123,6 +123,10 @@ class SessionDB:
                                         -- (agent._prepare_api_messages), never persisted
                 approval TEXT,          -- approval verdict JSON (tool rows that passed the
                                         -- gate); stripped from content at persist time
+                deliveries TEXT,        -- media-delivery records JSON array (tool rows of
+                                        -- send_image/send_file): [{kind,path,caption}] —
+                                        -- stripped from content at persist time; render-only
+                                        -- (the desktop bubble shows these as inline images/files)
                 children TEXT,          -- delegation pointers [{session_key,label}] (tool
                                         -- rows of delegate_sub_agent/run_*_agent); display-only —
                                         -- get_trace drills into each child session

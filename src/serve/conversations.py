@@ -118,6 +118,8 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
                 item["ts"] = cur["ts"]
             if cur.get("usage"):
                 item["usage"] = cur["usage"]
+            if cur.get("attachments"):
+                item["attachments"] = cur["attachments"]
             if not cur.get("settled"):
                 item["incomplete"] = True
             rr = cur.get("round_reason")
@@ -137,12 +139,21 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
         role = m.get("role")
         if role == "tool":
             # Tool result — belongs to the current assistant turn; folded in,
-            # never emitted as its own bubble.
+            # never emitted as its own bubble. Its meta.deliveries (send_image/
+            # send_file landing records — handler-injected, rewrite-stripped)
+            # are the render-side media the bubble must show.
             if cur is None:
                 cur = {"content": "", "tools": 0, "anchor": None, "has_reasoning": False}
                 if pending is not None:
                     cur["round_reason"] = pending
                     pending = None
+            if m.get("deliveries"):
+                merged = cur.get("attachments") or []
+                # name = path tail — the desktop bubble renders the filename
+                # (same shape as the live assistant_push payload).
+                recs = [dict(rec, name=(rec.get("path") or "").replace("\\", "/").split("/")[-1])
+                        for rec in m["deliveries"]]
+                cur["attachments"] = merged + recs
             continue
         if role == "user":
             # Agent-internal nudges (empty-response recovery) ride the history

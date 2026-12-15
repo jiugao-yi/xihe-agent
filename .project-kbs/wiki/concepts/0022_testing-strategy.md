@@ -10,7 +10,7 @@ tags:
   - quality
 status: active
 created: 2026-08-07
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0002_tool-registry-and-dispatch.md
   - wiki/concepts/0016_interrupt-stop-steer.md
@@ -49,11 +49,11 @@ agent 循环的不变量(撞 `max_iterations`、并行 vs 串行派工、崩溃�
 xihe 的落地点(`core/agent/agent.py` `XiheAgent.__init__`):
 
 ```python
-def __init__(self, config=None, *, ..., client=None):
-    self.client = client or OpenAI(...)   # 默认建真 client;测试传假 client
+def __init__(self, config=None, *, ..., llm_client=None):
+    self.client = llm_client or OpenAI(...)   # 默认建真 client;测试传假 client
 ```
 
-- **向后兼容**:`client=None` 时行为与改动前完全一致(CLI/gateway 不传 client)。这是**唯一**为可测性做的生产代码改动,一行级。
+- **向后兼容**:`llm_client=None` 时行为一致（074 后参数名 client→llm_client）。这是**唯一**为可测性做的生产代码改动,一行级。
 - **`tests/fakes.py` 的 `FakeChatClient`** 用 `types.SimpleNamespace` 仿造 OpenAI SDK 的对象形状(已对照 `_non_streaming_call`/`_streaming_call`/`_record_usage` 逐属性确认),零 SDK 依赖、零网络。`script` 参数是"每轮弹一个预置响应"的剧本;`never_finish=True` 让循环只发 tool_call、永不发最终内容,必然撞 `iter_limit`。
 
 示例(直接保护 `_last_exit_reason` 改动):

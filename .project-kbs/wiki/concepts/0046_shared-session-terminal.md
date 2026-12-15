@@ -40,7 +40,7 @@ agent 终端面板（`TerminalPanel.tsx`，顶栏「agent终端」）是**共享
 - `begin`/`end` 写一行头 `—— $ 命令`（**cwd 只在与上一条不同时显示**；命令内换行折成 `⏎`、超长截断——`fmt_command`）与 exit 尾行（绿/红 ANSI）。**LineTap** 行纪律：读线程只发布到最后一个 `\n`/`\r` 边界——stdout/stderr 两线程交错时整行不被截断、`\r` 进度条保持实时刷新；**StreamDecoder** 严格 utf-8 增量解码、遇非法序列一次性切宿主码页（GBK；探测必须 `locale.getencoding()`——`getpreferredencoding` 在 UTF-8 模式下返回 utf-8，恰在需要回退时说谎）。
 - 容量策略：每环 200K 字符；**CHANNEL_CAP 16 + 30 分钟空闲逐出，活进程的通道永不逐出**（环是该进程日志的唯一副本）；`stop_all` 在 serve 关停与解释器退出（atexit）杀光常驻进程——否则 supervisor 死掉会孤儿化用户以为被管理的 web 后端。
 
-### 3. serve 流协议（`gateway/serve/terminal.py`，无状态模块函数）
+### 3. serve 流协议（`serve/terminal.py`，无状态模块函数）
 
 - WS `/{ssh|local}/live/stream?key=&from=`：先 `meta`（含 `offset`/`base`），然后 `d` 数据帧。**`from` 缺省 = 尾 8K 背靠背；显式 = 断线续传 cursor（clamp 到 [base, w]，高于 w 意味着 serve 重启环重开 → 从现在开始）**。
 - 数据帧**自带结束 offset，客户端 cursor 跟随服务端，永不反向**；帧上限 8K（环一次读出可达 ~1MB，单帧会卡死 renderer 的 JSON parse），50ms tick 合并同拍输出（与 chat Emitter 同哲学）。

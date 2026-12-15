@@ -88,3 +88,27 @@ def resolve_path(path: Union[str, os.PathLike],
     if p.is_absolute():
         return p
     return (agent_base_dir(parent_agent) / p).resolve()
+
+
+def session_artifacts_dir(session_key: str, family: str) -> Path:
+    """Per-conversation artifact directory under AGENT_HOME.
+
+    Conversation-scoped outputs (rendered charts, tool screenshots, scratch
+    work) live under ``AGENT_HOME/<family>/<key tail>/`` so a conversation's
+    artifacts are addressable as a unit. The tail is the conv_id/chat_id
+    segment of the session key — stable across turns and resets (the full
+    key is NOT used: its colons are illegal in Windows path names).
+
+    ``family`` is the tool family dir (charts / screenshots / scratch).
+    Falls back to ``<family>/_unbound/`` when no key is set (slash-command
+    agents, cron jobs).
+    """
+    from core.config import AGENT_HOME
+    key = (session_key or "").strip()
+    tail = key.rsplit(":", 1)[-1] if ":" in key else key
+    if not tail or ":" in tail or not tail.replace("-", "").replace("_", "").isalnum():
+        tail = "_unbound"
+    d = Path(AGENT_HOME) / family / tail
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+

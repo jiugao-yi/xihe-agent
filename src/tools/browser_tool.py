@@ -1056,12 +1056,17 @@ def _browser_screenshot(page, args: dict, **kw) -> str:
     try:
         path = args.get("path", "")
         if not path:
-            # Default to an absolute path under ${AGENT_HOME}/browser/ so we
-            # never drop screenshot.png in the project root (cwd). Timestamped
-            # so repeated shots don't clobber each other.
+            # Default to an absolute path under AGENT_HOME so we never drop
+            # screenshot.png in the project root (cwd). Timestamped so
+            # repeated shots don't clobber each other; scoped per
+            # conversation (browser/screenshots/<conv_id>/).
             import time as _time
-            _BROWSER_DIR.mkdir(parents=True, exist_ok=True)
-            path = str(_BROWSER_DIR / f"screenshot_{int(_time.time())}.png")
+            from core.support.paths import session_artifacts_dir
+            from core.support.session_ctx import current_session_key
+            key = (kw.get("context") or {}).get("session_key") or current_session_key()
+            d = session_artifacts_dir(key, "browser") / "screenshots"
+            d.mkdir(parents=True, exist_ok=True)
+            path = str(d / f"screenshot_{int(_time.time())}.png")
         page.screenshot(path=path, full_page=False)
         return tool_result(success=True, path=path)
     except Exception as e:
@@ -1656,8 +1661,13 @@ def _browser_login(args: dict, **kw) -> str:
             return tool_error(f"Navigation failed: {e}")
 
         import time as _time
+        from core.support.paths import session_artifacts_dir
+        from core.support.session_ctx import current_session_key
+        _sk = (kw.get("context") or {}).get("session_key") or current_session_key()
+        _login_dir = session_artifacts_dir(_sk, "browser") / "screenshots"
+        _login_dir.mkdir(parents=True, exist_ok=True)
         screenshot_name = f"login_{system_name or 'page'}_{int(_time.time())}.png"
-        screenshot_path = str(_BROWSER_DIR / screenshot_name)
+        screenshot_path = str(_login_dir / screenshot_name)
         try:
             page.screenshot(path=screenshot_path, full_page=False)
         except Exception:

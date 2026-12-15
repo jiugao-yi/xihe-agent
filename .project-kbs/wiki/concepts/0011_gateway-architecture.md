@@ -1,116 +1,78 @@
 ---
 type: concept
-title: Gateway 架构（消息处理与并发模型）
+title: Gateway 架构（桥进程与端点域）
 slug: 0011_gateway-architecture
 aliases:
   - gateway 架构
-  - SharedContext
-  - fresh agent per message
-  - 消息并发
+  - bridge
+  - 桥进程
+  - 端点域
 tags:
   - architecture
   - gateway
   - concurrency
 status: active
 created: 2026-07-06
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/entities/0001_xihe-agent.md
   - wiki/concepts/0006_session-design.md
   - wiki/concepts/0002_tool-registry-and-dispatch.md
   - wiki/concepts/0005_mcp-dynamic-registration.md
-  - wiki/changes/0010_cdp-default-and-cron-job-forms.md
+  - wiki/insights/0060_unified-session-hub-architecture.md
+  - wiki/concepts/0024_desktop-serve-protocol.md
 ---
 
-# Gateway 架构（消息处理与并发模型）
+# Gateway 架构（桥进程与端点域）
 
 ## 摘要
 
-xihe 一个 agent 内核、三种运行模式（CLI 长生命周期 agent / gateway 每消息新建 agent / serve 同模式走 HTTP+WS，见 [[0024_desktop-serve-protocol]]）：**Gateway 模式每来一条消息就新建一个 `XiheAgent`**，但这是廉价操作——贵的状态都在 `SharedContext`（和一批模块全局）里跨消息共享，对话连续性靠 SQLite，不靠 agent 对象。消息处理在专用线程里跑 agent 回合，主事件循环 `asyncio.to_thread` 等待（**2026-09-14 订正**：本页长期描述的「同步 join 阻塞事件循环」并发缺陷已修复——见下文并发节）。
+**一句话：gateway 已不再是「带 agent 的进程」——它是端点域（`src/gateway/`：桥进程 + 平台适配器 + CLI 终端客户端），agent 回合全部跑在 serve hub（`src/serve/turn_engine.py`）。桥持有平台连接，把平台消息翻译成 serve WS 帧转发；serve 重启不掉平台线。**（2026-11-26 hub-and-spoke 落地，[[0077_unified-session-hub-implementation]]；旧「每消息新建 agent」模型移到 serve 侧，见 [[0024]]。）
 
-## SharedContext：gateway 启动时建一次
+| 旧模型（本页 2026-11 前） | 现模型 |
+|---|---|
+| `gateway/bot.py` 每消息新建 `XiheAgent` | bot.py 已删除；回合在 serve `turn_engine._handle_send` |
+| 消息处理线程 + `asyncio.to_thread` join | 桥只做协议翻译，零 agent 线程 |
+| `gateway/commands.py` 本地处理 slash | 命令执行在 `serve/commands.py`，桥转发 `POST /command` |
+| in-process platform adapter + `SharedContext` | `SharedContext` 只存在于 serve hub 进程 |
 
-`core/context.py:SharedContext.__init__` 拥有跨消息复用的重对象：
-- `db` — `SessionDB`（SQLite，对话历史）
-- `aux` — `AuxiliaryClient`（视觉/压缩等辅助 LLM 调用）
-- `compressor` — `ContextCompressor`
-- `client` — 共享 OpenAI client（每消息 agent 复用连接池）
+## 桥进程（`src/gateway/bridge.py`）
 
-并接线轻量工具依赖（`session_search_tool.set_session_db`、`vision/image_generation/tts_tools.set_auxiliary`）+ 解析主 agent 名单（`main_toolsets`/`main_skills`，来自 config.yaml 顶层键，见 [[0034_three-layer-agent-roster]]）。**进程级编排不在构造器里**（构造保持无副作用）：MCP 后台发现、专家注册、`start_scheduler()` 都在 `bootstrap_process()`（各模式入口显式调用一次）。
+`Bridge` 基类（`WecomBridge`/`FeishuBridge` 子类提供 adapter 实例）双线运行：
 
-gateway 进程启动建一个 `SharedContext`，存活整个进程生命周期。
+- **`_run_platform`**：持有平台 WS 连接（`src/gateway/platforms/` 的 adapter，`WeComAdapter` 走企微 WebSocket）。入站消息 → `_resolve_session_key`（conv_bindings 绑定 + 自然派生）→ 转发 serve。
+- **`_run_serve`**：连 serve WS（stream + control 两条），`_attach_stream` 按会话订阅事件、`_on_serve_event` → `_deliver` 翻译成平台消息（含企微中继卡/时间线帧协议，[[0066_wecom-stream-timeline-redesign]]）。
+- **serve 缺位自愈**：启动时 serve 不可达则拉起（detached）并持续重试；`run.py` 的 absence watchdog 30s 探活失败升级 `ensure_serve`。serve 重启期间桥持平台线自动重连。
 
-## create_agent：每条消息新建，薄壳
+桥不知道 agent/工具/会话存储——**hub 从不看见平台语义，桥从不看见 agent**。cron 卡回复、审批批复经 serve 侧 `_steer` 折批复（`turn_engine.py`），桥无本地 steer handler。
 
-`SharedContext.create_agent(enabled_toolsets=..., skills_allowed=..., cwd=...)` 构造仍极廉价——持有 config + 共享引用；正式回合传 `main_toolsets`/`main_skills`，slash 命令/无参调用保持全量。`gateway/bot.py` 每条入站消息调一次（slash 命令上下文 `:326`、正式回合 `:352`）。
+## CLI = 纯客户端（`src/gateway/cli/`）
 
-> 「廉价」是这套设计成立的前提：如果是贵对象就不敢每条消息建。
+`client.py` 是桥的终端孪生（同一链路层模式：stream + control 双 WS、reconnect_loop、常驻 pump 跨端事件实时渲染）；`cli.py` 只管终端渲染。**CLI 无嵌入式 agent 回退**（"The CLI owns no kernel"）——serve 缺位同样拉起。斜杠命令转发 `POST /command`，`/resume`/`/clear`/`/quit`/`/plan` CLI 本地。
 
-## 连续对话靠 SQLite，不靠 agent 对象
+## Slash 命令（serve 侧，`src/serve/commands.py`）
 
-每条消息的新 agent 拿 `session_key` 去 `db` 里 load 历史消息 → 接着跑。agent 用完即弃。session_key 由 `SessionSource`（platform + chat_id + user）确定性生成（见 [[0006_session-design]]）。
+`handle_command(text, ctx)` 返回**结构化 dict**（非旧字符串哨兵）：`{handled, reply, action, reset}`——`handled:false` 时原文流入 agent 回合。命令集含 `/bind` `/unbind`（桥转发时带 chat_id/platform，绑定语义归桥）。`/help` 从注册表渲染。
 
-## 模块级全局共享状态
+## SharedContext 只在 serve hub
 
-除 SharedContext 外，这些状态跨消息持久（在各自 `tools/*.py` 模块顶层）：
-- **浏览器**：`tools/browser_tool.py` 的 `_page`/`_context`/`_browser_instance`（CDP 托管真实 Chrome，登录态跨消息/跨重启保留，见 [[0003_browser-tools]]）
-- **MCP 连接**：`tools/mcp_tool.py` 的 `_servers`（每个 server 一个长生命周期 asyncio Task，见 [[0005_mcp-dynamic-registration]]）
-- **cron 调度器**：`core/services/scheduler.py` 的 daemon 线程 + `_jobs`（`tools/cronjob_tools.py` 只是工具面，见 [[0009_cron-jobs]]）；由 `bootstrap_process()` 在**每个模式**启动（gateway / serve / CLI），跨进程用 `cron/jobs.lock` 文件锁防双发
+`core/context.py:SharedContext`（serve 进程启动建一次）持有跨回合复用的重对象：`aux`（AuxiliaryClient）、`compressor`、共享 OpenAI client、`main_toolsets`/`main_skills`。DB 走 `get_db()` 进程单例（`core/session/_base.py`，[[0073_db-store-layer-consolidation]]）——`db` 字段仅为类型注解。进程级编排仍在 `bootstrap_process()`（MCP 发现、专家注册、调度器）。
 
-### cron 跑 job 需要 agent，由 gateway 启动时注入 factory
+## 模块级全局共享状态（serve 进程内）
 
-cron 的 daemon 线程每 60s tick，但执行 job 要调 `agent.chat(...)`。agent 来源有两种：
-- **`_agent`（旧）**：聊天里调用 `cronjob` 工具时注入（`_inject_agent(parent_agent)`，handler 收到的 `kw["parent_agent"]`）。
-- **`_agent_factory`（新，2026-07-07）**：`set_agent_factory(shared_ctx.create_agent)` 由 `run_gateway` 启动时注入。`_get_agent()` 优先用 factory **每个 job 取一个新 agent**（并发安全，不共享 `_agent`），`_has_agent()` 守卫 `_agent_factory or _agent`。
+- **浏览器**：`tools/browser_tool.py` 的模块全局 page/context（CDP 托管系统 Chrome，登录态跨消息保留，[[0003_browser-tools]]）
+- **MCP 连接**：`tools/mcp_tool.py` 的 `_servers`（每 server 一个长生命周期 task，[[0005_mcp-dynamic-registration]]）
+- **cron 调度器**：`core/services/scheduler.py` daemon 线程——**单 serve 收敛后无跨进程锁**（CrossProcessLock 退役，`xihe cron` 子命令走 admin REST，[[0078]]）。`_agent_factory` 注入机制保留（`bootstrap_process` 注入 `shared_ctx.create_agent`，每个 job 一个新 agent）。
 
-> **坑（已修）**：曾长期表现为「gateway 重启后 cron job 静默不执行」。根因是 `_agent` 只在聊天侧 cronjob 工具被调用时注入，重启后归零；调度器 `if not _agent: continue` 把每个 tick 全跳过，直到有人在聊天里碰巧用了 cronjob 工具——所以表现为「时灵时不灵、重启就废」。改为 gateway 启动注入 factory 后，cron 自主执行、重启不丢。
-- **platform adapter**：`send_message_tool._adapter` / `scheduler._platform_adapter`（经 `set_platform_adapter` 注入；cron 投递优先走 `register_channel` 注册的通道，adapter 是旧回落）
+## 「新 agent + 活 registry」特性（serve 侧成立）
 
-## 消息处理线程模型与并发
-
-每条消息：新 agent → 专用 `threading.Thread` 跑 `agent.chat()` → 主 asyncio 事件循环 `await asyncio.to_thread(agent_thread.join, 5.0)` 等它结束（`gateway/bot.py:459-468`，带 "Do NOT revert to blocking join" 注释）。**事件循环全程空闲**。
-
-> **订正（2026-09-14）**：本页曾长期把「同步 `join` 阻塞事件循环 → 同 chat 被动串行 / 跨 chat 互相拖累 / interrupt 触发不了 / 回合期间无心跳」作为当前架构的已知特征。这些已全部修复（2026-08 随 serve 模式一并整改）：
-> - **同 chat 显式串行**：per-session `asyncio.Lock` 从回合开始持有到投递完成（`bot.py:185-198, 366-369`）——不再靠事件循环被动阻塞的巧合。
-> - **跨 chat 并发**：不同 session 的回合真并发。
-> - **停止走带外**：`set_interrupt_handler` 注册的 handler 直接调 `interrupt_session`（`bot.py:226-244, 634`），不排队等 agent 线程。
-> - **中途消息 = steer**：回合期间来的普通消息经 `set_steer_handler` 注入正在跑的回合（自然结束后未消费的 steer 转新回合，`bot.py:601-624`），不再堆积。
-> - 事件循环空闲后心跳/流式全程可用。
-
-## 消息处理流（gateway/bot.py:handle_message）
-
-1. 抽取媒体（图片走 vision 预描述；无视觉模型时给 `image_ocr` 提示不自动跑）→ 拼成 text
-2. `session_key = db.build_key(source)`
-3. 同一 session 有活跃 agent → 停止意图直接带外中断；普通消息走 steer（见上）
-4. **slash 命令 / 自然语言停止词**优先（"停"/"取消"/"stop" 等整词也当停止，`commands.py:15-51`）→ `handle_command`（见下）
-5. `create_agent(main_toolsets, main_skills)` → 登记进 active 表
-6. 专用线程跑 `agent.chat()`，主循环 to_thread 等待，超 `ACK_THRESHOLD_SECONDS`(10s) 且无思考帧在屏时发「正在处理」
-7. 回合结束 → 发最终回复（流式或分片）+ 排空 pending media；**审批回调**（`TurnCallbacks.approval_request`，2026-11-11 起扁平 kwarg 并入 TurnCallbacks）从工具线程桥回事件循环弹卡，裸 y/n/a 回复折批复（`bot.py:257-274, 405-434`，见 [[0037_approval-permission-system]]）
-
-## Slash 命令路由（gateway/commands.py）
-
-`handle_command` 在 agent 回合**之前**处理 `/` 开头的消息，返回约定：
-- 非空字符串（且非 `__CLEAR__`/`__QUIT__`）→ 直接回复、**不跑 agent**
-- `None` → 流入 agent 回合（如 `/login`）
-- `__CLEAR__`/`__QUIT__` → CLI 特殊语义
-
-命令：`/new /reset /title /model /status /history /sessions /resume /tools /compress /clear /stop /cancel /quit /exit /ping /login /reload-mcp /help`（`gateway/commands.py:75-99`）。
-
-## ACK 与流式
-
-- **ACK**：长任务超阈值（10s）发「⏳ 正在处理」——流式思考帧已在屏时跳过（`bot.py:475-492`）。
-- **流式**：平台支持 `send_stream`/`edit_message` 时，`StreamConsumer` 跑成独立 asyncio task，agent 线程通过回调把 delta 推给它；事件循环空闲，流式期间照常收新消息/停止/steer。
-
-## 「新 agent + 活 registry」带来的特性
-
-工具注册表（`core/registry.py` 的 `registry` 单例）是进程级 live 对象。每条消息的新 agent 调 `registry.get_schemas()` 实时读 → **运行时注册的工具下条消息自动可见，不用刷缓存**：
-- MCP `/reload-mcp` 后，下条消息的 agent 自动拿到新工具集（见 [[0005_mcp-dynamic-registration]]）
-- 浏览器 `check_fn` 门控变化同理
+每回合的新 agent 实时调 `registry.get_schemas()` → 运行时注册的工具（MCP reload、专家热同步）下条消息自动可见，无缓存刷新。
 
 ## 相关页面
 
-- [[0001_xihe-agent]] — 项目总览，CLI/Gateway/serve 三模式
-- [[0006_session-design]] — session_key/session_id 两层，对话连续性的基础
-- [[0002_tool-registry-and-dispatch]] — 工具注册表 + check_fn 门控（新 agent 实时读）
-- [[0005_mcp-dynamic-registration]] — MCP 工具的动态注册与 `/reload-mcp`
-- [[0010_cdp-default-and-cron-job-forms]] — 含 gateway `run_gateway` 改动记录
+- [[0001_xihe-agent]] — 项目总览，三模式
+- [[0060_unified-session-hub-architecture]] — hub-and-spoke 设计定调（本页架构的来处）
+- [[0077_unified-session-hub-implementation]] — 实施变更页
+- [[0024_desktop-serve-protocol]] — serve 协议与回合引擎
+- [[0006_session-design]] — session_key / conv_bindings
+- [[0002_tool-registry-and-dispatch]] — 工具注册表 + check_fn 门控

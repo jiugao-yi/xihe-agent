@@ -3,6 +3,14 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-12-14（晚）
+
+- **新增 Change** [[0082_session-artifacts-delivery-inbound-sink]] — **会话产物目录化 + 投递归口 inbound + 多端投递 + 折叠透传 attachments**（用户报"重新生成没反应"+"桌面不显示图表"驱动的三连根因修复 + 方案 A 架构落地）。①产物目录化：`paths.session_artifacts_dir`——对话产物（charts/浏览器截图/computer 截图/scratch）从全局平铺改 `AGENT_HOME/<family>/<session_key 尾段>/`（尾段=conv_id，全量 key 冒号 Windows 非法；cdp-profile 登录态明确不绑）。②方案 A：DesktopChannel 原自落库+广播（行形态/turn 归属泄漏通道层）→ 退化纯路由，persist+broadcast 收 `serve/inbound.py` 归口；新增 `DeliveryChannel` 基类（send/send_image/send_document/send_card + supports_media，turn_id 进签名）；上行对照（用户消息经 agent 循环 `_persist_messages` 统一落库）本就干净，方案 A 让下行对齐。③`deliver_to_conversation` 多端化：投全部绑定端点（修"文本回复多端同看、send_image 图只到一端"缺口），turn_id 注入下沉 delivery 层，工具面收回参数。④折叠透传 attachments：assistant 合并分支此前丢弃 attachments → 修累积+flush 输出。⑤`image_render` 删 `output` 参数（用户拍板：路径工具自有；此前模型把 scratch 规则套在给用户的图上，实拍落 `scratch/<conv>/task/`）+ 规则 4 补"deliverables 不进 scratch"。⑥`send_message_tool.py`→`media_send_tool.py` 改名。**事故链三根因**：regenerateMessage 假设 index-1 是 user 行（一轮折叠 1~2 条 assistant 行）→ 向上走查修复；send_image 投递行无 turn_id 被 `_reshape_history` 误判轮终撕成双气泡 → 投递行带调用轮 turn_id；turn_id 修复后投递行走主折叠丢 attachments → 合并分支累积。**桌面端黑屏**（Mermaid.tsx hooks 在早退 return 后声明 → 崩整树）+ mermaid 混合边语法（`-. "label"|` parse error，skill 教学段补硬规则）+ emitter 删换行规范化（3+换行压 1 篡改 mermaid 源码，违反截断契约，delta 逐字透传）。mermaid parse 验证方法存档：Playwright+系统 Chrome file:// 页真跑（node stub ESM bare import 不可行）。测试 750 passed。需重启 serve + 桌面 Ctrl+R。
+
+## 2026-12-14
+
+- **数据恢复 + 概念页大订正**（commit 36cf9e1 + 本轮 wiki 核对）：①恢复被 12-11 cleanup 误删的 134 个历史会话——化石行实为**列错位可修复数据**（族A 24309 行 created_at 列前时代三列错位 / 族B 825 行 goal 中间版本列序互换），`scripts/restore_misaligned_conversations.py` 归位回插（幂等 INSERT OR IGNORE；16 空壳与 240 delegate 孤儿不回）；库现状 144 会话/25941 消息、错位残留 0。根因复盘存 commit：**cleanup 把「列错位」当「垃圾」删——应先修复再判空**。②概念页核对代码订正：[[0031_workspace-cwd-binding]] 重写（cwd 单一真相：绑定是 cwd 唯一来源，服务端持有，send 帧与 POST /convs 已无 cwd 字段，未绑定回 default_workspace；CLI 惰性绑定启动目录同语义接入）；[[0024_desktop-serve-protocol]] 协议表更新（`service`/`channel` 更名、`title_updated`/`activity_at` 新帧、`/title/regenerate` 与 `/workspace` 新端点、serve 模块迁 `src/serve/` + turn_engine 收编）；[[0009_cron-jobs]] 补多端投递（conv_bindings 实时解析）与投递失败上浮；[[0026]] Workspace 节订正；`src/gateway/serve/` 旧路径全库订正（gateway 包回归纯端点域）。
+
 ## 2026-12-11
 
 - **新增 Concept** [[0081_llm-model-capability-axes]] — LLM 模型能力维度判断框架：流式（服务栈能力）与 CoT（模型能力）两独立维度 + "参数是否被网关透传"第三问；CoT 机理（自回归草稿物化计算/RL 训练出草稿行为/草稿与答案共享 max_tokens——标题残片事故机理）；国内各家参数控制速查（智谱 thinking / Qwen enable_thinking / DeepSeek 模型名切换）；**本网关实证：全模型带 CoT 且 `thinking:{type:disabled}` 被静默忽略（reasoning_tokens 双跑相同）、`-zp` 组不在团队可访问清单（403 报错即清单）、CoT 最短可用模型 deepseek-v4.1-flash-maas**；探针脚本 `scripts/probe_reasoning_fields.py`。配套落地：config 补 `auxiliary.title.model` + title_generator degenerate 门槛收紧（4+ CJK/4+ 拉丁，事故集回归全过）。

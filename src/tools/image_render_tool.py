@@ -50,11 +50,12 @@ def _check() -> bool:
 
 def _output_dir(kw: dict) -> Path:
     # Runtime artifact, not workspace content — always under AGENT_HOME
-    # (never the process cwd / a bound workspace).
-    from core.config import AGENT_HOME
-    d = Path(AGENT_HOME) / "charts"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    # (never the process cwd / a bound workspace), scoped per conversation
+    # so history bubbles stay addressable (charts/<conv_id>/).
+    from core.support.paths import session_artifacts_dir
+    from core.support.session_ctx import current_session_key
+    key = (kw.get("context") or {}).get("session_key") or current_session_key()
+    return session_artifacts_dir(key, "charts")
 
 
 def _mode_hint(path: str, kw: dict) -> str:
@@ -70,13 +71,11 @@ def _mode_hint(path: str, kw: dict) -> str:
 
 
 def _resolve_output(args: dict, kw: dict, prefix: str) -> Path:
-    raw = args.get("output")
-    if raw:
-        p = Path(str(raw)).expanduser()
-        if not p.is_absolute():
-            p = _output_dir(kw) / p
-        p.parent.mkdir(parents=True, exist_ok=True)
-        return p
+    # Output location is TOOL-OWNED, never model-supplied: every render lands
+    # in charts/<conv_id>/ (session_artifacts_dir). A model-supplied path
+    # would let the prompt's scratch rule misfile user-facing deliverables
+    # (observed: charts written under scratch/<conv>/task/) — so the schema
+    # carries no output param at all.
     return _output_dir(kw) / f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}.png"
 
 
@@ -378,8 +377,6 @@ registry.register(
                     "y_label": {"type": "string", "description": "source=data"},
                     "width": {"type": "integer",
                               "description": "Viewport px for content sources (default 900)"},
-                    "output": {"type": "string",
-                               "description": "Output PNG path (optional; default charts/ under the agent workspace)"},
                 },
                 "required": ["source"],
             },

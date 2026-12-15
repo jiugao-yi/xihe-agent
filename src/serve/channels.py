@@ -2,111 +2,105 @@
 
 One channel per outbound face the HUB itself owns:
 - DesktopChannel: conversations native to serve's own endpoint (desktop /
-  CLI / cron hub-native) — lands the message in the conversation and
-  broadcasts over every live WS.
+  CLI / cron hub-native) — routes into the inbound sink (serve.inbound),
+  which persists the row and broadcasts to live clients.
 - BridgeChannel: a platform bridge's execution proxy INSIDE the hub — a
   send becomes a `deliver` frame on the bridge's WS link; the bridge
   process performs the actual platform send.
 
-Both implement the delivery channel contract (send / send_image /
-send_document / send_card; supports_media). The bridge-side counterparts
-(gateway/bridge.py) are the other END of the frame protocol, in the other
-process — no shared base class across that boundary, only the shared kind
-table (core.protocols.delivery.kind_dispatch).
+Both are PROTOCOL TRANSLATORS ONLY — neither touches the message store.
+Hub-native persistence (row shapes, turn attribution) lives in
+serve.inbound; a bridge's platform persists on its own server. Both
+implement the delivery channel contract via the shared ``DeliveryChannel``
+base (send / send_image / send_document / send_card; supports_media). The
+bridge-side counterparts (gateway/bridge.py) are the other END of the
+frame protocol, in the other process — no shared base class across that
+boundary, only the shared kind table (core.protocols.delivery.kind_dispatch).
 """
 import asyncio
 import logging
-from pathlib import Path
-
-from core.session import message_store, session_store
 
 logger = logging.getLogger(__name__)
 
 
-class DesktopChannel:
-    """The hub's own-endpoint channel: cron results, agent-initiated sends
-    and file pushes land in the conversation natively. Registered under
-    both "serve" (the conversation platform name) and "desktop" (the
-    legacy cron-target alias).
+class DeliveryChannel:
+    """Base for the hub's outbound delivery faces.
 
-    Durable-first: the row is APPENDED to the conversation first —
-    persistence IS the delivery contract. The live WS event is a
-    best-effort bonus broadcast to every connected desktop client (they
-    are app-level connections multiplexing all conversations); each
-    client routes by session_key.
-    """
+    The contract (what the delivery registry and the send tools rely on):
+    ``send / send_image / send_document`` keyed by kind_dispatch's payload
+    table, ``send_card`` for interactive cards, ``supports_media`` as the
+    media-capability declaration feeding send-tool check_fn gating.
+
+    ``turn_id`` rides every send signature — injected by the delivery layer
+    (session_ctx) so hub-native persistence can attribute pushed rows to
+    the calling turn; protocol-translator channels (bridge) forward or drop
+    it, persistence channels land it. Subclasses stay pure translators of
+    their face: no storage imports, no row shapes."""
+
+    supports_media = False
+
+    async def send(self, chat_id, message, **kw) -> bool:
+        raise NotImplementedError
+
+    async def send_image(self, chat_id, image_path, caption=None, **kw) -> bool:
+        raise NotImplementedError
+
+    async def send_document(self, chat_id, file_path, caption=None, **kw) -> bool:
+        raise NotImplementedError
+
+    async def send_card(self, chat_id, card) -> bool:
+        return False  # one-way-only face by default
+
+
+class DesktopChannel(DeliveryChannel):
+    """The hub's own-endpoint channel: cron results, agent-initiated sends
+    and file pushes route into serve.inbound — the sink persists the row
+    (durable-first: persistence IS the delivery contract) and broadcasts a
+    live event to every connected desktop client (best-effort bonus; each
+    client routes by session_key).
+
+    Registered under both "serve" (the conversation platform name) and
+    "desktop" (the legacy cron-target alias)."""
 
     def __init__(self, app):
         self._app = app
 
-    # The desktop channel CAN carry media: send_image/send_file land the
-    # file as an attachments-bearing assistant row — the chat panel renders
-    # the image inline from its local path.
+    # The desktop channel CAN carry media: send_image/send_file land as
+    # attachments-bearing assistant rows (the chat panel renders images
+    # inline from their local path).
     supports_media = True
 
-    async def send(self, conv_id: str, message: str) -> bool:
-        def _persist():
-            session_key = str(conv_id)
-            entry = session_store.get_entry(session_key)
-            if entry is None:
-                return False  # unknown conversation — nothing to land on
-            message_store.append_message(entry.session_id, "assistant", message)
-            return True
-
-        loop = asyncio.get_running_loop()
-        ok = await loop.run_in_executor(None, _persist)
-        if not ok:
-            return False
-        for ws in list(self._app._live_sockets):
-            await self._app._safe_send(ws, {
-                "type": "cron_result", "session_key": str(conv_id),
-                "text": message,
-            })
+    async def send(self, conv_id: str, message: str,
+                   turn_id: "str | None" = None) -> bool:
+        # cron text result: broadcast-only. Durable truth is cron/output/
+        # (per-job markdown); the conversation bubble is a courtesy copy —
+        # no row is written (messages = user/agent conversation stream).
+        from serve import inbound
+        await inbound.broadcast_text(self._app, str(conv_id), message)
         return True
 
     async def send_image(self, conv_id: str, image_path: str,
-                         caption: "str | None" = None) -> bool:
-        return await self._push_attachment(conv_id, image_path, caption,
-                                           kind="image")
+                         caption: "str | None" = None,
+                         turn_id: "str | None" = None) -> bool:
+        from serve import inbound
+        return await inbound.land_attachment(
+            self._app, str(conv_id), "image", image_path,
+            caption or "", turn_id=turn_id or "")
 
     async def send_document(self, conv_id: str, file_path: str,
-                            caption: "str | None" = None) -> bool:
-        return await self._push_attachment(conv_id, file_path, caption,
-                                           kind="file")
-
-    async def _push_attachment(self, conv_id: str, path: str,
-                               caption: "str | None", kind: str) -> bool:
-        """Durable-first like send(): the attachment row lands in the
-        conversation, then every live client gets an assistant_push event
-        (the chat panel renders images from the local path)."""
-        def _persist():
-            session_key = str(conv_id)
-            entry = session_store.get_entry(session_key)
-            if entry is None:
-                return False
-            mid = message_store.append_message_with_attachments(
-                session_key, "assistant", caption or "",
-                [{"name": Path(path).name, "path": str(path), "kind": kind}])
-            return mid is not None
-
-        loop = asyncio.get_running_loop()
-        ok = await loop.run_in_executor(None, _persist)
-        if not ok:
-            return False
-        for ws in list(self._app._live_sockets):
-            await self._app._safe_send(ws, {
-                "type": "assistant_push", "session_key": str(conv_id),
-                "kind": kind, "path": str(path),
-                "caption": caption or "",
-            })
-        return True
+                            caption: "str | None" = None,
+                            turn_id: "str | None" = None) -> bool:
+        from serve import inbound
+        return await inbound.land_attachment(
+            self._app, str(conv_id), "document", file_path,
+            caption or "", turn_id=turn_id or "")
 
 
-class BridgeChannel:
+class BridgeChannel(DeliveryChannel):
     """A platform bridge's delivery proxy inside the hub: a send becomes a
-    `deliver` frame on the bridge's WS link; the bridge process performs
-    the actual platform send. Frame fields come from delivery's kind
-    table — they are the payload names, by construction."""
+    `deliver` frame on the bridge's WS link; the bridge process performs the
+    actual platform send. Frame fields come from delivery's kind table —
+    they are the payload names, by construction."""
 
     def __init__(self, app, name: str, media: bool):
         self._app = app
@@ -126,16 +120,17 @@ class BridgeChannel:
         frame["chat_id"] = str(chat_id)
         return await self._app._safe_send(target, frame)
 
-    async def send(self, chat_id, message, reply_to_msg_id=None):
+    async def send(self, chat_id, message, reply_to_msg_id=None,
+                   turn_id=None):
         return await self._frame(chat_id, "text", message=message)
 
     async def send_image(self, chat_id, image_path, caption=None,
-                         reply_to_msg_id=None):
+                         reply_to_msg_id=None, turn_id=None):
         return await self._frame(chat_id, "image", image_path=image_path,
                                  caption=caption)
 
     async def send_document(self, chat_id, file_path, caption=None,
-                            reply_to_msg_id=None):
+                            reply_to_msg_id=None, turn_id=None):
         return await self._frame(chat_id, "document", file_path=file_path,
                                  caption=caption)
 
@@ -148,6 +143,5 @@ class BridgeChannel:
             logger.warning("card to %s: bridge %s not connected",
                            chat_id, self._name)
             return False
-        return await self._app._safe_send(target, {
-            "type": "deliver_card", "chat_id": str(chat_id),
-            "card": card})
+        frame = {"type": "deliver_card", "chat_id": str(chat_id), "card": card}
+        return await self._app._safe_send(target, frame)

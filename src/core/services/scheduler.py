@@ -8,7 +8,6 @@ tools/cronjob_tools.py and calls into this service.
 
 Injectables (duck-typed, never imports the gateway layer):
 - set_agent_factory(callable)  - fresh XiheAgent per job (composition root)
-- set_platform_adapter(adapter)- delivery + approval-card channel (gateway)
 """
 
 
@@ -42,7 +41,6 @@ _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 _running = False
 _agent = None
-_platform_adapter = None
 _last_tick: float = 0  # Timestamp of last scheduler tick for health checks
 
 # [SILENT] marker — agent returns this to suppress delivery
@@ -84,9 +82,6 @@ def clear_cancel_flag(session_key: str) -> None:
     _cancel_flags.discard(session_key.rsplit(":", 1)[-1])
 
 
-def set_platform_adapter(adapter):
-    global _platform_adapter
-    _platform_adapter = adapter
 
 
 def _inject_agent(agent):
@@ -618,18 +613,13 @@ def _send_to_chat(target: dict, message: str) -> bool:
         return False
     with delivery._channels_lock:
         sender = delivery._channels.get(platform)
-    # Channels promise `send -> bool`. The legacy adapter does NOT (returns
-    # None on success) — for it, "didn't raise" stays the success signal.
-    as_bool = sender is not None
     if sender is None:
-        sender = _platform_adapter
-    if sender is None:
-        logger.warning("No channel/adapter for '%s' — not delivered", platform)
+        logger.warning("No channel for '%s' — not delivered", platform)
         return False
     try:
         result = delivery.run_via_loop(sender.send(chat_id, message),
                                        timeout=15)
-        return bool(result) if as_bool else True
+        return bool(result)
     except Exception as e:
         logger.error("Delivery to %s:%s failed: %s", platform, chat_id, e)
         return False
@@ -656,18 +646,6 @@ def _send_card_to_chat(target: dict, spec: dict) -> bool:
             logger.error("Card delivery to %s:%s failed: %s", platform,
                          chat_id, e)
             return False
-    sender = _platform_adapter
-    if sender is None or not hasattr(sender, "send_card"):
-        return False
-    build = getattr(sender, "build_card", None)
-    card = build(spec) if build else None
-    if card is None:
-        return False
-    try:
-        result = delivery.run_via_loop(sender.send_card(chat_id, card),
-                                       timeout=15)
-        return bool(getattr(result, "success", False))
-    except Exception as e:
         logger.error("Card delivery to %s:%s failed: %s", platform, chat_id, e)
         return False
 
@@ -743,13 +721,11 @@ def _make_approval_callbacks(job: dict, agent: Any) -> "tuple[Callable | None, C
     job_name = job.get("name", job.get("id", "?"))
     with delivery._channels_lock:
         channel = delivery._channels.get(platform)
-    card_capable = (channel is not None and hasattr(channel, "send_card")) \
-        or (channel is None and _platform_adapter is not None
-            and hasattr(_platform_adapter, "send_card"))
+    card_capable = channel is not None and hasattr(channel, "send_card")
     if not card_capable:
         # Text-only channel: y/n/a still works via the delivery target (the
         # bridge folds verdicts onto the pending approval through steer).
-        if channel is None and _platform_adapter is None:
+        if channel is None:
             return None, None
 
     def _request(info: dict) -> None:
@@ -1093,7 +1069,6 @@ def scheduler_health() -> dict:
         "last_tick_ago": round(now - _last_tick, 1) if _last_tick else None,
         # factory counts too — serve wires set_agent_factory, not _agent
         "agent_set": _has_agent(),
-        "adapter_set": _platform_adapter is not None,
     }
 
 

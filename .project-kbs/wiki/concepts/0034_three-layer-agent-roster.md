@@ -14,7 +14,7 @@ tags:
   - config
 status: active
 created: 2026-08-17
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/changes/0035_three-layer-roster-unification.md
   - wiki/concepts/0032_specialist-agents.md
@@ -25,7 +25,7 @@ related_pages:
 
 # 三层 Agent 名单模型（主 / 专家 / delegate）
 
-> ⚠️ **base 地板订正（2026-09-14）**：下文「不写/`[]` = **不加载任何工具**」的表述已过时——`XiheAgent.__init__` 会把 **`base` 读面地板强制并入每个受限名单**（`[]` 也一样；纯聊天零工具被判定为 footgun 而放弃）。现行语义：**agent 表面 = (base ∪ roster) − blocked**；`[]` = 只剩 base（12 个读面工具），`None` 仍是全量。`is not None` 不变式不变。另：delegate 默认组是 **6 组无 memory**（files/terminal/dev_tool/http/web/media）；`subagent_blocked` 现行全集里 **external_agent 不在其中**（可委派外部引擎），全集以 `core/toolsets.py` 的 `SUBAGENT_BLOCKED_TOOLS` 文档清单 + 测试为准。
+> ⚠️ **base 地板订正（2026-09-14）**：下文「不写/`[]` = **不加载任何工具**」的表述已过时——`XiheAgent.__init__` 会把 **`base` 读面地板强制并入每个受限名单**（`[]` 也一样；纯聊天零工具被判定为 footgun 而放弃）。现行语义：**agent 表面 = (base ∪ roster) − blocked**；`[]` = 只剩 base（14 个读面工具，2026-12-14 核实），`None` 仍是全量。`is not None` 不变式不变。另：delegate 默认组是 **6 组无 memory**（files/terminal/dev_tool/http/web/media）；`subagent_blocked` 现行全集（`SUBAGENT_BLOCKED_TOOLS`，toolsets.py:192）：delegate_sub_agent / clarify / send_image / **send_file** / cronjob / skill_manage / kbs_init / web_record / browser_record* / browser_state_delete——**external_agent 不在其中**（可委派外部引擎）。
 
 ## 摘要
 
@@ -87,7 +87,7 @@ set(enabled_toolsets) if enabled_toolsets is not None else None
 
 - `toolsets` 参数：**缺省/`[]` → `DELEGATE_DEFAULT_TOOLSETS`**（files/terminal/dev_tool/http/web/media——**6 组无 memory**）；`["*"]` → 全量；指定名单 → 原样尊重（**不与父名单交集**）。全部非法名 → 回退默认。子 agent 同样吃 base 地板并入。
 - 独立性是设计决策：主 agent slim 化后，若子 agent 继承父名单会被饿死（父没有的组子也拿不到）；安全性不靠名单继承，靠 `subagent_blocked` 标签。
-- `subagent_blocked=True` 全集（12 类）：delegate_task（递归）、clarify / send_message / send_image（用户交互）、cronjob（副作用调度）、skill_manage（技能变更）、external_agent、`run_*_agent`（跨 agent 派发）、kbs_init（写脚手架；kbs_status/kbs_search 仍可用）、web_record / browser_record（录制）、browser_state_delete。经 `registry.get_schemas(subagent=True)` 过滤。
+- `subagent_blocked=True` 全集（12 类，2026-12-14 核实符号名：delegate_sub_agent（递归）、clarify / send_file / send_image（用户交互面）、cronjob（副作用调度）、skill_manage（技能变更）、external_agent、`run_*_agent`（跨 agent 派发）、kbs_init（写脚手架；kbs_status/kbs_search 仍可用）、web_record / browser_record（录制）、browser_state_delete。经 `registry.get_schemas(subagent=True)` 过滤。
 - 硬边界：`MAX_DEPTH=2`、max_iterations 硬帽 60。
 - 子 agent **没有技能索引**：`system_prompt_override` 整体替换提示词，短路了 `_build_system_prompt`；但 skills_list/skill_view 在 base 地板里，子 agent 仍可**按名**查技能（只是没有索引推荐）。（订正 2026-09-14：原文「默认 7 组」应为 6 组、且 base 地板使其可见。）
 

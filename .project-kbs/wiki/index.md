@@ -54,6 +54,7 @@ _暂无_
 
 ## Changes (代码变更)
 
+- [0082 会话产物目录化 + 投递归口 inbound + 多端投递 + 折叠透传 attachments](changes/0082_session-artifacts-delivery-inbound-sink.md) — `session_artifacts_dir`（产物 = `AGENT_HOME/<family>/<conv尾段>/`，cdp-profile 登录态明确不绑）+ 方案 A（DesktopChannel 退化纯路由，persist+broadcast 收 `serve/inbound.py` 归口，新增 DeliveryChannel 基类）+ `deliver_to_conversation` 多端化（全部绑定端点，turn_id 注入下沉 delivery 层）+ 折叠透传 attachments + image_render 删 output 参数（路径工具自有）+ send_message_tool→media_send_tool 改名；事故链：regenerate index-1 误落过程帧 / 投递行无 turn_id 撕轮 / 折叠丢 attachments 图不显示（2026-12-14）
 - [0010 浏览器 CDP 默认 + cron job 多形态 + 提示词约定](changes/0010_cdp-default-and-cron-job-forms.md) — 三组已验证落地改动（2026-07-03）
 - [0012 新增 http/maven/node 工具 + web 门控 + gateway 增强](changes/0012_new-tools-and-gateway-enhancements.md) — 新工具 + web check_fn 门控 + gateway/file/mcp/cron 增强（2026-07-09）
 - [0019 KBS 子系统——可插拔业务知识库协议](changes/0019_kbs-feature.md) — **功能点**:总开关 kbs.enabled 门控前导+工具(check_fn)、关掉零足迹;kbs_init/status/search + 复用 core 文件工具(2026-07-30)

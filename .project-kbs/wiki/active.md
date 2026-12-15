@@ -3,6 +3,16 @@
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
 
+## 已完成：会话产物目录化 + 投递归口 inbound + 多端投递（2026-12-14 晚，pytest 750）
+
+[[0082_session-artifacts-delivery-inbound-sink]] 承载实现。**四件套**：①`paths.session_artifacts_dir`——产物从全局平铺改会话绑定（`AGENT_HOME/<family>/<conv尾段>/`；cdp-profile 登录态不绑）；②方案 A——DesktopChannel 退化纯路由，persist+broadcast 收 `serve/inbound.py`，新增 `DeliveryChannel` 基类，turn_id 注入下沉 delivery 层；③`deliver_to_conversation` 多端化（全部绑定端点，对齐轮事件 fanout）；④折叠透传 attachments（修复桌面历史不显示图）。配套：`image_render` 删 output 参数（路径工具自有）、send_message_tool→media_send_tool 改名、scratch 教学段注入实际路径、emitter 删换行规范化（逐字透传）、Mermaid hooks 违规修黑屏 + mermaid 混合边语法进 skill 教学段。事故链与修法详见 change 页。需重启 serve。
+
+
+## 已完成：误删会话恢复 + cwd 单一真相大核查订正（2026-12-14，pytest 753）
+
+数据侧：12-11 cleanup 误删的 134 个历史会话已恢复（化石行=列错位可修复数据，restore 脚本三件套入 scripts/；根因复盘见 commit 36cf9e1——**错位数据应先修复再判空**）。wiki 侧：本轮按代码逐页核对——[[0031]] 重写为 cwd 单一真相契约（绑定上收服务端、send 帧无 cwd、default_workspace 回退、CLI 惰性绑定）；[[0024]] 协议表对齐（service/channel 更名、title_updated/activity_at 帧、regenerate/workspace 端点、serve 迁 `src/serve/`）；[[0009]] cron 多端投递+失败上浮；全库 `gateway/serve/` 旧路径订正。覆盖 12-07~12-14 间未入 wiki 的批次：cwd 改造+深审四批（f1881a2..ce54a76）、文件树 Explorer 语义、docx/pdf/xlsx 预览与浅色主题、标题重生成/`serve -stop`/dev:restart、桌面会话状态重构四批+终审复审（aa6c7f7..a251491，细节见 git log，多数为桌面端实现修复未单开 wiki 页）。
+
+
 ## 已完成：可读性重构——回合分相 + turn_engine 收编（2026-12-07，pytest 全量绿）
 
 [[0080_readability-refactor-turn-phases-and-turn-engine]] 承载实现，走读图见

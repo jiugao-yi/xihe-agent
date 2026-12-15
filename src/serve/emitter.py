@@ -3,7 +3,6 @@ callbacks to the WebSocket event queue (drained by turns.py)."""
 
 import logging
 import queue
-import re
 import threading
 import time
 from collections import OrderedDict
@@ -43,14 +42,6 @@ def get_tool_args(i: int) -> "dict | None":
 
 _DELTA_INTERVAL_S = 0.2   # max coalescing latency added to a streamed delta
 _DELTA_CHARS = 160        # flush a buffer early once it grows past this
-
-# 规范化连续换行：超过2个换行压缩为1个（避免模型输出多余空行污染显示）
-_NEWLINE_RE = re.compile(r'\n{3,}')
-
-
-def _normalize_newlines(text: str) -> str:
-    """压缩连续换行：3个及以上换行压缩为1个。"""
-    return _NEWLINE_RE.sub('\n', text)
 
 
 class Emitter:
@@ -96,18 +87,13 @@ class Emitter:
             with self._lock:
                 self._flush_locked()
             return
-        # 规范化连续换行：3个及以上换行压缩为1个
-        original_text = text
-        text = _normalize_newlines(text)
+        # Deltas pass through VERBATIM — no display-flavored rewriting here.
+        # Newline collapsing once corrupted mermaid fences (\n\n\n → \n alters
+        # the diagram source); display-side collapsing is the endpoints' job
+        # (truncation/normalization contract in CLAUDE.md).
         kind = kw.get("kind", "content")
         by = kw.get("by")
         etype = "thought_delta" if kind == "reasoning" else "text_delta"
-        # DEBUG: 追踪多余换行符的来源（归一化之前检查，否则永远看不到原始文本）
-        if etype == "text_delta" and re.search(r'\n{2,}', original_text):
-            logger.debug(
-                "[newline-debug] conv=%s text_delta with consecutive newlines (BEFORE normalize): "
-                "prefix=%r len=%d",
-                self._conv_id, original_text[:500], len(original_text))
         with self._lock:
             chunks = self._pending.setdefault((etype, by), [])
             chunks.append(text)
@@ -136,11 +122,6 @@ class Emitter:
             text = "".join(chunks)
             if not text:
                 continue
-            # DEBUG: 记录 flush 出去的文本（归一化后）
-            if etype == "text_delta" and text:
-                logger.debug(
-                    "[newline-debug] conv=%s flush text_delta: len=%d chunks=%d prefix=%r",
-                    self._conv_id, len(text), len(chunks), text[:200])
             event = {"type": etype, "session_key": self._session_key, "text": text}
             if by:
                 event["by"] = by

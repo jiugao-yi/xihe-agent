@@ -768,12 +768,6 @@ const AssistantRow = memo(function AssistantRow({ m, i, convId, running, pending
   // strip under the message — single source of truth: content is persisted,
   // so live turns and reloaded history behave identically (image_render's
   // result hint makes the model mention the path in plain text).
-  const renderImages = !pending
-    ? [...new Set(
-        m.content.match(
-          /[A-Za-z]:[\\/][^\s`()（）[\]]+?\.(?:png|jpe?g|gif|webp|bmp)/gi) ?? []
-      )]
-    : []
   return (
     <div className="group flex items-start justify-start">
       <div className="flex max-w-[80%] flex-col gap-1">
@@ -846,25 +840,22 @@ const AssistantRow = memo(function AssistantRow({ m, i, convId, running, pending
             <span className="ml-1 text-warning">正在停止…</span>
           )}
         </div>
-        {renderImages.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            {renderImages.map((p) => (
+        {(!m.pending || (m.attachments?.length ?? 0) > 0) &&
+          (m.attachments ?? [])
+            .filter((a) => /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.path))
+            .map((a) => (
               <img
-                key={p}
-                src={localImgUrl(p)}
-                alt="image_render"
-                title="点击全屏查看"
-                onClick={() =>
-                  openLightbox(localImgUrl(p), p.replace(/\\/g, '/').split('/').pop())
-                }
+                key={`att:${a.path}`}
+                src={localImgUrl(a.path)}
+                alt={a.name}
+                title={a.desc || `${a.name} — 点击全屏查看`}
+                onClick={() => openLightbox(localImgUrl(a.path), a.name)}
                 onError={(e) => {
                   e.currentTarget.style.display = 'none'
                 }}
                 className="max-h-96 max-w-full cursor-zoom-in self-start rounded-lg border border-line"
               />
             ))}
-          </div>
-        )}
         {!m.pending && m.error && /api_key|配置/.test(m.content) && (
           <button
             onClick={cbs.onGoSettings}

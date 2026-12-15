@@ -5,7 +5,7 @@ import uuid
 from typing import Optional
 
 from core.session._base import get_db
-from core.session._types import INTERNAL_USER_PREFIX, _now, _strip_approval
+from core.session._types import INTERNAL_USER_PREFIX, _now, _strip_approval, _strip_delivery
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +252,7 @@ def _row_to_display(r) -> dict:
     reasoning = r["reasoning"]
     usage_json = r["usage"]
     att_json = r["attachments"]
+    del_json = r["deliveries"]
     approval_json = r["approval"]
     children_json = r["children"]
     if content is not None:
@@ -273,6 +274,11 @@ def _row_to_display(r) -> dict:
     if att_json:
         try:
             msg["attachments"] = json.loads(att_json)
+        except json.JSONDecodeError:
+            pass
+    if del_json:
+        try:
+            msg["deliveries"] = json.loads(del_json)
         except json.JSONDecodeError:
             pass
     if approval_json:
@@ -303,7 +309,7 @@ def load_messages_with_id(session_id: str) -> list[dict]:
     """
     rows = get_db().execute(
         "SELECT m.id, m.role, m.content, m.tool_calls, m.tool_call_id, "
-        "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, m.tool_goal "
+        "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.deliveries, mt.children, m.turn_id, m.tool_goal "
         "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
         "WHERE m.session_id = ? ORDER BY m.ord",
         (session_id,),
@@ -317,7 +323,7 @@ def load_transcript(session_key: str) -> list[dict]:
     stays per-round (load_messages on the current session_id)."""
     rows = get_db().execute(
         "SELECT m.id, m.role, m.content, m.tool_calls, m.tool_call_id, "
-        "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, m.tool_goal "
+        "mt.reasoning, mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.deliveries, mt.children, m.turn_id, m.tool_goal "
         "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
         "WHERE m.session_key = ? ORDER BY m.ord",
         (session_key,),
@@ -340,7 +346,7 @@ def load_transcript_bubbles(session_key: str) -> list[dict]:
         "CASE WHEN m.role = 'tool' THEN NULL ELSE m.content END AS content, "
         "m.tool_calls, m.tool_call_id, "
         "CASE WHEN mt.reasoning IS NULL THEN NULL ELSE substr(mt.reasoning, 1, 1) END AS reasoning, "
-        "mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.children, m.turn_id, "
+        "mt.usage, m.created_at, m.session_id, mt.attachments, mt.approval, mt.deliveries, mt.children, m.turn_id, "
         "CASE WHEN m.role = 'tool' THEN m.tool_goal END AS tool_goal "
         "FROM messages m LEFT JOIN message_meta mt ON mt.message_id = m.id "
         "WHERE m.session_key = ? ORDER BY m.ord",
@@ -379,40 +385,6 @@ def set_last_assistant_usage(session_id: str, usage: dict) -> None:
     )
     get_db().commit()
 
-
-def append_message_with_attachments(session_key: str, role: str,
-                                    content: "str | None",
-                                    attachments: list) -> "str | None":
-    """Append a row AND write its attachments meta in one call — for
-    pushed rows (delivery-channel landings) that never pass through the
-    agent loop's _persist_messages. Key-direct; returns the row id, or
-    None when the session doesn't exist."""
-    from core.session import session_store
-    entry = session_store.get_entry(str(session_key))
-    if entry is None:
-        return None
-    session_id = entry.session_id
-    now = _now()
-    mid = uuid.uuid4().hex
-    db = get_db()
-    with db.transaction():
-        db.execute(
-            "INSERT INTO messages (id, session_id, role, content, ord, created_at, session_key) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (mid, session_id, role, content, _next_ord(session_id), now,
-             str(session_key)))
-        db.execute(
-            "INSERT INTO message_meta (message_id, attachments, created_at) "
-            "VALUES (?, ?, ?)",
-            (mid, json.dumps(attachments, ensure_ascii=False), now))
-    db.execute(
-        "UPDATE sessions SET updated_at = ? WHERE session_id = ?",
-        (now, session_id))
-    db.commit()
-    return mid
-
-
-# ---- context compactions (the L1 compression records) ----
 
 def add_compaction(session_id: str, head_end_id: str,
                    tail_start_id: str, summary: str,
@@ -527,10 +499,20 @@ def rewrite_messages(session_id: str, messages: list[dict]) -> None:
             # 审批剥离在 INSERT 之前：先洗再插一次写对（FTS 触发器随后
             # 写入的就是净 content，无 drift）。
             approval = None
+            deliveries = None
             if role == "tool" and isinstance(content, str):
                 content, rec = _strip_approval(content)
                 if rec is not None:
                     approval = json.dumps(rec, ensure_ascii=False)
+                # Media-delivery record (send_image/send_file): strip into
+                # meta.deliveries AND back-write the cleaned content onto the
+                # in-memory dict — the model's NEXT API call replays this row
+                # from memory, so the record must not leak into it.
+                stripped = _strip_delivery(content)
+                if stripped is not None:
+                    content, recs = stripped
+                    deliveries = json.dumps(recs, ensure_ascii=False)
+                    msg["content"] = content
             mid = uuid.uuid4().hex
             msg["_id"] = mid  # back-annotate so later appends skip it
             turn_id = msg.get("_turn_id")
@@ -544,11 +526,12 @@ def rewrite_messages(session_id: str, messages: list[dict]) -> None:
             children = json.dumps(msg["_children"], ensure_ascii=False) \
                 if msg.get("_children") else None
             if reasoning is not None or usage is not None or atts is not None \
-                    or approval is not None or children is not None:
+                    or approval is not None or children is not None \
+                    or deliveries is not None:
                 db.execute(
-                    "INSERT INTO message_meta (message_id, reasoning, usage, attachments, approval, children, created_at, turn_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (mid, reasoning, usage, atts, approval, children, now, turn_id),
+                    "INSERT INTO message_meta (message_id, reasoning, usage, attachments, approval, children, deliveries, created_at, turn_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (mid, reasoning, usage, atts, approval, children, deliveries, now, turn_id),
                 )
             inserted = True
         # commit happens on transaction exit; nothing to commit when the

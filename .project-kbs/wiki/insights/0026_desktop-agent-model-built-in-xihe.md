@@ -14,7 +14,7 @@ tags:
   - decision
 status: active
 created: 2026-08-11
-updated: 2026-09-14
+updated: 2026-12-14
 confidence: high
 derived_from:
   - wiki/concepts/0025_desktop-control-plane.md
@@ -66,7 +66,7 @@ related_pages:
 
 ### Workspace：项目文件夹 / 用户资产（与 agent 正交）
 
-- Workspace = 一个**可复用的工作目录**，用户可把它绑定到会话（设 cwd）。已按 P3 现状落地（`convWorkspace` 绑定 + `sendTurn(cwd)` 经 [[0024]] 透传到 agent）。
+- Workspace = 一个**可复用的工作目录**，用户可把它绑定到会话（设 cwd）。（订正 2026-12-14：cwd 单一真相改造后绑定上收到服务端——`POST /convs/{key}/workspace` + serve 每轮按绑定解析，`sendTurn` 帧不再携带 cwd，见 [[0031_workspace-cwd-binding]]。）
 - 定位为**一等公民**：去掉 [[0025]] 里「高级用户 / 隐藏」措辞。Workspace 与 agent **正交**——任意会话都可绑任意 workspace，不依赖 agent 类型。
 
 ### Manage：范围待定（deferred）

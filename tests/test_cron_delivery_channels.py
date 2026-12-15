@@ -28,7 +28,6 @@ class FakeChannel:
 @pytest.fixture(autouse=True)
 def _isolate(monkeypatch):
     monkeypatch.setattr(delivery, "_channels", {})
-    monkeypatch.setattr(sched, "_platform_adapter", None)
 
 
 def _job(deliver, session_key="c1"):
@@ -101,24 +100,9 @@ def test_send_routes_to_registered_channel():
     assert ch.sent == [("c1", "m")]
 
 
-def test_send_unregistered_platform_falls_back_to_adapter(monkeypatch):
-    class Adapter:
-        name = "wecom"
-
-        async def send(self, chat_id, message):
-            self.got = (chat_id, message)
-            return True
-
-    ad = Adapter()
-    monkeypatch.setattr(sched, "_platform_adapter", ad)
-    # platform 没有通道 → 适配器兜底（gateway 原行为）
-    assert sched._send_to_chat({"platform": "wecom", "chat_id": "g1"}, "m")
-    assert ad.got == ("g1", "m")
-    # 有通道时通道优先，适配器不参与
-    ch = FakeChannel()
-    sched.register_channel("wecom", ch)
-    assert sched._send_to_chat({"platform": "wecom", "chat_id": "g1"}, "m2")
-    assert ch.sent and not getattr(ad, "got", None) == ("g1", "m2")
+def test_send_unregistered_platform_fails_explicitly():
+    # platform 没有注册通道 → 明确失败（旧 adapter 兜底随 0077 嵌入模式退役）
+    assert sched._send_to_chat({"platform": "wecom", "chat_id": "g1"}, "m") is False
 
 
 def test_send_failed_channel_returns_false():

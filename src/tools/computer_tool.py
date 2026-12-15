@@ -296,8 +296,12 @@ def _computer_screenshot(args: dict, **kw) -> str:
         scale = round(img.width / grid_size[0], 4) if grid_size[0] else 1.0
         _last_shot = {"img": img.copy(), "grid": tuple(grid_size)}
         try:
-            _COMPUTER_DIR.mkdir(parents=True, exist_ok=True)
-            path = _COMPUTER_DIR / f"shot_{int(time.time() * 1000)}.png"
+            from core.support.paths import session_artifacts_dir
+            from core.support.session_ctx import current_session_key
+            _sk = (kw.get("context") or {}).get("session_key") or current_session_key()
+            _shots_dir = session_artifacts_dir(_sk, "computer") / "shots"
+            _shots_dir.mkdir(parents=True, exist_ok=True)
+            path = _shots_dir / f"shot_{int(time.time() * 1000)}.png"
             img.save(str(path), "PNG")
         except OSError as e:
             return tool_error(f"capture succeeded but writing the PNG failed: {e}")

@@ -24,9 +24,14 @@ class _StubAdapter:
 
     def __init__(self):
         self.sent = []
+        self.cards = []
 
     async def send(self, chat_id, text, **kw):
         self.sent.append((chat_id, text))
+
+    async def send_card(self, chat_id, spec):
+        self.cards.append((chat_id, spec))
+        return True
 
 
 class _FakeCronAgent:
@@ -58,7 +63,8 @@ def test_execute_job_keys_approval_memory_by_job_name(monkeypatch):
 def test_execute_job_with_channel_wires_callbacks(monkeypatch):
     fake = _FakeCronAgent()
     _stub_execute_env(monkeypatch, fake)
-    monkeypatch.setattr(cron, "_platform_adapter", _StubAdapter())
+    from core.protocols import delivery as _dlv
+    _dlv.register_channel("wecom", _StubAdapter())
     job = {"id": "j-1", "name": "deploy", "prompt": "hi",
            "session_key": "agent:main:serve:dm:chat-9",
            "deliver": "wecom:chat-9"}
@@ -73,7 +79,8 @@ def test_execute_job_with_channel_wires_callbacks(monkeypatch):
 
 
 def test_no_delivery_channel_returns_no_callbacks(monkeypatch):
-    monkeypatch.setattr(cron, "_platform_adapter", _StubAdapter())
+    from core.protocols import delivery as _dlv
+    _dlv.register_channel("wecom", _StubAdapter())
     # deliver=local：没有确认通道，不弹卡
     assert cron._make_approval_callbacks(
         {"id": "j1", "name": "x", "deliver": "local"}, object()) == (None, None)
@@ -96,7 +103,6 @@ def test_card_via_bridge_channel_is_generic_spec(monkeypatch):
 
     ch = _CardChannel()
     monkeypatch.setattr(delivery, "_channels", {"wecom": ch})
-    monkeypatch.setattr(cron, "_platform_adapter", None)
     job = {"id": "j-1", "name": "deploy", "prompt": "x",
            "session_key": "agent:main:serve:dm:chat-9",
            "deliver": "wecom:chat-9"}
@@ -117,8 +123,19 @@ def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
     注册的 cron agent 调 try_resolve_steer）→ 决议回投。"""
     from tests.fakes import FakeChatClient
     from core.agent import turn_control
-    adapter = _StubAdapter()
-    monkeypatch.setattr(cron, "_platform_adapter", adapter)
+    class _TextOnlyChannel:
+        name = "wecom"
+
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, chat_id, text, **kw):
+            self.sent.append((chat_id, text))
+            return True
+
+    adapter = _TextOnlyChannel()
+    from core.protocols import delivery as _dlv
+    _dlv.register_channel("wecom", adapter)
     agent = make_agent(FakeChatClient())
     agent.config["approvals"] = {"timeout": 5}
     job = {"id": "j-1", "name": "deploy", "prompt": "x",
@@ -138,7 +155,7 @@ def test_approval_card_roundtrip_reply_resolves_agent(monkeypatch, make_agent):
     deadline = time.time() + 5
     while not adapter.sent and time.time() < deadline:
         time.sleep(0.02)
-    # 文本卡带上任务名，回复指引 y/n/a
+    # 纯文本通道：卡降级为文本，指引（任务名 + y/n/a）随文本走
     assert adapter.sent and "deploy" in adapter.sent[0][1] and "总是允许" in adapter.sent[0][1]
     # 入站整词回复折批复：serve 的 _steer_cmd 对注册的 cron agent 走
     # try_resolve_steer（turn_control 注册是 _execute_job 的职责——这里
@@ -157,10 +174,11 @@ def test_card_delivery_failure_denies_immediately(monkeypatch, make_agent):
     from tests.fakes import FakeChatClient
 
     class _DeadAdapter(_StubAdapter):
-        async def send(self, chat_id, text, **kw):
+        async def send_card(self, chat_id, spec):
             raise RuntimeError("connection gone")
 
-    monkeypatch.setattr(cron, "_platform_adapter", _DeadAdapter())
+    from core.protocols import delivery as _dlv
+    _dlv.register_channel("wecom", _DeadAdapter())
     agent = make_agent(FakeChatClient())
     agent.config["approvals"] = {"timeout": 5}
     job = {"id": "j-1", "name": "deploy", "prompt": "x",

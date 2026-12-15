@@ -472,6 +472,9 @@ class Bridge:
         kwargs = {k: ev.get(k) for k in arg_names}
         if "message" in kwargs:
             kwargs["content"] = kwargs.pop("message")
+        # turn_id is hub-side bookkeeping (row stamping on the DesktopChannel);
+        # platform adapters have no use for it — strip before the adapter call.
+        kwargs.pop("turn_id", None)
         await method(chat_id, **kwargs)
 
     async def _deliver_card(self, ev: dict) -> bool:

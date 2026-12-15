@@ -1,16 +1,15 @@
 """Delivery infrastructure — outbound channels to chats.
 
-The routing backbone for agent-initiated sends (tools: send_message /
-send_image / send_file; scheduler cron delivery). Delivery CONSUMERS
-register themselves: the serve hub registers its conversation channel at
-boot, platform bridges register on attach — whoever can carry a message to
-a chat owns the registration. Callers (the send tools) only know
-"deliver(chat_id, kind, payload)" and never who registered what.
+The routing backbone for agent-initiated sends (tools: send_image /
+send_file; scheduler cron delivery). Delivery CONSUMERS register
+themselves: the serve hub registers its conversation channel at boot,
+platform bridges register on attach — whoever can carry a message to a
+chat owns the registration. Callers never know who registered what.
 
-Routing: conv_bindings (channel, chat_id) names the channel that owns a
-chat; unbound chats fall back to the sole registered channel (the
-single-endpoint case — e.g. the gateway-only era and tests). No channel →
-explicit failure surfaced to the caller.
+Routing entry points:
+- deliver_to_conversation: session-keyed, ALL endpoints (serve face +
+  every binding) — the tool face;
+- deliver_to_chat: explicit (platform, chat_id) — cron's fixed targets.
 """
 import asyncio
 import logging
@@ -39,35 +38,10 @@ def register_channel(name: str, channel) -> None:
         _channels[str(name)] = channel
 
 
-def unregister_channel(name: str) -> None:
-    with _channels_lock:
-        _channels.pop(str(name), None)
-
-
-def has_channel() -> bool:
-    with _channels_lock:
-        return bool(_channels)
-
-
 def channel_supports_media() -> bool:
     with _channels_lock:
         return any(bool(getattr(c, "supports_media", False))
                    for c in _channels.values())
-
-
-def channel_for_chat(chat_id: str):
-    """The channel that owns a chat: a conv_bindings entry under
-    (channel-name, chat_id) names the owner; unbound chats fall back to the
-    sole registered channel. None when nothing can deliver."""
-    from core.session import conv_bindings
-    with _channels_lock:
-        names = list(_channels.keys())
-        for name in names:
-            if conv_bindings.get_binding(name, str(chat_id)):
-                return _channels[name]
-        if len(names) == 1:
-            return _channels[names[0]]
-        return None
 
 
 def run_via_loop(coro, timeout: float = 30.0):
@@ -91,8 +65,8 @@ def run_via_loop(coro, timeout: float = 30.0):
 
 _KIND_METHOD = {
     "text": ("send", ("message",)),
-    "image": ("send_image", ("image_path", "caption")),
-    "document": ("send_document", ("file_path", "caption")),
+    "image": ("send_image", ("image_path", "caption", "turn_id")),
+    "document": ("send_document", ("file_path", "caption", "turn_id")),
 }
 
 
@@ -107,16 +81,6 @@ def kind_dispatch(kind: str):
         raise ValueError(f"unknown deliver kind {kind!r}") from None
 
 
-def deliver(chat_id: str, kind: str, **payload):
-    """Deliver to a chat through its owning channel. Blocking (meant for
-    sync tool handlers / scheduler threads — crosses to the channel's async
-    send via run_via_loop). Returns (ok, error)."""
-    channel = channel_for_chat(chat_id)
-    if channel is None:
-        return False, "No delivery channel available for this chat"
-    return _deliver_via(channel, chat_id, kind, **payload)
-
-
 def deliver_to_chat(platform: str, chat_id: str, kind: str, **payload):
     """Deliver to an explicitly addressed (platform, chat_id) — cron's
     delivery targets. Routes by the platform's registered channel name.
@@ -129,29 +93,64 @@ def deliver_to_chat(platform: str, chat_id: str, kind: str, **payload):
 
 
 def deliver_to_conversation(session_key: str, kind: str, **payload):
-    """Deliver to a conversation's CURRENT chat — the address of the chat
-    the turn is running in, resolved from the conversation itself:
+    """Deliver to a conversation's CURRENT chats — ALL endpoints bound to
+    it, resolved from the conversation itself:
 
-    - a conv_bindings entry pointing at this session_key names the owning
-      channel (platform) and that chat's id — the bridge that bound it
-      carries the delivery;
+    - every conv_bindings entry under this session_key names an owning
+      channel (platform) and that chat's id — each bound bridge carries
+      the delivery to its platform (same multi-endpoint semantics as the
+      turn-event fanout: text replies reach every bound chat, so pushed
+      media must too);
     - no binding → the conversation is native to the hub's own endpoint
       (serve/desktop): the "serve" channel handles it, addressing the
       conversation by session_key.
 
     This is the ONLY address resolution for agent-initiated sends — tools
     never carry a chat_id; the binding table is the single source of
-    "which chat is this conversation happening in"."""
+    "which chats is this conversation happening in".
+
+    turn_id is injected HERE (from session_ctx) so every channel lands
+    pushed rows inside the calling turn without knowing turn attribution
+    exists — a channel signature never carries it."""
     from core.session import conv_bindings
+    from core.support.session_ctx import current_turn_id
+    payload.setdefault("turn_id", current_turn_id())
     with _channels_lock:
         channels = dict(_channels)
-    row = conv_bindings.find_binding_by_session(session_key)
-    if row is not None:
-        channel = channels.get(row["platform"])
-        if channel is None:
-            return False, (f"the channel owning this conversation "
-                           f"({row['platform']}) is not connected")
-        return _deliver_via(channel, str(row["chat_id"]), kind, **payload)
+    # Targets = the hub's own serve face PLUS every bound endpoint (same
+    # semantics as cron's _conversation_targets): the conversation runs ON
+    # the hub, so its desktop/CLI view must always see pushed deliverables —
+    # a wecom binding must not starve it (observed: chart pushed to wecom
+    # only, desktop history/live never saw it).
+    targets = [{"platform": "serve", "chat_id": str(session_key)}]
+    for row in conv_bindings.find_bindings_by_session(session_key):
+        targets.append({"platform": row["platform"],
+                        "chat_id": str(row["chat_id"])})
+    seen, ordered = set(), []
+    for t in targets:
+        k = (t["platform"], t["chat_id"])
+        if k not in seen:
+            seen.add(k)
+            ordered.append(t)
+    if len(ordered) > 1 or any(t["platform"] != "serve" for t in ordered):
+        failures = []
+        delivered = False
+        for t in ordered:
+            channel = channels.get(t["platform"])
+            if channel is None:
+                failures.append(f"{t['platform']} not connected")
+                continue
+            ok, err = _deliver_via(channel, t["chat_id"], kind, **payload)
+            if ok:
+                delivered = True
+            else:
+                failures.append(f"{t['platform']}: {err}")
+        if not delivered and failures:
+            return False, "; ".join(failures)
+        # Partial delivery (some endpoints up, some down) counts as ok —
+        # same policy as cron's multi-target push (failures logged, the
+        # run succeeds). Caller-visible error text only when NOTHING landed.
+        return True, None
     channel = channels.get("serve")
     if channel is None:
         return False, "No delivery channel available for this conversation"

@@ -18,7 +18,7 @@ tags:
   - tools
 status: active
 created: 2026-07-17
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0011_gateway-architecture.md
   - wiki/concepts/0002_tool-registry-and-dispatch.md
@@ -41,12 +41,12 @@ gateway 模式下，agent 一轮可能跑很久（搜索、SSH、子进程）。
 | 普通消息 + 有活跃轮 | steer hook 返回 True | `agent.steer(text)`（注入当前轮）+ ack |
 | 普通消息 + 无活跃轮 | — | 进 per-session 队列当下一轮 |
 
-`is_stop_intent`（`gateway/commands.py`）：识别 `/stop`、`/cancel` + 自然语言整句匹配（停/停止/中断/结束/取消/算了/done/finish…，见 `_STOP_PHRASES`）。**整条消息精确匹配**，避免"停止监控"误触发；`/stop` 是 100% 保底。
+`is_stop_intent`（`gateway/intent.py`）：识别 `/stop`、`/cancel` + 自然语言整句匹配（停/停止/中断/结束/取消/算了/done/finish…，见 `_STOP_PHRASES`）。**整条消息精确匹配**，避免"停止监控"误触发；`/stop` 是 100% 保底。
 
 ## 中断机制（agent 层 + gateway 层）
 
 ### 单一入口 `interrupt_session`
-`gateway/bot.py` 模块级 `interrupt_session(session_key) -> bool`：查 `_active_agents[sk]`（模块级 dict + lock）→ `agent.interrupt()`。所有中断路径都走它（adapter hook、`/stop` fallback、handle_message 安全网）。
+`core/agent/turn_control.py:52` 的 `interrupt_session(session_key) -> bool`（bot.py 已随 0077 删除）。所有中断路径都走它（serve control 帧、桥 bridge_interrupt、`/stop` fallback）。
 
 ### per-agent 中断标志（contextvar）
 `core/support/interrupt.py` 用 `contextvars.ContextVar` 存"当前线程跑的 agent"。agent 分发循环在每个工具调用前后 `bind_current_agent(self)`/`reset`（顺序+并行两条路径都绑）。`is_interrupted()` 读**当前 agent** 的标志——**按会话隔离**：A 的 `/stop` 不会让 B 的工具误退（旧的全局 `threading.Event` 会串）。
@@ -71,17 +71,17 @@ gateway 模式下，agent 一轮可能跑很久（搜索、SSH、子进程）。
 
 ## Steer（不打断的中途补充）
 
-- 用户在轮跑期间发普通消息 → `_handle_steer` → `agent.steer(text)`（进 `_steer_messages` 缓冲）→ 回 `📝 收到，会结合这条继续处理。`
+- **hub-and-spoke 后（0077/0080）**：桥不注册本地 steer handler——上行走 control WS `bridge_steer` 帧，serve 侧 `_steer`（turn_engine.py）折批复；`steer_session` 无活跃轮时回落为正常 send（消息不消失）。桌面/CLI 同走 control 帧 `steer`；`agent.steer(text)` 进 `_steer_messages` 缓冲的机制不变。
 - agent 循环在每个迭代边界（`_check_interrupt` 之后、调模型之前）`_drain_steer()`，以 `[用户中途补充] …` 注入为 user message → 模型据此调整下一步。
 - **只在迭代边界生效**——模型正在生成中途插不进去（同 Claude Code 的 steer）。
-- **轮结束时的处理**（`handle_message` 末尾，`_drain_steer()`）：
-  - **被用户停止**（`was_interrupted`）→ **丢弃**（否则停止后会立刻把 steer 开成新轮，看起来"没停"）。
-  - **自然结束** + 有未消费 steer（最后生成窗口到的）→ **转成新轮**（`asyncio.create_task(handle_message(合成事件))`），不丢真实消息。
+- **轮结束时的处理**（0077 后在 serve 侧 `_send_cleanup`，turn_engine.py）：`_drain_steer()` 本体仍在 agent 循环迭代边界（agent.py）。
+  - **被用户停止** → 丢弃（否则停止后立刻把 steer 开成新轮，看起来"没停"）。
+  - **自然结束** + 有未消费 steer → 转成新轮，不丢真实消息。
 
 ## 收尾 UX
 
 - `/stop` 立刻回 `⏹ 已发送停止信号，正在中断当前任务…`（`_handle_stop_intent`）。
-- 被中断轮真正结束后回 `✅ 任务已停止。`（检测 `agent._last_exit_reason == "interrupted"`）。steer 入口先折批复待决审批（裸 y/n/a 优先当审批答复，见 [[0037_approval-permission-system]]）；轮询中断的工具面已扩展到 process/browser 录制等。
+- 被中断轮真正结束后回 `✅ 任务已停止。`（检测 `agent._last_exit_reason == "interrupted"`）。steer 入口先折批复待决审批（裸 y/n/a 优先当审批答复，见 [[0037_approval-permission-system]]）；（2026-12-14 订正：轮询中断注册表接入 terminal/execute_code/maven；process/browser 录制未接入。）
 - 无活跃轮时回 `没有正在运行的任务。`
 
 ## 关键坑（演进过程中踩的）

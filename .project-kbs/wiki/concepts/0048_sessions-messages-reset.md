@@ -23,7 +23,7 @@ related_pages:
 # 会话数据模型：sessions / messages 表与 reset 机制
 
 > 核心文件：`src/core/session.py`（SessionDB / ResetPolicy / SessionSource）
-> 消费方：`src/core/agent/agent.py`（持久化）、`src/gateway/serve/chat.py`（REST/WS 读写）、桌面端（只消费 serve API）
+> 消费方：`src/core/agent/agent.py`（持久化）、`src/serve/chat.py`（REST/WS 读写）、桌面端（只消费 serve API）
 
 ## 1. 表结构
 

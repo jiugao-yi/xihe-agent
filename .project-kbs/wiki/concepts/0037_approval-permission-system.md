@@ -9,7 +9,7 @@ aliases:
   - 权限规则
 status: active
 created: 2026-08-20
-updated: 2026-09-20
+updated: 2026-12-14
 tags:
   - security
   - approvals
@@ -29,7 +29,7 @@ related_pages:
 
 ## 摘要
 
-xihe 的危险操作审批 = **一个汇聚点门 + 三值决策管线**（借鉴 Claude Code 权限系统）。所有工具调用在 `ToolRegistry.dispatch`（`core/registry.py:272`）handler 执行前过一道门：`evaluate() → 'allow' | 'ask' | 'deny'`。deny 是**配置即拒**（不等用户、不弹窗）；ask 阻塞等待人工批复（三模式各有通道 + cron 后台审批卡）；allow 直过（mode auto / allow 规则 / 审批记忆）。覆盖面 = terminal 危险命令（**41 条**正则 + `/PID` 自杀式检测 `_PID_TARGET_RE`：Unix `rm -r`/`chmod 777`/`mkfs`… + Windows `Remove-Item -Recurse`/`rd /s`/`Clear-RecycleBin`/`format x:` + 回收站定向「枚举签名 × 删除动词」双向）+ **8 类**高危工具参数（含 `computer_app`(close)）+ **ask 规则**（config 圈定的需确认工具，任意工具加一行即拦，无需改码）+ **LLM 语义判定层**（正则漏网的 terminal 命令走辅助模型复核，识意图不识形态）。**诚实定位：启发式安全网，不是安全边界**——文本层匹配可被变量间接/base64 拼接绕过，价值在于收敛重复确认 + 提供一条不依赖人反应速度的硬拒通道。
+xihe 的危险操作审批 = **一个汇聚点门 + 三值决策管线**（借鉴 Claude Code 权限系统）。所有工具调用在 `ToolRegistry.dispatch`（`core/registry.py:312`）handler 执行前过一道门：`evaluate() → 'allow' | 'ask' | 'deny'`。deny 是**配置即拒**（不等用户、不弹窗）；ask 阻塞等待人工批复（三模式各有通道 + cron 后台审批卡）；allow 直过（mode auto / allow 规则 / 审批记忆）。覆盖面 = terminal 危险命令（**40 条**正则（2026-12-14 核实 `_DANGEROUS_PATTERNS`） + `/PID` 自杀式检测 `_PID_TARGET_RE`：Unix `rm -r`/`chmod 777`/`mkfs`… + Windows `Remove-Item -Recurse`/`rd /s`/`Clear-RecycleBin`/`format x:` + 回收站定向「枚举签名 × 删除动词」双向）+ **8 类**高危工具参数（含 `computer_app`(close)）+ **ask 规则**（config 圈定的需确认工具，任意工具加一行即拦，无需改码）+ **LLM 语义判定层**（正则漏网的 terminal 命令走辅助模型复核，识意图不识形态）。**诚实定位：启发式安全网，不是安全边界**——文本层匹配可被变量间接/base64 拼接绕过，价值在于收敛重复确认 + 提供一条不依赖人反应速度的硬拒通道。
 
 ## 四层架构
 
@@ -37,14 +37,14 @@ xihe 的危险操作审批 = **一个汇聚点门 + 三值决策管线**（借�
 |---|---|---|
 | ① 判定层（纯函数） | `core/support/approvals.py` | `evaluate` 三值决策、`_danger_detail` 危险判定（正则+高危表）、`rule_text`/`_rule_matches` 规则匹配、`remember_rule` 审批记忆（落盘 + TTL）、`try_resolve_steer` 批复折算、后台审批路由表（register/unregister/resolve_pending_reply）。下划线开头 = 不被 `load_all_tools` 当工具模块导入 |
 | ② 协调层（阻塞等待） | `MidturnHub`（`core/support/interaction.py`，2026-11-11 起双存储：**clarify 独占 THE 单槽**（入站无 id 纯文本无法区分两个 clarify）+ **审批按 id 键共存**（`_approvals: dict[id, q]`，并行 read 组 / delegate 子代理各自 park 自己的 ask，输家不再被答 busy）+ 0.3s Event 轮询 + 超时/中断感知）+ 审批业务映射 `request_approval`/`resolve_approval`（`_approval_shared` 只剩通道回调与记忆桶键） | 等待骨架、回调注入 |
-| ③ 拦截层（唯一汇聚点） | `ToolRegistry.dispatch`（core/registry.py:272-367） | handler 执行前查 evaluate：deny → tool_error 直接返回；ask → request_approval 阻塞；always 批准 → remember_rule |
+| ③ 拦截层（唯一汇聚点） | `ToolRegistry.dispatch`（core/registry.py:312 起） | handler 执行前查 evaluate：deny → tool_error 直接返回；ask → request_approval 阻塞；always 批准 → remember_rule |
 | ④ 通道层（三模式注入） | serve / gateway / CLI 各自的回调 + 入站口 | 把 request/result 事件送到用户面前，把用户的 y/n/a 送回 resolve |
 
 > **2026-09-15 澄清（clarify）接入同一骨架**：`clarify` 工具升级为一等中途交互——`MidturnHub`（单 pending、六结局 answered/timeout/interrupted/busy/no_callback/callback_error）承载等待，业务是自由文本答案（无 verdict/记忆语义）。三模式通道：serve `clarify_request/clarify_resolved` WS 帧 + `clarify` 命令（桌面选项卡）；gateway 卡片 + 入站整文作答（优先级低于 y/n/a 批复）；CLI 行内输入。2026-11-11 订正：双存储——clarify 独占单槽（第二个 clarify 仍 busy），审批按 id 共存互不 busy；`resolve(None)` 优先 clarify 槽、否则最老 pending 审批。
 
 符合「优先单汇聚点而非逐 handler」约定（见 [[0002]]）：工具模块零改动即全部过门；新工具自动纳入（危险与否由判定层决定）。
 
-## 三值决策管线（evaluate，core/support/approvals.py:216）
+## 三值决策管线（evaluate，core/support/approvals.py:557）
 
 优先级从高到低，命中即返回：
 
@@ -75,7 +75,7 @@ LLM 语义判定       → ask（危险）/ allow            ← 漏斗命中的
 
 **判定文本（`rule_text`）**：`terminal`/`ssh_exec` 取 `command` 原文；`write_file`/`patch` 取 `path` + **cwd 相对候选**（2026-11-11 起 dispatch 先经 `resolve_path` 重写再 evaluate，`_match_texts` 产出 RESOLVED 绝对路径 + cwd 相对形式双候选——相对限定符 `write_file(src/**)` 因此匹配重写后的绝对路径；候选全部派生自 RESOLVED 位置，原始文本 glob 匹配不到解析出界的路径——fail-closed；反斜杠归一仍保留）；其余工具取 `"{action} {关键参数}"`，关键参数按序取第一个非空的 `name/version/job_id/process_id/target_ip`。**无 action 的工具判定文本为空串——只能用整工具名规则覆盖**（`"*"` 通配在 `_rule_matches` 里特殊处理：pattern 为 None 或 `*` 匹配任意）。
 
-高危表（`_HIGH_RISK`，7 类，只拦删除/远程/破坏类动作，参数不满足条件返回 None）：`ssh_exec`（恒定）、`process`(stop)、`browser_logout`(wipe_profile)、`skill_manage`(delete/remove_file)、`kbs_init`(force)、`cronjob`(delete)、`node_version`(install/uninstall)。日常主路径（write_file/patch/浏览器交互/http）**故意不在表内**——全拦写工具会让审批提示淹没正常对话。
+高危表（`_HIGH_RISK`，**8 项**（2026-12-14 核实，只拦删除/远程/破坏类动作，参数不满足条件返回 None）：`ssh_exec`（恒定）、`process`(stop)、`browser_logout`(wipe_profile)、`skill_manage`(delete/remove_file)、`kbs_init`(force)、`cronjob`(delete)、`node_version`(install/uninstall)。日常主路径（write_file/patch/浏览器交互/http）**故意不在表内**——全拦写工具会让审批提示淹没正常对话。
 
 ## LLM 语义判定层（正则漏网后的召回增强）
 
@@ -108,7 +108,7 @@ LLM 语义判定       → ask（危险）/ allow            ← 漏斗命中的
 - **读取**：serve `get_trace` 从 meta 读 → trace 事件带 `approval` → 桌面 `ApprovalBadge`（琥珀「已批准（不再询问）/已批准」/红「已拒绝」，hover 显示 summary+reason）。刷新/重开会话后展开 trace 仍可见。三模式统一生效（CLI/gateway 日志的 tool result 落库同样带记录）。
 - 表结构见 [[0048_sessions-messages-reset]]；变更经过见 [[0054_messages-uuid-meta-refactor]]。
 
-## 阻塞等待状态机（request_approval，agent.py:369）
+## 阻塞等待状态机（request_approval，agent.py:542）
 
 工具线程里调用，五种结局：
 
@@ -129,7 +129,7 @@ LLM 语义判定       → ask（危险）/ allow            ← 漏斗命中的
 | 模式 | request 通道 | 批复通道 | 备注 |
 |---|---|---|---|
 | serve（桌面） | WS 事件 `approval_request{id,name,summary}` → ChatPanel 审批卡（amber 卡 + 三按钮） | WS 命令 `approve{conv_id,id,approved,always}`；`_steer` 里 y/n/a 也折批复 | `approval_resolved` 事件翻卡片终态；complete/error 把残留 pending 置 expired；桌面第三按钮"批准，不再询问"带 always |
-| gateway（企微/飞书） | 回调内 `run_coroutine_threadsafe` 发消息"⚠️ 危险操作待确认…回复 y/n/a" | 用户回消息 → `steer_session` 先 `try_resolve_steer` | 跨线程模式与 send_message_tool 同款 |
+| gateway（企微/飞书） | 回调内 `run_coroutine_threadsafe` 发消息"⚠️ 危险操作待确认…回复 y/n/a" | 用户回消息 → 桥转发 serve，serve 侧 `_steer` 折整词 y/n/a（turn_engine.py；桥无本地 steer handler） | 跨线程模式与 send_message_tool 同款 |
 | CLI | request 回调 `cprint` 摘要 + "输入 y 批准 / n 拒绝 / a 本会话不再询问" | REPL `handle_during_turn` → `try_resolve_steer` | 两种 REPL 形态都经过这里 |
 
 ## 后台审批（cron 定时任务）
@@ -149,7 +149,7 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
 
 ## 诚实边界（启发式，非安全边界）
 
-- 正则（41 条）与 glob 都是**文本层匹配**：变量间接（`CMD="rm -rf /"; $CMD`）、base64 拆分、写脚本再执行都能绕过——与 Claude Code 同样的洞。**2026-08-20 实证**：拒绝 `Remove-Item -Recurse` 后，模型读到拒绝报错里的模式描述（"recursive Remove-Item"），主动 reasoning "换用非递归方式" 并去掉 `-Recurse` 重发 → 不命中任何模式 → 直过删掉。拒绝报错**等于把绕法提示给模型**。两次补丁：回收站定向正则（形式层）+ LLM 语义判定层（形态无关，换 .NET API、换脚本结构都能看懂意图）；但 LLM 判定同样只看命令文本，纯变量间接仍是盲区——deny 之后模型怎么行为，最终靠提示词纪律与审计兜底。
+- 正则（40 条）与 glob 都是**文本层匹配**：变量间接（`CMD="rm -rf /"; $CMD`）、base64 拆分、写脚本再执行都能绕过——与 Claude Code 同样的洞。**2026-08-20 实证**：拒绝 `Remove-Item -Recurse` 后，模型读到拒绝报错里的模式描述（"recursive Remove-Item"），主动 reasoning "换用非递归方式" 并去掉 `-Recurse` 重发 → 不命中任何模式 → 直过删掉。拒绝报错**等于把绕法提示给模型**。两次补丁：回收站定向正则（形式层）+ LLM 语义判定层（形态无关，换 .NET API、换脚本结构都能看懂意图）；但 LLM 判定同样只看命令文本，纯变量间接仍是盲区——deny 之后模型怎么行为，最终靠提示词纪律与审计兜底。
 - **单文件删除不拦**（`rm a.txt` / `Remove-Item a.txt` / `del a.txt`）：与递归删除对称的设计取舍，拦全部删除会让审批淹没日常操作（2026-08-20 回收站事故后补齐的正是这块——`Remove-Item -Recurse` 此前不在网内，Windows 删除命令整体是缺口）。
 - 价值主张：① 收敛重复确认（会话记忆 + allow 规则）；② deny 提供不依赖人反应速度的硬拒；③ 高危工具参数判定（process stop / node install 等）比命令正则可靠（结构化参数）。
 - 真正的硬边界要靠 OS 级沙箱/最小权限进程（见 [[0009]] 的代码层硬控制讨论）。
@@ -160,7 +160,7 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
 
 ```
 模型发起 tool_call（terminal / ssh_exec / process / …）
-  │  审批覆盖面全是 write 工具 → agent 循环走顺序执行 → 同时至多一个 pending
+  │  ⚠️ 2026-12-14 订正：dispatch 已全并行 Wave（0075），批内多个 ask 不再顺序——同 bucket 并发 ask 聚一张组卡整组裁决（0078）；同时至多一个 pending 的旧模型已废
   ▼
 ③ 拦截层 ToolRegistry.dispatch（唯一汇聚点，core/registry.py:272，handler 执行前）
   ├─ 无 parent_agent（cron no_agent 脚本 / 测试直调）→ 跳过门，直接执行
@@ -175,8 +175,8 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
        │  5. ask 规则（config 圈定的需确认工具）→ ask「审批规则 {rule}：摘要」
        │     （置于 allow 之后 → allow 规则可 carve-out）
        │  6. _danger_detail（core/support/approvals.py）
-       │     ├─ terminal → detect_dangerous_command（ANSI/NFKC/lower 归一化 + 41 条正则）
-       │     └─ 其余    → _HIGH_RISK 7 类参数表（ssh_exec 恒定 / process stop / …）
+       │     ├─ terminal → detect_dangerous_command（ANSI/NFKC/lower 归一化 + 40 条正则）
+       │     └─ 其余    → _HIGH_RISK 8 项参数表（ssh_exec 恒定 / process stop / …）
        │          危险 → ask · 不危险 ↓
        │  7. LLM 语义判定（仅 terminal；漏斗命中才判，agent.aux，10s 超时）
        │     ├─ 漏斗未命中 / 未接 aux / 判定失败 → allow（fail-open）
@@ -185,7 +185,7 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
        │
        ├─ deny ──→ tool_error("被审批策略拒绝", blocked=True) → 模型看到错误，可改方案
        ├─ allow ─→ handler 执行（审批层无感知）
-       └─ ask ──→ ② 协调层 XiheAgent.request_approval（工具线程内阻塞，agent.py:369）
+       └─ ask ──→ ② 协调层 XiheAgent.request_approval（工具线程内阻塞，agent.py:542）
             ├─ 已有 pending？       → 拒「已有另一个待审批操作」
             ├─ request_cb is None？ → 拒「无人值守环境」（不空等超时）
             ├─ cb(info) 抛异常？    → 拒「发送失败」（log warning，不吞）
@@ -197,7 +197,7 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
             │     ├─ CLI    ：cprint 摘要 + 输入提示
             │     └─ cron   ：审批卡发到任务的 deliver 聊天（后台路由表折批复）
             │
-            │  等待循环（pending.event.wait(0.3) 轮询，agent.py:411）
+            │  等待循环（pending.event.wait(0.3) 轮询，（TurnState 挂载的 pending））
             │     ├─ event set ← resolve_approval 写入结果（回传路径见下）
             │     ├─ is_interrupted() → 拒「被停止指令打断」
             │     └─ 到 timeout（默认 300s）→ 按 timeout_action：deny（默认）| allow
@@ -208,7 +208,7 @@ delegate/specialist 子代理共享父的 `_approval_shared` dict（引用共享
                       └─ 审批记忆记多键：精确命令文本 + danger:类键 + ask:规则
                          （同桶同命令/同危险类/同 ask 规则下次直接 allow；落盘 30 天 TTL）
 
-用户批复的三条回传路径（都汇到 resolve_approval，agent.py:434）
+用户批复的三条回传路径（都汇到 resolve_approval，agent.py:640）
   ├─ serve   ：WS 命令 approve{conv_id, id, approved, always}（审批卡按钮；
   │            「批准，不再询问」第三按钮带 always=true）
   └─ gateway / CLI：等待期入站文本 → try_resolve_steer(agent, text)

@@ -16,7 +16,7 @@ tags:
   - websocket
 status: active
 created: 2026-08-10
-updated: 2026-09-20
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0011_gateway-architecture.md
   - wiki/concepts/0006_session-design.md
@@ -41,7 +41,7 @@ related_pages:
 |------|----------------|------|------|----------------|
 | `chat` | 一个长生命周期 `XiheAgent` | `cli/chat.py` | 终端 REPL | — |
 | `gateway` | 每条消息新建薄 agent | `gateway/bot.py` | 平台 adapter（WeCom/Feishu） | **否**（`asyncio.to_thread` join，2026-08 起，见 [[0011_gateway-architecture]]） |
-| **`serve`** | **每轮对话新建薄 agent** | `gateway/serve/`（server.py 组装） | 任意 HTTP/WS 客户端（桌面/脚本/web） | **否**（`run_in_executor`） |
+| **`serve`** | **每轮对话新建薄 agent** | `serve/`（server.py 组装） | 任意 HTTP/WS 客户端（桌面/脚本/web） | **否**（`run_in_executor`） |
 
 serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平台 adapter 换成了 aiohttp。`SharedContext`（`core/context.py`，`bootstrap_process` 做进程编排）跨轮复用重对象；`SharedContext.create_agent(main_toolsets, main_skills, cwd)` 每轮调一次——**薄壳**，构造廉价（同 [[0011_gateway-architecture]] 的前提）；名单来自 config 顶层键（见 [[0034_three-layer-agent-roster]]），无 DEFAULT_TOOLSETS。
 
@@ -51,12 +51,12 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 
 | 方法·路径 | 响应 |
 |-----------|------|
-| `GET /health` | `{ok, version, mode:"serve", model, capabilities:[...]}` |
+| `GET /health` | `{ok, version, service:"xihe-serve", model, capabilities:[...]}`（进程身份 `mode`→`service` 更名 2026-12-08，CLI 端口杀灭自识别） |
 | `GET /readiness` / `POST /test-connection` | 结构化缺项报告（onboarding UI）/ 服务端模型连通探测（key 不出端） |
 | `GET /sessions` | `{sessions:[{conv_id, session_key, title, updated_at, msg_count}]}` —— serve 平台会话，按更新时间倒序 |
 | `GET /convs/{conv_id}/messages` | `{conv_id, messages:[{role, content, id?, tools?, has_reasoning?, incomplete?, usage?, ts?, attachments?}]}` —— 历史转录（assistant 帧带 trace 锚点/工具数折叠元数据；user 帧带附件元数据 chips，2026-09-20 起；`id` 为 uuid 字符串） |
 | `GET /convs/{conv_id}/trace/{msg_id}` | 单轮工具轨迹（懒加载；工具事件可带 `approval` 审批徽章数据） |
-| `POST /convs/{conv_id}/reset` / `truncate` / `title`；`DELETE /convs/{conv_id}` | 重开一轮 / 回滚到某用户行（重发；`from_msg_id` 为 uuid）/ 改名 / 删会话 |
+| `POST /convs/{conv_id}/reset` / `truncate` / `title` / `workspace`（`{workspace_id|null}`，2026-12-10）/ `title/regenerate`（2026-12-09，AI 重新生成标题）；`DELETE /convs/{conv_id}` | 重开一轮 / 回滚到某用户行（重发；`from_msg_id` 为 uuid）/ 改名 / 绑定·解绑工作空间 / 删会话 |
 | `GET /toolresult` / `GET /toolargs` | 溢出落盘的完整工具结果 / 完整入参 |
 | 管理/资源面 | `/mcp /skills /cron /specialists[/{slug}]`（CRUD）/ `/store*` / `/memory /kbs /kbs/page`；浏览器面板 `/browser/*`；终端 `/ssh/live* /local/live*`（见 [[0046_shared-session-terminal]]） |
 
@@ -67,7 +67,7 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 **客户端 → 服务端：**
 | type | 字段 | 语义 |
 |------|------|------|
-| `send` | `conv_id`, `text`, `cwd?` | 发起一轮对话（`cwd`=工作空间绑定，透传给 agent） |
+| `send` | `conv_id`, `text`, `plan?`, `regenerate?` | 发起一轮对话（cwd 不在帧里——2026-12-10 起每轮由会话的工作空间绑定服务端解析，见 [[0031_workspace-cwd-binding]]） |
 | `attach` | `conv_id` | 重连后认领会话（serve 返回 `attached{running}` ack） |
 | `steer` | `conv_id`, `text` | 中途改向（不打断） |
 | `interrupt` | `conv_id` | 中断该会话当前回合 |
@@ -77,16 +77,17 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 **服务端 → 客户端：**
 | type | 字段 | 何时发 |
 |------|------|--------|
-| `hello` | `version`, `mode`, `model`, `capabilities` | 连接建立即发（无 `turn_id`/`conv_id`） |
+| `hello` | `version`, `channel`, `model`, `capabilities` | 连接建立即发（`mode`→`channel: stream\|control` 更名 2026-12-08；无 `turn_id`/`conv_id`） |
 | `attached` | `conv_id`, `running` | `attach` 的 ack（`running:false` + 本地 pending 气泡 → 强制重拉转录） |
-| `turn_start` | `turn_id`, `conv_id`, `session_key` | 每轮回合开始 |
+| `turn_start` | `turn_id`, `conv_id`, `session_key`, `activity_at?` | 每轮回合开始（`activity_at`=server 时钟，与 sessions.updated_at 同格式，2026-12-11 起桌面排序键即时更新） |
 | `text_delta` | `turn_id`, `conv_id`, `text`, `by?` | 正文增量 |
 | `thought_delta` | `turn_id`, `conv_id`, `text`, `by?` | 推理增量（`kind=="reasoning"`；`by` 归因外部引擎子活动） |
 | `tool_call` | `turn_id`, `conv_id`, `name`, `args`, `by?`, `id?` | 工具开始 |
 | `tool_result` | `turn_id`, `conv_id`, `name`, `result`, `elapsed`, `truncated?`, `by?` | 工具结束（**带 result 不带 args**；`elapsed` 秒） |
 | `approval_request` / `approval_resolved` | `conv_id`, `id`, `name`, `summary`, `args?` / `id`, `approved`, `reason` | 审批卡弹出 / 各方落定 |
 | `clarify_request` / `clarify_resolved` | `conv_id`, `id`, `question`, `options[]` / `id`, `status`, `answer?` | 澄清卡弹出（agent 中途提问并阻塞等待）/ 落定（answered 带答案文本） |
-| `complete` | `turn_id`, `conv_id`, `text`, `reason?`, `usage?` | 回合结束（`reason`: interrupted/api_error/…；`usage` token 用量） |
+| `complete` | `turn_id`, `conv_id`, `text`, `reason?`, `usage?`, `activity_at` | 回合结束（`reason`: interrupted/api_error/…；`usage` token 用量） |
+| `title_updated` | `session_key`, `title` | 后台自动标题线程完成后推送（`TurnCallbacks.title_done` → `call_soon_threadsafe` fanout，事件 ring 支持重放，2026-12-11 起） |
 | `cron_result` | `conv_id`, `text` | DesktopChannel 推送的定时任务结果 |
 | `error` | `turn_id?`, `conv_id?`, `message`, `code?` | 回合失败或入参非法；`hello` 后的通用错误可无 `turn_id`/`conv_id` |
 
@@ -100,7 +101,7 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 
 - 历史落 `sessions.db`，**跨 serve 重启存活**。
 - 与 CLI / gateway 会话**完全隔离**（platform 段不同：`serve` vs `cli`/`wecom`/`feishu`），除非你手动复用 key。
-- `_PLATFORM = "serve"`、`_DEFAULT_USER = "desktop"` 是 `gateway/serve/_common.py` 顶部两个常量——刻意匹配 `xihe serve` 命令名以便按进程 grep；若偏好 "server" 改这一处即可（cosmetic）。
+- `_PLATFORM = "serve"`、`_DEFAULT_USER = "desktop"` 是 `serve/_common.py` 顶部两个常量——刻意匹配 `xihe serve` 命令名以便按进程 grep；若偏好 "server" 改这一处即可（cosmetic）。
 
 会话 key 推导见 [[0006_session-design]]。
 
@@ -124,7 +125,7 @@ serve 本质上是「把 gateway 模式跑在一个中立协议上」，把平�
 
 这是 serve 最关键的技术点。`agent.chat()` 的回调（`stream_delta_callback` / `tool_call_start_callback` / `tool_call_callback`）是**从工作线程同步触发**的（agent 跑在 `run_in_executor` 的线程里），不能直接调 `ws.send_json`（asyncio 对象非线程安全，且该线程没有 running loop）。
 
-`Emitter`（`gateway/serve/emitter.py`）解法：
+`Emitter`（`serve/emitter.py`）解法：
 - 回调把 JSON 事件 `put` 进一个 **stdlib `queue.Queue`**（线程安全，无需 loop）。
 - WS handler 协程**自己**排空这个队列：`get_nowait()` 取不到就 `await asyncio.sleep(0.02)` 再试，循环往复直到工作线程结束。
 - `_DONE` 哨兵：工作线程 `finally` 里 `emitter.finish()` 推一个 `_DONE`，排空循环见到它即收尾。
@@ -164,13 +165,13 @@ Electron renderer（`file://`/`app://` origin）跨域 fetch `http://127.0.0.1:<
 
 ## 落地文件
 
-- **serve 内核**：`gateway/serve/` 按业务分模块——`server.py`（ServeApp 组装 / `_capabilities` / CORS / banner）、`chat.py`（/stream 回合引擎 + 会话/历史/审批路由）、`system.py`（health/readiness/test-connection）、`admin.py`（specialists/store/mcp/skills/cron）、`browser.py`/`terminal.py`/`knowledge.py`、`emitter.py`（跨线程桥）、`_common.py`（常量/限长）
+- **serve 内核**：`src/serve/` 按业务分模块（2026-12-07 起从 `gateway/serve/` 迁出，gateway 包回归纯端点域）——`server.py`（ServeApp 组装 / `_capabilities` / CORS / banner）、`turn_engine.py`（回合全生命周期：`_handle_send` 与派发同文件，[[0080]]）、`conversations.py`（历史/CRUD 视图）、`commands.py`（斜杠命令注册表）、`system.py`（health/readiness/test-connection）、`admin.py`（specialists/store/mcp/skills/cron）、`channels.py`（DesktopChannel/BridgeChannel 投递通道）、`platforms_admin.py`（桥进程热插拔）、`browser.py`/`terminal.py`/`knowledge.py`/`timing.py`、`emitter.py`（跨线程桥）、`_common.py`（常量/限长）
 - **CLI 接线**：`app/main.py`（`cmd_serve` + `serve` 子解析器：`--host` / `--port` / `--config`）
 - **桌面端客户端**：`desktop/src/renderer/src/lib/serveClient.ts`（事件联合类型 + REST/WS 客户端）
 
 ## 设计权衡与坑
 
-- **漏 logging（已修）**：`cmd_serve` 起初没调 `setup_logging`，回调里的 `logger.info` 全被吞（stdout 还是块缓冲）。现已在 `cmd_serve` 加 `setup_logging(level=INFO, also_file=True)`，`agent.log` 能看到 `[gateway.serve] xihe serve listening...`。排查 serve 问题先看 `agent.log`。
+- **漏 logging（已修）**：`cmd_serve` 起初没调 `setup_logging`，回调里的 `logger.info` 全被吞（stdout 还是块缓冲）。现已在 `cmd_serve` 加 `setup_logging(level=INFO, also_file=True)`，`agent.log` 能看到 `[serve] xihe serve listening...`。排查 serve 问题先看 `agent.log`。
 - **平台名 `serve` vs `server`**：刻意选 `serve` 匹配命令名，便于 grep；单常量，纯 cosmetic，要改改一处。
 - **端口在 CLI 不在 config**：`--port`/`--host` 是 flag，不进 `config.yaml`。要开多实例用 `xihe --config X serve --port N`（实例隔离见 [[0023_multi-instance-config]]：`agent_home` 决定数据根，各实例 sessions/log/browser/cron 独立）。
 - **历史过滤不可去**：system prompt + 空 assistant 帧是 xihe 内部脚手架，泄漏到桌面会暴露 recovery hint / dangling 修复（见 [[0011_gateway-architecture]] 的 `_repair_dangling_tool_calls` / `_inject_recovery_hint`）。

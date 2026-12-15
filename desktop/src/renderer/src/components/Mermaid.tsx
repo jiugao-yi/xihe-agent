@@ -17,6 +17,7 @@ export default function Mermaid({ code }: { code: string }) {
   const openLightbox = useStore((s) => s.openLightbox)
   const [svg, setSvg] = useState('')
   const [error, setError] = useState('')
+  const bodyRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -53,7 +54,8 @@ export default function Mermaid({ code }: { code: string }) {
       </div>
     )
   }
-  const bodyRef = useRef<HTMLDivElement>(null)
+  // Hooks must all run before any return — the error branch below returns
+  // early, so bodyRef lives above it and is conditionally used.
   const openFullscreen = () => {
     const el = bodyRef.current?.querySelector('svg')
     if (!el) return

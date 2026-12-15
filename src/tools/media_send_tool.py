@@ -1,11 +1,12 @@
-"""Send tools — the agent's delivery face for rich-media output.
+"""Media send tools — the agent's delivery face for rich-media output
+(send_image / send_file).
 
 The ONLY real scenario: the turn's deliverable is a file/image and the
 conversation's channel can carry it — the tools deliver to the CURRENT
-conversation, address-free. Which chat that is gets resolved inside
-delivery (binding table / hub endpoint) — the model never sees, holds,
-or guesses an address. Plain-text replies are the turn result itself;
-there is no send_message (double-delivery of text).
+conversation, address-free. Which chats that is gets resolved inside
+delivery (all bound endpoints + the hub face) — the model never sees,
+holds, or guesses an address. Plain-text replies are the turn result
+itself; there is no send_message (double-delivery of text).
 """
 import logging
 from pathlib import Path
@@ -48,12 +49,19 @@ def _send_image(args: dict, **kw) -> str:
     if not session_key:
         return tool_error("conversation context missing (session_key)")
 
+    # turn_id rides automatically: delivery injects it from session_ctx so
+    # the pushed row lands inside the calling turn (history-fold integrity).
     ok, error = delivery.deliver_to_conversation(
         session_key, "image", image_path=image_path, caption=caption)
     if not ok:
         return tool_error(f"Failed to send image: {error}")
     logger.info("Image delivered to conversation %s: %s", session_key, image_path)
-    return tool_result(success=True, image_path=image_path)
+    # _delivery rides the result JSON so rewrite_messages strips it into
+    # meta.deliveries (render-side record — the model's API view is cleaned
+    # by the same strip, see message_store).
+    return tool_result(success=True, image_path=image_path,
+                       _delivery={"kind": "image", "path": image_path,
+                                  "caption": caption})
 
 
 def _send_file(args: dict, **kw) -> str:
@@ -75,7 +83,9 @@ def _send_file(args: dict, **kw) -> str:
         session_key, "document", file_path=file_path, caption=caption)
     if not ok:
         return tool_error(f"Failed to send file: {error}")
-    return tool_result(success=True, file_path=file_path)
+    return tool_result(success=True, file_path=file_path,
+                       _delivery={"kind": "document", "path": file_path,
+                                  "caption": caption})
 
 
 registry.register(

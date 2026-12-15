@@ -13,7 +13,7 @@ tags:
   - config
 status: active
 created: 2026-07-13
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/concepts/0002_tool-registry-and-dispatch.md
   - wiki/concepts/0013_toolset-scope-and-dynamic-expansion.md
@@ -28,7 +28,7 @@ xihe 在构建 system prompt 时会加载项目目录下的上下文文件（`.x
 
 ## 加载机制
 
-`core/agent/prompt_context.py` 的 `load_project_context()` 是声明式 `LAYERS` 表的**最后一层**（18 层，`core/agent/prompts.py`）。
+`core/agent/prompt_context.py` 的 `load_project_context()` 是声明式 `LAYERS` 表的**最后一层**（17 层，2026-12-14 核实；`core/agent/prompts.py`）。
 
 ### 加载规则（ALL 匹配，不是 first-match-wins）
 

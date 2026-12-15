@@ -891,26 +891,37 @@ export const useStore = create<DesktopState>()((set, get) => {
         return null
       }, { onlyIfLoaded: true })
     } else if (e.type === 'assistant_push') {
-      // agent 主动媒体投递落库后的推送（send_image/send_file，桌面通道）：
-      // 消息行已在 serve 落库（带 attachments），已加载会话就地追加渲染。
+      // agent 主动媒体投递（send_image/send_file）的 live 显示。持久态里
+      // 投递记录并入该轮气泡（serve fold 从 tool 行 meta.deliveries 提取），
+      // 临时态必须同构：把图挂到本轮 pending 气泡的 attachments 上，而不是
+      // 追加独立 caption 气泡——否则 turn 结束 refetch 替换后"消息闪现又消失"。
+      // （0082：live/持久两形态一致性。）turn 未进行（无 pending 气泡，如 cron
+      // 推送无轮上下文）→ 无处可挂，跳过（该场景持久态也不落会话历史）。
+      // Rides the turn-event fanout: a REPLAYED push must be skipped too —
+      // the attachment already lives on the pending bubble from the live copy.
+      if ((e as { replay?: boolean }).replay) return
       const convId = e.session_key
       const loaded = convId != null && get().convs[convId]?.messages !== undefined
       if (loaded) {
-        mutateMessages(convId, (list) => [
-          ...list,
-          {
-            id: uid(),
-            role: 'assistant',
-            content: e.caption ?? '',
-            attachments: [{ name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path }],
-          },
-        ])
+        patchPending(convId, (m) => {
+          return {
+            ...m,
+            attachments: [
+              ...(m.attachments ?? []),
+              { name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path },
+            ],
+          }
+        })
       } else {
         void syncConversations()
       }
     } else if (e.type === 'cron_result') {
       // 定时任务结果推送（DesktopChannel，serve 模式）：已加载的会话就地
       // 追加一条；未加载只刷新列表。非当前会话时弹系统通知。
+      // Replay guard same as assistant_push — the row is in the DB; a
+      // replayed copy must not double-append. (Notification still fires:
+      // knowing the job finished is not duplicated by a bubble.)
+      if ((e as { replay?: boolean }).replay) return
       const convId = e.session_key
       if (convId && get().convs[convId]?.messages !== undefined) {
         mutateMessages(convId, (list) => [
@@ -1865,7 +1876,12 @@ export const useStore = create<DesktopState>()((set, get) => {
       // its content — flagged so serve injects the "answer independently"
       // hint (industry regenerate semantics: the model must not see its own
       // earlier answer to this prompt as something to defer to).
-      await rollbackAndSend(index - 1, null, { regenerate: true })
+      // A turn folds into 1-2 assistant rows (process frame + final), so
+      // index-1 may land on the process row — walk up to the nearest user row.
+      const msgs = get().convs[get().activeConvId ?? '']?.messages ?? []
+      let target = index - 1
+      while (target >= 0 && msgs[target] && msgs[target].role !== 'user') target -= 1
+      await rollbackAndSend(target, null, { regenerate: true })
     },
 
     interrupt: () => {

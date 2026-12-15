@@ -231,3 +231,29 @@ def _strip_approval(content: str) -> tuple[str, dict | None]:
     data.pop("approval_record", None)
     data.pop("approval", None)
     return json.dumps(data, ensure_ascii=False), rec
+
+
+def _strip_delivery(content: str) -> "tuple[str, list | None] | None":
+    """从 tool 结果 JSON 中剥离媒体投递记录，返回 (净 content, records) 或
+    ``(content, None)``（无投递痕迹时）。
+
+    send_image/send_file 的成功结果携带 ``_delivery`` = {kind, path, caption}
+    （handler 注入）。剥离成 meta.deliveries 数组记录；键以下划线开头——
+    模型 API 视图不应长期看到它，rewrite 洗净后回写内存 dict，下一轮请求
+    即为净 content。与 _strip_approval 同款约束：必须 INSERT 之前洗
+    （FTS 触发器同批写净值）。"""
+    if "_delivery" not in content:
+        return None
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    rec = data.pop("_delivery", None)
+    if not isinstance(rec, dict) or not rec.get("path"):
+        return None
+    cleaned = json.dumps(data, ensure_ascii=False)
+    return cleaned, [{"kind": rec.get("kind") or "file",
+                      "path": rec["path"],
+                      "caption": rec.get("caption") or ""}]

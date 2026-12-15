@@ -11,7 +11,7 @@ tags:
   - mcp
 status: active
 created: 2026-07-01
-updated: 2026-09-14
+updated: 2026-12-14
 related_pages:
   - wiki/entities/0001_xihe-agent.md
   - wiki/concepts/0002_tool-registry-and-dispatch.md
@@ -41,7 +41,7 @@ xihe-agent 的 MCP 实现**不用中间代理工具**（旧实现是单一 `mcp`
 
 ## 适用场景
 
-- 新增 MCP server: 在 `config.yaml` 的 `mcp_servers` 加配置，重启 SharedContext 即自动发现注册。
+- 新增 MCP server: 在 `config.yaml` 的 `mcp_servers` 加配置，重启 serve（bootstrap_process 是 serve 进程的编排入口；CLI/gateway 是 serve 客户端）即自动发现注册。
 - 排查「MCP 工具不见」: 看 mcp SDK 是否装、server 是否连上（`check_fn` 门控）、是否与内置工具同名被跳过、首连是否失败（不重连）。
 - 凭据安全: MCP error 会自动脱敏，但显式 env（如 `GITHUB_PERSONAL_ACCESS_TOKEN`）会原样传子进程。
 
