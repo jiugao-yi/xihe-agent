@@ -12,7 +12,7 @@ tags:
   - core
 status: active
 created: 2026-07-01
-updated: 2026-12-14
+updated: 2026-12-15
 related_pages:
   - wiki/entities/0001_xihe-agent.md
   - wiki/concepts/0005_mcp-dynamic-registration.md
@@ -31,8 +31,9 @@ xihe-agent 工具系统的核心模式：模块级 `ToolRegistry` 单例 + impor
 
 - **ToolEntry 字段**: `name` / `toolset` / `schema`(OpenAI function，不含 name) / `handler` / `check_fn` / `requires_env` / `is_async` / `description` / `max_result_size_chars` + `read_only`（历史字段——0075 全并行 Wave 后 dispatch 不再消费，保留兼容）/ `description_modifier` / `subagent_blocked`（子代理递归/用户面工具剥离）/ `path_params`（dispatch 侧 cwd 重写）。
 - **自注册**: `tools/__init__.py` 的 `load_all_tools()` 自动扫描 `tools/` 下所有非下划线 `.py`，import 触发注册。新增工具必须**同时**注册 **且** 在 `core/toolsets.py` 的某个 toolset 里列出，缺一不可见。
-- **统一 handler 签名**: `(args: dict, **kw) -> str`。`context`（chat_id / platform / session_key / user_id）和 `parent_agent` 走 `**kw`，**不**塞进 `args`。用 `tool_result()` / `tool_error()` 替代手写 `json.dumps`。
+- **统一 handler 签名**: `(args: dict, **kw) -> str`。`context`（session_key 等，0077 后入口语义字段已删，仅剩会话键）和 `parent_agent` 走 `**kw`，**不**塞进 `args`。用 `tool_result()` / `tool_error()` 替代手写 `json.dumps`。
 - **Toolset 分组**: 19 个平铺组（2026-12-14 核实）（2026-08-16 起 14 组，后增 `base` 读面地板 / `computer` 桌面 / `external_agents` / `meta` 工具自扩展，见 [[0033_specialist-toolset-overhaul]]）。`get_schemas(toolsets=...)` 既做 `check_fn` 过滤（不可用工具整组隐藏），也做子 agent 工具集限制，且是**双路匹配**：静态名单（`resolve_toolset`）∪ registry 注册时 `entry.toolset == ts`——后者是 `mcp-<server>` 免目录条目生效的机制（[[0032_specialist-agents]]）。结果按 (config stamp, roster, subagent) 缓存，register/deregister 即清。
+- **投递记录管线**（0082）: send_image/send_file handler 成功后在 result JSON 塞 `_delivery` 内部键 → rewrite_messages 落库时剥到 meta.deliveries（approval_record 同构）并回写净 content（模型视图不泄漏）。
 - **dispatch 单门**: `core/registry.py` 的 dispatch 是审批管线唯一汇聚点（`evaluate() → deny / ask→request_approval / remember_rule`，见 [[0037_approval-permission-system]]）+ `path_params` 相对路径 cwd 重写。
 - **AuxiliaryClient**: 工具内部需要 LLM 能力（vision / compression / title / tts / image_gen）时**不能**调 `agent.chat()`（会递归 + 污染 session），改走 `AuxiliaryClient`——无状态单次补全、per-task 可配模型、独立超时。通过 `set_auxiliary()` 注入到各 tool 模块。
 - **子 Agent (delegate)**: `delegate_sub_agent`（0071 改名）创建**独立子 `XiheAgent`**（不调 parent.chat），独立 session、受限 toolset（无请求时 `DELEGATE_DEFAULT_TOOLSETS = [files, terminal, dev_tool, http, web, media]`；递归/用户面工具靠**逐工具 `subagent_blocked` 标签**剥（`get_schemas(subagent=True)`，文档化清单 `SUBAGENT_BLOCKED_TOOLS`），请求的 toolsets 独立于父名单照给）、任务聚焦 prompt、深度上限 `MAX_DEPTH=2`（core/services/delegation.py）、批量≤3 用标记池（`new_marked_pool`，子回合入临时池不堵共享池）并行。子 agent 共享 `shared_aux`/`shared_compressor` 与 DB 走 get_db 单例（0073）、 `_approval_shared`（审批任何深度可解）。

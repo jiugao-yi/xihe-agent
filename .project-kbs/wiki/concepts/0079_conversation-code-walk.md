@@ -13,7 +13,7 @@ tags:
   - refactor
 status: active
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-15
 related_pages:
   - wiki/concepts/0024_desktop-serve-protocol.md
   - wiki/concepts/0052_three-mode-architecture.md
@@ -78,7 +78,7 @@ turn_engine.py  TurnEngineMixin._dispatch_control      # /control 帧
    turn_engine.py）。CQRS 分面，同模块。
 2. **线程切换**：回合是同步内核，`run_in_executor` 换线程跑；事件经
    `_NotifyQueue` + `_send_wake_drain`（具名函数，非 λ）回流事件循环。
-3. **回调三实现**：`TurnCallbacks` 的 9 个字段（agent.py 定义）在 serve
+3. **回调三实现**：`TurnCallbacks` 的 13 个字段（agent.py 定义，2026-12-15 订正——含 span_event/title_done 等）在 serve
    由 `emitter_callbacks(emitter)` 一处绑定；CLI 用 `_CliEmitter`，gateway
    用闭包。内核只见 `TurnCallbacks`。
 4. **轮内状态**：`TurnState`（agent.py）每轮新建，挂在

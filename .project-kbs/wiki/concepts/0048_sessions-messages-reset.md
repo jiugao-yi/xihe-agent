@@ -11,7 +11,7 @@ tags:
   - storage
 status: active
 created: 2026-09-10
-updated: 2026-09-23
+updated: 2026-12-15
 related_pages:
   - wiki/concepts/0006_session-design.md
   - wiki/concepts/0024_desktop-serve-protocol.md
@@ -31,20 +31,20 @@ related_pages:
 
 ```sql
 CREATE TABLE sessions (
-    session_key TEXT PRIMARY KEY,  -- 确定性查找键：agent:main:{platform}:{chat_type}:{chat_id}
-    session_id  TEXT NOT NULL,     -- 内部唯一 ID（messages 表外键），格式 {时间戳}_{uuid8}
-    platform    TEXT,              -- serve / wecom / feishu / cron / delegate
-    chat_id     TEXT,              -- 外部会话标识（桌面的 conv_id / 企微 chat_id）
-    user_id     TEXT,
-    chat_type   TEXT DEFAULT 'dm',
+    session_key TEXT PRIMARY KEY,  -- agent:main:{ns}:dm:{conv}，唯一对话身份
+    session_id  TEXT NOT NULL,     -- 内部轮 ID（messages 外键），重置换新
     title       TEXT,
-    origin      TEXT,              -- SessionSource 序列化（重建会话用）
     was_auto_reset INTEGER DEFAULT 0,
     auto_reset_reason TEXT,        -- "idle" / "daily"
     model       TEXT,              -- per-session model override（/model 切换）
+    kind        TEXT DEFAULT 'user',  -- user | cron | delegate | subagent（0077：删 platform/
+                                   -- chat_id/user_id/chat_type/origin 五列，发起方声明 kind）
+    workspace_id TEXT,             -- 会话的工作空间绑定（cwd 单一真相）
     created_at  TEXT,
     updated_at  TEXT
 )
+-- 0077 订正：platform/chat_id 等端点语义列全部删除——被动端点映射归
+-- conv_bindings 表（platform+chat_id+session_key），origin_json 不复存在
 ```
 
 ### messages 表（N 行 = 1 个对话的消息流）
@@ -69,6 +69,8 @@ CREATE TABLE messages (
                                    -- load/转录/truncate 全按它
     created_at TEXT,
     session_key TEXT,              -- 所属会话键——跨轮寻址的唯一依据
+    turn_id   TEXT,                -- 0071：轮标识（trace JOIN 键 + 0082 折叠轮终判定）
+    tool_goal TEXT,                -- 0071：工具调用展示意图（1:1 per call）
     FOREIGN KEY (session_id) REFERENCES sessions(session_id)
 )
 CREATE INDEX idx_messages_session ON messages(session_id)
@@ -80,6 +82,8 @@ CREATE TABLE message_meta (        -- 应用附属（1:1 从属；写一次跟�
     reasoning TEXT,                -- 模型思考留影（assistant 行，仅显示）
     usage TEXT,                    -- 该轮 token 用量 JSON（turn 末 assistant 行）
     attachments TEXT,              -- 用户附件元数据 JSON（user 行）；content 保持原文，
+    deliveries TEXT,               -- 0082：媒体投递记录 JSON 数组（tool 行 of send_image/
+                                   -- send_file：[{kind,path,caption}]）——渲染面专用
                                    -- 模型面向的提示块由 _prepare_api_messages 在 API 边界注入
     approval TEXT,                 -- 审批决议 JSON（过审批门的 tool 行；持久化时从 result
                                    -- JSON 剥离，content 保持纯工具输出；模型不再看到）

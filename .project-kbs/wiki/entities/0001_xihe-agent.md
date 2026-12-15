@@ -12,7 +12,7 @@ tags:
   - gateway
 status: active
 created: 2026-07-01
-updated: 2026-09-14
+updated: 2026-12-15
 related_pages:
   - wiki/changes/0019_kbs-feature.md
   - wiki/concepts/0023_multi-instance-config.md
@@ -54,9 +54,9 @@ sources:
 ## 核心架构
 
 - **工具注册表 + 工具集**（`src/core/toolsets.py`）: 每个 `src/tools/*.py` 在 import 时向 `registry` 注册；`XiheAgent` 按 `enabled_toolsets` 过滤暴露的 schema。新增工具必须**同时**注册并加入 toolset，缺一则对 agent 不可见。`check_fn` 是可用性门控（如 Playwright 不可导入时，所有 `browser_*` 工具消失）。
-- **Agent 循环**（`src/core/agent/agent.py`）: 标准 OpenAI 工具调用循环。只读工具并发（ThreadPoolExecutor）、写工具串行；每轮写回 SQLite；崩溃恢复（`_repair_dangling_tool_calls` / `_inject_recovery_hint`，不可剥离）；预算压力提示（70%/90%）；`ContextCompressor` 超阈值压缩；可中断。
-- **三种模式共享同一 agent 核心**: CLI 用单个长生命周期 `XiheAgent`；网关（`src/gateway/bot.py`）与 serve（`src/serve/`）每条入站消息构造**全新** `XiheAgent`（廉价），`SharedContext`（`src/core/context.py`，`bootstrap_process()` 显式做进程级编排）持有昂贵对象（共享 OpenAI client、SQLite conn、`AuxiliaryClient`、`ContextCompressor`）。平台适配器在 `src/gateway/platforms/`（`WeComAdapter` / 飞书）。`/` 开头是斜杠命令（`src/gateway/commands.py`），图片入站先经视觉预描述（无视觉模型时提示走 `image_ocr`，不自动跑）。
-- **会话**（`src/core/session.py`）: SQLite，`SessionSource`（平台 + chat_id + 用户）→ 确定性 key（如 `agent:main:{platform}:dm:{chat_id}`）；会话 key 也是 cron / 取消单元。
+- **Agent 循环**（`src/core/agent/agent.py`）: 标准 OpenAI 工具调用循环。全并行 Wave（0075：单池 8 worker，批内独立性归提示词契约，内容危险性归审批门）；每轮写回 SQLite；崩溃恢复（`_repair_dangling_tool_calls` / `_inject_recovery_hint`，不可剥离）；预算压力提示（70%/90%）；`ContextCompressor` 超阈值压缩；可中断。
+- **hub-and-spoke 三形态**（2026-12-15 订正，0080 后）: **serve 是唯一 hub**（agent 核心/会话/投递归口 `src/serve/`，`bootstrap_process()` 进程级编排，每回合构造薄 `XiheAgent`）；**CLI 纯客户端**（`src/gateway/cli/`，无嵌入式 agent 回退——"The CLI owns no kernel"，缺 serve 即拉起）；**gateway = 桥进程**（`src/gateway/bridge.py` + wecom/feishu 桥，协议翻译，serve 重启不掉平台线）。平台适配器在 `src/gateway/platforms/`（`WeComAdapter` / 飞书）。`/` 斜杠命令执行在 `src/serve/commands.py`（桥/CLI 转发 `POST /command`），图片入站先经视觉预描述（无视觉模型时提示走 `image_ocr`，不自动跑）。
+- **会话**（`src/core/session/` 包，0073 拆包）: SQLite，session_key 是唯一对话身份（POST /convs 统一签发）；被动端点映射归 conv_bindings 表；会话 key 也是 cron / 取消单元。
 - **配置单源**（`src/core/config.py`，2026-08-13 起）: 全部配置与凭据在**一个** config.yaml——`--config <path>` 指定的实例文件（import 时 peek `sys.argv`）或默认 `~/.xihe-agent/config.yaml`；值为字面量，**无 `.env`、无环境变量覆盖、无 `${VAR}` 展开**（旧「项目>用户>`.env`」分层已废）。数据根优先级：`~/.xihe-agent` < `AGENT_HOME` env < `--config` 文件的 `agent_home`（例外：`agent_home` 定位器本身支持 `${VAR}` 展开、相对路径按仓库根解析）。`xihe --config x.yaml` 选实例见 [[0023_multi-instance-config]]（其优先级链描述为单源化前形态）。
 - **辅助 LLM 客户端**（`src/core/agent/auxiliary_client.py`）: 工具内 LLM 调用（视觉分析、上下文压缩、标题生成）专用，区别于主模型。视觉 / 图像工具走这里。
 - **技能**: 一个目录 `SKILL.md`（frontmatter: `name`/`description`）+ 可选 `scripts/`；bundled 在 `src/skills/`，用户技能在 `~/.xihe-agent/skills/`；由 `src/tools/skill_manager_tool.py` / `src/tools/skills_tool.py` 管理。

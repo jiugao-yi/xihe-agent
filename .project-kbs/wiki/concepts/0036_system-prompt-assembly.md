@@ -14,7 +14,7 @@ tags:
   - prompt
 status: active
 created: 2026-08-19
-updated: 2026-09-14
+updated: 2026-12-15
 related_pages:
   - wiki/concepts/0034_three-layer-agent-roster.md
   - wiki/concepts/0032_specialist-agents.md
@@ -25,6 +25,8 @@ related_pages:
 ---
 
 # 系统提示词装载与三层 Agent prompt 差异
+
+> **⚠️ platform 层已删除（2026-12-14 订正）**：0077 内核平台无关改造删除了 `_platform_prompt` 层与 `PLATFORM_PROMPTS` 表——平台差异的实现面在接入层（桥的截断/翻译/渲染、工具 check_fn 的 adapter gating），提示词不注入平台身份。本文 platform 层相关段落为历史记录。
 
 ## 摘要
 
@@ -44,7 +46,7 @@ related_pages:
 
 ```
 XiheAgent.chat()  (每轮)
-  └─ _build_system_prompt(platform, session_key)
+  └─ _build_system_prompt(session_key)
        ├─ available_tools = registry.get_schemas(toolsets=enabled ∪ expansion, subagent=is_subagent) 的工具名集合
        ├─ 主 agent 专属：kbs_preamble（kbs.enabled）+ agent_roster（有任一 run_*_agent 在面——bundled 专家不受 specialists.enabled 闸控，按 available_tools 过滤）
        └─ build_system_prompt(...)          ← core/agent/prompts.py
@@ -69,7 +71,6 @@ XiheAgent.chat()  (每轮)
 |---|---|---|---|
 | Identity | `_identity` | 身份 | `identity_override` > SOUL.md > `AGENT_IDENTITY` |
 | | kbs_preamble | kbs 协议前导（`kbs_protocol.md`，`<root>` 实时替换） | 仅主 agent 且 `kbs.enabled`（[[0019]]） |
-| | `_platform_prompt` | 平台适配（wecom 4000 字限/禁 markdown 等） | platform 命中 `PLATFORM_PROMPTS`（cli/wecom/feishu/telegram/discord；专家="agent"、delegate 不适用 → 无） |
 | Discipline | `_tool_use` | Tool-Use Enforcement + mandatory-tool-use 清单 | `ctx.tools` 非空；清单行各自按工具（terminal→时间/系统状态/git 等） |
 | | `_behavior_rules` | Behavior Rules 1-4 | 恒注入（空工具骨架也有）；第 5/6 条分别条件于 model_info/request_tools 在面 |
 | Tool guidance | `_memory_guidance` | Memory 节（读/写两行合并单头） | memory 或 memory_manage 在面 |
@@ -92,7 +93,6 @@ XiheAgent.chat()  (每轮)
 
 唯一拿到**全部**层组的层。独有四样：
 
-- **platform 层**：入口平台决定（cli/wecom/feishu/…）。
 - **kbs preamble**：`kbs.enabled` 时整篇精简协议进 prompt（`load_kbs_preamble` 每次现读 `kbs_protocol.md`——**改 .md 无需重启**）。
 - **roster 层**：列出各实际可调的 `run_<slug>_agent` + 路由阶梯，且按 `available_tools` 过滤——花名册永不宣传该 agent 调不到的专家（bundled 专家不受 `specialists.enabled` 闸控，闸关时花名册仍列 bundled）。
 - **记忆快照**：每轮在 `chat()` 的 **API 边界**把召回记忆 append 到 system message（`<memory-context>` 块），**不进 prompt 文本、不落库**——落库的 user message 必须是用户字面输入，且 prompt 文本保持稳定利于前缀缓存。
@@ -106,7 +106,6 @@ XiheAgent.chat()  (每轮)
 | 维度 | 值 |
 |---|---|
 | identity | `identity_override` = yaml `persona`；若其名单全量或含 memory_manage，再追加一行 `agent:<slug>:` 记忆命名空间前缀要求 |
-| platform | SessionSource platform=`"agent"` → 不在 `PLATFORM_PROMPTS` → **无平台层**（专家不直接面向用户） |
 | kbs | 无 preamble（is_subagent gate）；改拿 `kbs_read_note=True` → 若 kbs_search 在面注入 3 行读纪律（候选≠结论） |
 | roster 层 | 无（专家不能再派专家） |
 | 工具指导层 | **照常注入，按专家自己的工具面裁剪**——这是与 delegate 的本质区别：itsm 专家有 terminal 就有编码纪律，claude 专家只有 external_agent 指导 |
@@ -130,7 +129,7 @@ Complete this task using the tools available to you. …
 （回复以摘要形式返回父 agent）
 ```
 
-由此 delegate **没有**：platform 层、kbs 任何层、roster、Tool-Use Enforcement、Behavior Rules、全部工具指导、技能索引、项目上下文、cwd 层、记忆快照。工具面 = `(base ∪ 参数 toolsets 或 DELEGATE_DEFAULT_TOOLSETS) − subagent_blocked`；默认名单 `files/terminal/dev_tool/http/web/media` **故意不含 memory_manage**（durable facts 走父 agent；读仍经 base 到达）。
+由此 delegate **没有**：kbs 任何层、roster、Tool-Use Enforcement、Behavior Rules、全部工具指导、技能索引、项目上下文、cwd 层、记忆快照。工具面 = `(base ∪ 参数 toolsets 或 DELEGATE_DEFAULT_TOOLSETS) − subagent_blocked`；默认名单 `files/terminal/dev_tool/http/web/media` **故意不含 memory_manage**（durable facts 走父 agent；读仍经 base 到达）。
 
 **设计动机**：delegate 是一次性窄任务执行器，父 agent 已持有全部指导与上下文，任务卡 + 工具 schema 足够；专家是常驻领域专家，需要与自身工具面匹配的完整纪律（[[0032]] 的对照）。
 
