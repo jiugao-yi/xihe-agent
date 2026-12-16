@@ -7,7 +7,6 @@ from functools import wraps
 
 from aiohttp import web
 
-# --- UTF-8 JSON: preserve non-ASCII in serve responses --------------------
 # aiohttp's json_response / WebSocketResponse.send_json default to
 # json.dumps(ensure_ascii=True), which escapes Chinese as \u4e2d\u6587.
 # Both accept a `dumps` kwarg, so we inject ensure_ascii=False here —

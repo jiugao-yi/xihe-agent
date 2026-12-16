@@ -908,7 +908,8 @@ export const useStore = create<DesktopState>()((set, get) => {
             ...m,
             attachments: [
               ...(m.attachments ?? []),
-              { name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path },
+              { name: e.path?.split(/[\\/]/).pop() ?? '', path: e.path,
+                desc: e.caption || undefined },
             ],
           }
         })

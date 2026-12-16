@@ -646,8 +646,6 @@ def _send_card_to_chat(target: dict, spec: dict) -> bool:
             logger.error("Card delivery to %s:%s failed: %s", platform,
                          chat_id, e)
             return False
-        logger.error("Card delivery to %s:%s failed: %s", platform, chat_id, e)
-        return False
 
 
 # Deliver specs route by registry names — anything else (the docs placeholder

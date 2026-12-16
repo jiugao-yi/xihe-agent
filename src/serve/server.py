@@ -101,6 +101,12 @@ class ServeApp(SystemMixin, AdminMixin, BrowserMixin, ChatMixin,
         self._event_rings: dict = {}
         self._ring_touch: dict = {}
         self._seq_lock = __import__('threading').Lock()
+        # Every live desktop WS (app-level, one per client — all conversations
+        # multiplex over it). Notification-type push events (cron_result /
+        # assistant_push) also land here so a sidebar-listed but unopened
+        # conversation still reaches its user; per-key turn streams route via
+        # the subscriber groups above.
+        self._app_sockets: set = set()
         # Capabilities cached per registry version — /health is polled every
         # few seconds, and background MCP discovery registers tools after the
         # port opens, so a compute-once cache would permanently miss "mcp".

@@ -25,6 +25,13 @@ DB = r"C:\Users\zzmao\.xihe-agent\sessions\sessions.db"
 def main() -> int:
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
+    # Pre-0082 databases lack the deliveries column (the batch only shipped
+    # the CREATE TABLE DDL for fresh installs) — add it first, idempotent.
+    cols = [r[1] for r in c.execute("PRAGMA table_info(message_meta)")]
+    if "deliveries" not in cols:
+        c.execute("ALTER TABLE message_meta ADD COLUMN deliveries TEXT")
+        c.commit()
+        print("added column: deliveries")
     rows = c.execute(
         "SELECT m.id, m.session_key, m.turn_id, m.content, mt.attachments "
         "FROM messages m JOIN message_meta mt ON mt.message_id = m.id "

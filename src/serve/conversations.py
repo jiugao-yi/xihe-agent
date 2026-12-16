@@ -151,8 +151,12 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
                 merged = cur.get("attachments") or []
                 # name = path tail — the desktop bubble renders the filename
                 # (same shape as the live assistant_push payload).
-                recs = [dict(rec, name=(rec.get("path") or "").replace("\\", "/").split("/")[-1])
+                recs = [dict(rec,
+                             name=(rec.get("path") or "").replace("\\", "/").split("/")[-1],
+                             desc=rec.get("caption") or None)
                         for rec in m["deliveries"]]
+                for r in recs:
+                    r.pop("caption", None)
                 cur["attachments"] = merged + recs
             continue
         if role == "user":

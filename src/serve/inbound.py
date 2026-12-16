@@ -12,30 +12,66 @@ channel ignores these event types (its platform delivery rides the
 deliver-frame path), so no double-push.
 """
 
+import asyncio
 import logging
+
+from core.session import message_store, session_store
 
 logger = logging.getLogger(__name__)
 
 
+def _persist_text(session_key: str, message: str) -> bool:
+    entry = session_store.get_entry(str(session_key))
+    if entry is None:
+        return False  # unknown conversation — nothing to land on
+    message_store.append_message(entry.session_id, "assistant", message)
+    return True
+
+
 async def broadcast_text(app, session_key: str, text: str) -> None:
-    """Best-effort live refresh — rides the turn-event fanout (per-key
-    subscribers, seq'd, replay-ring backed): a desktop client that re-attaches
-    after a disconnect gets the pushed event replayed like any other event.
-    Durable truth for cron results is cron/output/ (per-job markdown files);
-    the conversation bubble is a courtesy copy."""
-    await app._fanout(str(session_key), {
-        "type": "cron_result", "session_key": str(session_key),
-        "text": text,
-    })
+    """Live cron-result notification — fanout (subscribed streams, replay
+    ring) PLUS every app-level WS: a conversation listed in the sidebar but
+    never opened this session has no subscriber, yet the user still needs
+    the completion notification. Persistence (land_text) is the durable
+    contract; this is the live surface."""
+    ev = {"type": "cron_result", "session_key": str(session_key),
+          "text": text}
+    await app._fanout(str(session_key), ev)
+    await _notify_all_apps(app, ev)
 
 
 async def broadcast_attachment(app, session_key: str, kind: str, path: str,
                                caption: str) -> None:
-    await app._fanout(str(session_key), {
-        "type": "assistant_push", "session_key": str(session_key),
-        "kind": kind, "path": str(path),
-        "caption": caption or "",
-    })
+    ev = {"type": "assistant_push", "session_key": str(session_key),
+          "kind": kind, "path": str(path),
+          "caption": caption or ""}
+    await app._fanout(str(session_key), ev)
+    await _notify_all_apps(app, ev)
+
+
+async def _notify_all_apps(app, ev: dict) -> None:
+    """App-level delivery for notification-type events: every connected
+    desktop client (they multiplex all conversations on one socket) gets a
+    copy even without a subscription for this key. The desktop's replay
+    guards dedupe the subscriber+app overlap for reconnects."""
+    for ws in list(getattr(app, "_app_sockets", set())):
+        await app._safe_send(ws, dict(ev))
+
+
+async def land_text(app, session_key: str, message: str,
+                    turn_id: str = "") -> bool:
+    """persist + broadcast for cron text results. The row lands in the
+    conversation (messages = user/agent stream — a cron result is the job's
+    REPLY to the user, same standing as an agent reply), then the live event
+    rides the fanout. (0082 review finding: broadcast-only + replay guard
+    made disconnected clients lose the result entirely.)"""
+    loop = asyncio.get_running_loop()
+    ok = await loop.run_in_executor(
+        None, _persist_text, str(session_key), message)
+    if not ok:
+        return False
+    await broadcast_text(app, session_key, message)
+    return True
 
 
 async def land_attachment(app, session_key: str, kind: str, path: str,

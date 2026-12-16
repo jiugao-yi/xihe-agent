@@ -151,6 +151,7 @@ class TurnEngineMixin:
             "model": self.config.get("model"),
             "capabilities": self.capabilities(),
         })
+        self._app_sockets.add(ws)
         try:
             started_convs = await _serve_ws_router(self, ws)
         finally:
@@ -161,6 +162,7 @@ class TurnEngineMixin:
             # resumes streaming if the client re-attaches. Only interrupt
             # turns nobody re-attached to within the grace window.
             self._drop_subscriber(ws)
+            self._app_sockets.discard(ws)
             # Turns nobody is watching any more get the grace interrupt:
             # the judgment is "no subscriber for the conversation", not
             # "the primary socket died" — another endpoint still viewing

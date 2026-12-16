@@ -34,8 +34,11 @@ class DeliveryChannel:
     ``turn_id`` rides every send signature — injected by the delivery layer
     (session_ctx) so hub-native persistence can attribute pushed rows to
     the calling turn; protocol-translator channels (bridge) forward or drop
-    it, persistence channels land it. Subclasses stay pure translators of
-    their face: no storage imports, no row shapes."""
+    it, persistence channels land it. ``send_card`` is deliberately NOT on
+    the base: scheduler's capability probe is hasattr-based, a base default
+    would make every channel claim card support it doesn't have.
+    Subclasses stay pure translators of their face: no storage imports,
+    no row shapes."""
 
     supports_media = False
 
@@ -48,8 +51,6 @@ class DeliveryChannel:
     async def send_document(self, chat_id, file_path, caption=None, **kw) -> bool:
         raise NotImplementedError
 
-    async def send_card(self, chat_id, card) -> bool:
-        return False  # one-way-only face by default
 
 
 class DesktopChannel(DeliveryChannel):
@@ -72,12 +73,15 @@ class DesktopChannel(DeliveryChannel):
 
     async def send(self, conv_id: str, message: str,
                    turn_id: "str | None" = None) -> bool:
-        # cron text result: broadcast-only. Durable truth is cron/output/
-        # (per-job markdown); the conversation bubble is a courtesy copy —
-        # no row is written (messages = user/agent conversation stream).
+        # cron text result: persist + broadcast. The result row must land in
+        # the conversation (cron/output holds the raw file, but the user reads
+        # the chat) — a disconnected client's replay then finds the row in
+        # history; live clients get the fanout event. (0082 review: dropping
+        # persistence made replayed events the only copy, and the replay
+        # guard ate those too.)
         from serve import inbound
-        await inbound.broadcast_text(self._app, str(conv_id), message)
-        return True
+        return await inbound.land_text(self._app, str(conv_id), message,
+                                       turn_id=turn_id or "")
 
     async def send_image(self, conv_id: str, image_path: str,
                          caption: "str | None" = None,

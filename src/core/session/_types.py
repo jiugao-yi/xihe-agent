@@ -252,7 +252,13 @@ def _strip_delivery(content: str) -> "tuple[str, list | None] | None":
         return None
     rec = data.pop("_delivery", None)
     if not isinstance(rec, dict) or not rec.get("path"):
-        return None
+        # Malformed record: still STRIP the key — leaving it in content would
+        # replay the internal key to the model on every later turn (the leak
+        # this whole pipeline exists to prevent). Log and return no records.
+        import logging
+        logging.getLogger(__name__).warning(
+            "_strip_delivery: malformed _delivery record dropped: %r", rec)
+        return json.dumps(data, ensure_ascii=False), None
     cleaned = json.dumps(data, ensure_ascii=False)
     return cleaned, [{"kind": rec.get("kind") or "file",
                       "path": rec["path"],
