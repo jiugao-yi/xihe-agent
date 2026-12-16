@@ -40,7 +40,9 @@ cp "$ROOT/config.example.yaml" "$ROOT/desktop/resources/config.example.yaml"
 echo "[3/4] electron-vite 构建 renderer/main/preload"
 cd desktop
 if [ ! -d node_modules ]; then
-  npm install
+  # --legacy-peer-deps: vitest 4 声明要 vite >=6，而本项目锁 vite 5；
+  # 全新环境（CI）下 npm 10 的 peer 解析会崩在 "Cannot read properties of null (reading 'edgesOut')"。
+  npm install --legacy-peer-deps --no-audit --no-fund
 fi
 npm run build
 
