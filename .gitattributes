@@ -1,0 +1,20 @@
+# Line-ending policy: the repo stores LF; checkout converts per-OS only for
+# files Windows tooling genuinely requires CRLF. Prevents the "archive on
+# Windows → wholesale CRLF flip on next commit" diff noise (0082 lesson).
+* text=auto eol=lf
+
+# Windows-native script formats keep CRLF (PowerShell 5 chokes on LF in
+# some edge cases; .bat/.cmd parsers are CRLF-only).
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary — never normalize.
+*.png binary
+*.jpg binary
+*.ico binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.woff binary
+*.woff2 binary
