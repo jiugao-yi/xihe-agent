@@ -11,6 +11,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from core.support.packaging import pip_hint
+
 # (importable module name, what breaks without it)
 OPTIONAL_DEPS = [
     ("playwright", "浏览器工具 (browser_*)"),
@@ -198,7 +200,8 @@ def capability_matrix(config: dict, toolsets: list | None,
     if browser_on:
         browser = cap(True)
     elif not _module_available("playwright"):
-        browser = cap(False, "未安装 playwright：pip install playwright（浏览器走系统 Chrome/Edge）")
+        browser = cap(False, "未安装 playwright（浏览器可走系统 Chrome/Edge）："
+                            + pip_hint("playwright", extra="playwright install chromium"))
     elif roster_lacks("web"):
         browser = cap(False, "toolsets 未包含 web")
     else:

@@ -24,6 +24,7 @@ from typing import Optional
 from tools import registry, tool_error, tool_result
 from core.services import term_tap as _ssh_tap
 from core.services.term_tap import is_session_alive as _is_alive
+from core.support.packaging import pip_hint
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +175,7 @@ def _cleanup_dead(key: str):
 def _ssh_connect(args: dict, **kw) -> str:
     paramiko = _get_paramiko()
     if paramiko is None:
-        return tool_error("paramiko not installed. pip install paramiko")
+        return tool_error("paramiko not installed. " + pip_hint("paramiko"))
 
     name = args.get("name", "").strip()
     host = args.get("host", "").strip()

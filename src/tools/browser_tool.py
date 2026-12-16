@@ -48,6 +48,7 @@ from pathlib import Path
 from tools import registry, tool_error, tool_result
 from core.support.browser_env import PLAYWRIGHT_OK as _PW_OK
 from core.support.browser_env import find_system_chrome as _find_system_chrome
+from core.support.packaging import pip_hint
 from core.support.interrupt import is_interrupted
 
 logger = logging.getLogger(__name__)
@@ -764,7 +765,8 @@ def _browser_navigate(args: dict, **kw) -> str:
 
     def _nav():
         if not _ensure_browser():
-            return tool_error("No browser available. Install playwright: pip install playwright && playwright install chromium")
+            return tool_error("No browser available. "
+                              + pip_hint("playwright", extra="playwright install chromium"))
         try:
             _page.goto(url, timeout=15000, wait_until="domcontentloaded")
             final_url = _page.url

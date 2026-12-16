@@ -17,6 +17,7 @@ import logging
 import time
 
 from core.support.url_guard import is_blocked_url as _is_blocked_url
+from core.support.packaging import pip_hint
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ def _try_json(text: str):
 
 def _http(args: dict, **kw) -> str:
     if not _HTTPX_OK:
-        return tool_error("httpx not installed. pip install httpx to use the http tool.")
+        return tool_error("httpx not installed. " + pip_hint("httpx"))
 
     method = (args.get("method") or "GET").strip().upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):

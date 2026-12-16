@@ -6,6 +6,9 @@
 #
 # 打包边界与 build-cli.sh 一致：排除 paddleocr/paddlepaddle（可选 OCR），
 # playwright 驱动随包，浏览器二进制需 `playwright install chromium` 安装。
+#
+# 单包策略与 build-cli.sh 一致：产物同时含客户端与服务端（ensure_serve 缺位拉起），
+# 不拆瘦包；打包态由 core/support/packaging.py 的 is_frozen() 识别。
 param()
 
 $ErrorActionPreference = "Stop"

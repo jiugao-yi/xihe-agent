@@ -44,6 +44,7 @@ from urllib.parse import urlparse
 import httpx
 
 from tools import registry, tool_error, tool_result
+from core.support.packaging import pip_hint
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +346,7 @@ def _ocr(args: dict, **kw) -> str:
     if not _check_ocr():
         return tool_error(
             "OCR not available — paddleocr is not installed",
-            hint="pip install paddleocr paddlepaddle",
+            hint=pip_hint("paddleocr paddlepaddle"),
         )
 
     tmp_path: Optional[str] = None

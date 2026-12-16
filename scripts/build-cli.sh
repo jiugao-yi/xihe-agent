@@ -10,6 +10,14 @@
 #   * 排除 paddleocr / paddlepaddle（可选离线 OCR，懒加载 + 模型文件数 GB，
 #     需要时以 pip 单独安装即可，不影响基础包）；playwright 驱动随包打包，
 #     浏览器二进制需在目标机执行 `playwright install chromium` 安装。
+#
+# 单包策略（刻意为之，勿拆成瘦 CLI + fat serve）：
+#   同一份产物同时承担客户端与服务端——gateway/cli/client.py 探不到 endpoint 时会
+#   ensure_serve() 就地拉起 serve，所以"能当客户端"的二进制必须内含 serve 运行时
+#   （playwright 驱动约 160MB 由此而来）。拆包要改掉这条缺位拉起语义，还要维护两套
+#   产物与 CI，换来的只是约 80MB 体积，不值当。
+#   打包态由 core/support/packaging.py 的 is_frozen() 识别，用于把"pip install ..."
+#   这类在二进制内无效的提示改成源码安装指引。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
