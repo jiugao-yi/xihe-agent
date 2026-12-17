@@ -115,7 +115,7 @@ class MockChatClient:
     """``openai.OpenAI`` stand-in driven by a mock script file.
 
     Scenarios live ONLY in the ``mock.script_file`` YAML (repo
-    ``src/mock/mock-script.yaml`` is the reference copy — copy or point at
+    ``mock/mock-script.yaml`` is the reference copy — copy or point at
     it). ``scenarios`` match the *last user message* of each turn (substring,
     or regex with ``regex: true``; empty/absent match = catch-all, used only
     when nothing else matched). Within a turn the script advances one step

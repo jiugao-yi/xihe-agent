@@ -287,7 +287,7 @@ mock:
   # 剧本统一走 script_file（config 不再内联 scenarios）。相对路径基于
   # agent_home，按文件 mtime 热加载（改剧本免重启）。参考剧本（含全部场景
   # 示范：并行多工具/顺序多步/委派/专家代理/澄清/审批/表格/画图+投递/OCR）
-  # 在仓库 src/mock/mock-script.yaml——拷到 agent_home 或直接指过去。
+  # 在仓库 mock/mock-script.yaml——拷到 agent_home 或直接指过去。
   # script_file: mock-script.yaml
   stream_chunks: 3     # 流式 content/thought 拆成的 delta 块数
   stream_delay_ms: 0   # 相邻 delta 的停顿毫秒数——设 30~50 桌面渐进渲染才可感知

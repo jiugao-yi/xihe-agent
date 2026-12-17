@@ -172,5 +172,5 @@ scenarios:
       - reasoning: "调用 OCR 工具识别图片中的文字。"
         tool_calls:
           - name: image_ocr
-            arguments: {image: "E:/xihe-agent/src/mock/mock_ocr.png"}
+            arguments: {image: "REPO_ROOT/mock/mock_ocr.png 的绝对路径（本仓为 E:/xihe-agent/mock/mock_ocr.png）"}
       - content: "识别完成：{tool_result}"

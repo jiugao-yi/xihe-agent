@@ -28,7 +28,7 @@ related_pages:
 ## 剧本单一来源（2026-12-16 定）
 
 - **scenarios 只在剧本文件**——config 内联 `scenarios` 键已删除（用户拍板统一走文件）。`mock.script_file` 相对路径基于 agent_home，mtime 热加载（serve 运行中改剧本免重启）。
-- **参考剧本 = 仓库 `src/mock/mock-script.yaml`**（含场景示范：并行多工具/顺序多步/委派/专家代理/澄清/审批/表格/画图+投递链/OCR，`mock_ocr.png` 同目录）。部署时拷到 agent_home 或 config 直接指仓库路径。
+- **参考剧本 = 仓库 `mock/mock-script.yaml`**（含场景示范：并行多工具/顺序多步/委派/专家代理/澄清/审批/表格/画图+投递链/OCR，`mock_ocr.png` 同目录）。部署时拷到 agent_home 或 config 直接指仓库路径。
 
 ## 剧本语义（契约要点）
 
