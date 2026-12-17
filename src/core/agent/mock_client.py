@@ -112,22 +112,22 @@ def _resolve_refs_in(value, resolver, msgs):
 
 
 class MockChatClient:
-    """``openai.OpenAI`` stand-in driven by the ``mock:`` config section.
+    """``openai.OpenAI`` stand-in driven by a mock script file.
 
-    ``scenarios`` match the *last user message* of each turn (substring, or
-    regex with ``regex: true``; empty/absent match = catch-all, used only when
-    nothing else matched). Within a turn the script advances one step per
-    call — the cursor is the count of assistant messages appended since the
-    last user message. Past the script, or with no match: reactive fallback
-    (summarize the last tool result, or echo the user message) and finish.
+    Scenarios live ONLY in the ``mock.script_file`` YAML (repo
+    ``src/mock/mock-script.yaml`` is the reference copy — copy or point at
+    it). ``scenarios`` match the *last user message* of each turn (substring,
+    or regex with ``regex: true``; empty/absent match = catch-all, used only
+    when nothing else matched). Within a turn the script advances one step
+    per call — the cursor is the count of assistant messages appended since
+    the last user message. Past the script, or with no match: reactive
+    fallback (summarize the last tool result, or echo the user message) and
+    finish.
     """
 
     def __init__(self, config: dict | None):
         mock = ((config or {}).get("mock") or {})
-        self._inline = _normalize_scenarios(mock.get("scenarios"), "mock.scenarios")
         self._script_file = str(mock.get("script_file") or "")
-        if self._inline and self._script_file:
-            logger.warning("mock: both scenarios and script_file set — script_file wins")
         self._stream_chunks = max(1, _int_or(mock.get("stream_chunks"), 3, "stream_chunks"))
         self._stream_delay_ms = max(0, _int_or(mock.get("stream_delay_ms"), 0, "stream_delay_ms"))
         self._ttft_delay_ms = max(0, _int_or(mock.get("ttft_delay_ms"), 0, "ttft_delay_ms"))
@@ -152,9 +152,7 @@ class MockChatClient:
     # ------------------------------------------------------------------ scripts
 
     def _scenarios(self) -> list[dict]:
-        if self._script_file:
-            return self._load_script_file()
-        return self._inline
+        return self._load_script_file() if self._script_file else []
 
     def _load_script_file(self) -> list[dict]:
         path = Path(self._script_file).expanduser()

@@ -1,0 +1,176 @@
+# xihe LLM mock 剧本 — core/agent/mock_client.py 消费
+# 启用：config.yaml 里 mock.enabled: true + mock.script_file: <本文件的路径>
+# 按 mtime 热加载：serve/gateway 运行中改本文件免重启。
+# match 对每轮最后一条用户消息做子串匹配（regex: true 时按正则）；
+# 空 match = catch-all，仅当其他场景都没命中时使用。
+scenarios:
+
+  # ── 1. 单轮并行多工具（一个 tool_calls 列表发多个 → Wave 同批派发）────
+  - match: "并行写"
+    turns:
+      - reasoning: "用户要并行验证。三个操作互不依赖：两个写、一个读——同批发给 Wave 派发。"
+        tool_calls:
+          - name: write_file
+            arguments: {path: "mock-a.txt", content: "from A"}
+          - name: write_file
+            arguments: {path: "mock-b.txt", content: "from B"}
+          - name: read_file
+            arguments: {path: "mock-a.txt"}
+      - reasoning: "等全部结果归位后汇总。"
+        content: "三个并行调用完成：{tool_result}"
+
+  # ── 2. 顺序多步（每 turn 一步，游标依次推进；耗尽后走自动兜底收尾）────
+  # write_file 有 read-before-edit 守卫：目标文件已存在时必须先读后写——
+  # 每次写入前先 read_file（文件不存在时 read 报错无碍，守卫照样满足），
+  # 剧本才能反复重跑。
+  - match: "建多步"
+    turns:
+      - reasoning: "第一步：先读目标文件（满足写前读守卫），然后写入。"
+        tool_calls: [{name: read_file, arguments: {path: "mock-1.txt"}}]
+      - tool_calls: [{name: write_file, arguments: {path: "mock-1.txt", content: "one"}}]
+      - reasoning: "第二步：再读再写第二个文件。"
+        tool_calls: [{name: read_file, arguments: {path: "mock-2.txt"}}]
+      - tool_calls: [{name: write_file, arguments: {path: "mock-2.txt", content: "two"}}]
+      - content: "两步完成。{tool_result}"
+
+  # ── 3. 委派子代理（delegate_sub_agent，tasks 1-3 个，同批并行）────
+  - match: "委派调研"
+    turns:
+      - tool_calls:
+          - name: delegate_sub_agent
+            arguments:
+              tasks:
+                - goal: "调研 tests 目录的分层测试策略"
+                  context: "项目根在当前工作目录"
+                - goal: "列出根目录的 yaml 文件"
+      - content: "两个子代理返回：{tool_result}"
+
+  # ── 3b. 上面第 1 个子代理的剧本（match = goal 文本子串；子代理也是 mock）────
+  - match: "分层测试策略"
+    turns:
+      - content: "结论：L0 纯函数 / L1 工具桩 / L2 FakeChatClient 驱动。"
+  # 第 2 个子代理不配剧本 → 走 catch-all echo，一轮即返
+
+  # ── 4. 专家代理（run_<slug>_agent(goal, context)）────
+  - match: "让 coder 写"
+    regex: true
+    turns:
+      - tool_calls:
+          - name: run_coder_agent
+            arguments:
+              goal: "新建 mock-demo.py，内容为打印 hello"
+              context: "写到当前工作目录"
+      - content: "coder 完成：{tool_result}"
+
+  # ── 5. mid-turn 澄清（clarify 走真交互面：桌面卡片 / 企微投票卡 / CLI 文本）────
+  - match: "问一下我"
+    turns:
+      - tool_calls:
+          - name: clarify
+            arguments:
+              question: "用哪种方案？"
+              options: ["方案A", "方案B"]
+      - content: "你的选择：{tool_result}"
+
+  # ── 6. 审批流（写文件触发 danger 审批 → y/n/a 裁决走真审批门）────
+  - match: "审批"
+    turns:
+      - tool_calls:
+          - name: write_file
+            arguments: {path: "needs-approval.txt", content: "x"}
+      - content: "写入完成：{tool_result}"
+
+  # ── 7. catch-all 兜底（其余所有消息/子代理都落到这里，保证有应答）────
+  # 注意：reasoning 不能单独成步——loop 只把 content/tool_calls 当可执行
+  # 输出，reasoning-only 步会触发空响应 nudge（nudge 是 user 消息，游标
+  # 归零 → 同一步无限重发 → "连续空响应"终局）。think + answer 合并一步。
+  - match: ""
+    turns:
+      - reasoning: "用户输入：{user_message}，未命中剧本，返回兜底数据。"
+        content: "[mock] 已收到：{user_message}"
+
+  # ── 8. excel 表格（office: excel_write，多 sheet + 表头样式 + word 表格块）────
+  - match: "表格"
+    turns:
+      - reasoning: "结构化数据落 xlsx：两个 sheet，一个带表头（冻结首行+加粗），一个明细。"
+        tool_calls:
+          - name: office
+            arguments:
+              action: excel_write
+              path: "mock-report.xlsx"
+              sheets:
+                - name: "汇总"
+                  header: true
+                  rows:
+                    - ["月份", "销量", "环比"]
+                    - ["1月", 120, null]
+                    - ["2月", 150, "25%"]
+                    - ["3月", 180, "20%"]
+                - name: "明细"
+                  rows:
+                    - ["订单号", "客户", "金额"]
+                    - ["A001", "张三", 5000]
+                    - ["A002", "李四", 6800]
+      - reasoning: "表格数据再落一份带表格块的 word 文档，验证 docx 的 table block。"
+        tool_calls:
+          - name: office
+            arguments:
+              action: word_write
+              path: "mock-report.docx"
+              blocks:
+                - {type: heading, text: "月度销售报告", level: 1}
+                - {type: paragraph, text: "以下为本季度汇总数据。"}
+                - type: table
+                  header: true
+                  rows:
+                    - ["月份", "销量"]
+                    - ["1月", 120]
+                    - ["2月", 150]
+                    - ["3月", 180]
+                - {type: bullet, items: ["数据来源：mock 剧本", "仅供演示"]}
+      - content: "xlsx 与 docx 表格均已生成：{tool_result}"
+
+  # ── 9. 图片绘制（image_render：source=data 走 matplotlib 图表 + mermaid 快照）────
+  - match: "画图"
+    turns:
+      # 渲染→投递必须成对紧跟：{tool_result.path} 只能引用"最后一条"工具
+      # 结果，两次渲染连续发生后 bar 的路径已不可达。每张图渲染完立刻
+      # 投递，send 的引用才落在自己的渲染上。
+      - reasoning: "结构化数据画柱状图：三类别对比，带标题与轴标签。"
+        tool_calls:
+          - name: image_render
+            arguments:
+              source: data
+              chart_type: bar
+              title: "季度销量对比"
+              labels: ["Q1", "Q2", "Q3"]
+              series:
+                - {name: "2024", data: [120, 150, 180]}
+                - {name: "2025", data: [135, 170, 210]}
+              x_label: "季度"
+              y_label: "销量（件）"
+      - reasoning: "投递柱状图（引用上一步 bar 渲染的路径；桌面 live 走 assistant_push 挂本轮气泡，重载后从 meta.deliveries 折叠）。"
+        tool_calls:
+          - name: send_image
+            arguments: {image_path: "{tool_result.path}", caption: "季度销量对比"}
+      - reasoning: "再画一张 mermaid 流程图快照，验证内容源渲染路径。"
+        tool_calls:
+          - name: image_render
+            arguments:
+              source: mermaid
+              content: "graph LR\n  A[用户] --> B{mock 剧本}\n  B -->|表格| C[xlsx/docx]\n  B -->|画图| D[PNG]"
+              title: "mock 渲染路径"
+      - reasoning: "投递 mermaid 流程图（引用上一步 mermaid 渲染的路径）。"
+        tool_calls:
+          - name: send_image
+            arguments: {image_path: "{tool_result.path}", caption: "mock 渲染路径"}
+      - content: "两张图已渲染并投递：{tool_result}"
+
+  # ── 10. OCR 识别（image_ocr 走真实 RapidOCR 子进程，识别文本由图片决定）────
+  - match: "识别"
+    turns:
+      - reasoning: "调用 OCR 工具识别图片中的文字。"
+        tool_calls:
+          - name: image_ocr
+            arguments: {image: "E:/xihe-agent/src/mock/mock_ocr.png"}
+      - content: "识别完成：{tool_result}"

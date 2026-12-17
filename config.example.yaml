@@ -284,30 +284,11 @@ trace:
 # 工具时 CLI/桌面会等审批卡（headless 场景自动拒绝）——正是审批流验证路径。
 mock:
   enabled: false
-  # scenarios 与 script_file 二选一，都设时 script_file 胜出。
-  # script_file 相对路径基于 agent_home，按文件 mtime 热加载（改剧本免重启）。
+  # 剧本统一走 script_file（config 不再内联 scenarios）。相对路径基于
+  # agent_home，按文件 mtime 热加载（改剧本免重启）。参考剧本（含全部场景
+  # 示范：并行多工具/顺序多步/委派/专家代理/澄清/审批/表格/画图+投递/OCR）
+  # 在仓库 src/mock/mock-script.yaml——拷到 agent_home 或直接指过去。
   # script_file: mock-script.yaml
-  scenarios:
-    # match 对每轮最后一条用户消息做子串匹配（大小写不敏感；regex: true 时按
-    # 正则）。省略/空 match = 兜底场景，仅当其他场景都没命中时使用。
-    # turns 逐消费步进：每消耗一步追加一条 assistant 行；耗尽后走自动兜底
-    # （工具结果摘要 / 未匹配 echo）并收尾。tool_calls 缺 name 的条目载入即跳过。
-    - match: "创建文件"
-      turns:
-        - tool_calls:
-            - name: write_file
-              arguments: {path: "mock-demo.txt", content: "hello mock"}
-        - content: "已创建文件，工具返回：{tool_result}"
-    - match: "审批"
-      turns:
-        - tool_calls:
-            - name: write_file
-              arguments: {path: "needs-approval.txt", content: "x"}
-        - content: "写入完成"
-    # 占位符：{tool_result} / {user_message}（截 200 字）。arguments 可写 dict
-    # （自动转 JSON）或预序列化字符串（可故意截断以验证参数自愈路径）。
-    # reasoning 字段可选（流式时拆成 thought_delta，桌面思考流验证）。
-    # 空 content 一律转自动兜底（空响应会触发循环的 nudge 重试机器）。
   stream_chunks: 3     # 流式 content/thought 拆成的 delta 块数
   stream_delay_ms: 0   # 相邻 delta 的停顿毫秒数——设 30~50 桌面渐进渲染才可感知
   ttft_delay_ms: 0    # 首个 token 前的延迟（TTFT；与逐 delta 停顿 stream_delay_ms 无关）

@@ -6,6 +6,7 @@
 ## 2026-12-16
 
 - **新增 Insight** [[0083_notify-all-apps-overlap-double-delivery]] — 5b55682（0082 review 收尾）恢复 `_notify_all_apps` app 级通知面未排除订阅者 socket：桌面 `/stream` socket 双属 `_app_sockets`+`_subscribers[key]`，live `assistant_push` 双投 → 同一张图挂两次（刷新后读 meta.deliveries fold 恢复正常）。修法=发送侧差集（通知面只覆盖未订阅客户端，fanout 已精确送达订阅者）；教训：注释声明的守卫必须核实覆盖路径（replay 守卫≠live 守卫）、双通道投递先画两集合的交、live/持久双形态不一致是分诊指纹。同日批次：OCR 后端 PaddleOCR→RapidOCR（打包含 OCR、开箱即用）+ 全部 pip 依赖 check_fn 门控清除 + mermaid 错误对象字符串化修复 + mock 剧本表格/画图/OCR 三场景 + mock 字段引用占位符 `{tool_result.field}`。
+- **新增 Concept** [[0084_llm-mock-mode-script-contract]] — mock 模式与剧本契约集中沉淀：script_file 单一来源（config 内联 scenarios 删除）、参考剧本迁仓库 `src/mock/mock-script.yaml`、占位符三件套语义、接龙成对紧跟约束、三模式注意（gateway 独立端口/desktop 默认配置）。xihe_guide 向导职责与资料源补 mock 指引。
 
 ## 2026-12-15
 

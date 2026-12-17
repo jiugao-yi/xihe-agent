@@ -7,6 +7,10 @@ instance serves every concurrent serve conversation).
 """
 import json
 import os
+import tempfile
+from pathlib import Path
+
+import yaml
 
 from core.agent.mock_client import MockChatClient, mock_enabled
 
@@ -19,7 +23,14 @@ SC = [{"match": "创建",
 
 
 def _client(scenarios=None, **mock_kw):
-    cfg = {"mock": {"enabled": True, "scenarios": scenarios or [], **mock_kw}}
+    """Scenarios go through a script FILE — the config `scenarios` key is
+    gone; script_file is the single source."""
+    f = Path(tempfile.mkdtemp()) / "script.yaml"
+    if scenarios is None:
+        scenarios = []
+    f.write_text(yaml.safe_dump({"scenarios": scenarios}, allow_unicode=True),
+                 encoding="utf-8")
+    cfg = {"mock": {"enabled": True, "script_file": str(f), **mock_kw}}
     return MockChatClient(cfg)
 
 
@@ -274,17 +285,6 @@ def test_malformed_scenarios_skipped_not_raised():
                  {"turns": [{"content": "ok"}]}])
     r = _create(c, _user("hi"))
     assert r.choices[0].message.content == "ok"
-
-
-def test_script_file_wins_over_inline(tmp_path):
-    f = tmp_path / "script.yaml"
-    f.write_text("scenarios:\n"
-                 "  - match: 'a'\n"
-                 "    turns:\n"
-                 "      - content: from-file\n", encoding="utf-8")
-    c = _client([{"match": "a", "turns": [{"content": "from-inline"}]}],
-                script_file=str(f))
-    assert _create(c, _user("aaa")).choices[0].message.content == "from-file"
 
 
 # ------------------------------------------------------------------ injection
