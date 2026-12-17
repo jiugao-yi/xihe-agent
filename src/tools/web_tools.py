@@ -13,19 +13,12 @@ import re
 import socket
 import ipaddress
 from urllib.parse import urlparse
+
+import httpx
+
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
-
-try:
-    import httpx
-    HTTPX_OK = True
-except ImportError:
-    HTTPX_OK = False
-
-
-def _check_web() -> bool:
-    return HTTPX_OK
 
 
 def _web_keys(config: dict | None = None) -> dict:
@@ -51,7 +44,7 @@ def _web_keys(config: dict | None = None) -> dict:
 def _has_search_key() -> bool:
     """web_search needs an external search API key — without one it always
     errors. Don't expose it (and pay its system-prompt tax) if unconfigured."""
-    return HTTPX_OK and bool(_web_keys())
+    return bool(_web_keys())
 
 
 def _has_firecrawl() -> bool:
@@ -59,7 +52,7 @@ def _has_firecrawl() -> bool:
     fallback is SSRF-blocked for internal IPs and unreachable for external on
     an airgapped network). Plus URL fetching is now covered by the `http` tool.
     Hide them unless Firecrawl is configured."""
-    return HTTPX_OK and bool(_web_keys().get("firecrawl"))
+    return bool(_web_keys().get("firecrawl"))
 
 
 # Hostnames that should always be blocked regardless of IP resolution

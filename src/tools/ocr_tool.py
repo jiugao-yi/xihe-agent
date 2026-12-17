@@ -1,40 +1,28 @@
-"""OCR tool — extract text from images via PaddleOCR (paddlepaddle backend).
+"""OCR tool — extract text from images via RapidOCR (onnxruntime backend).
 
 Complements ``vision_analyze``: unlike the vision tool, this one does **not**
-depend on a configured ``vision_model``. It runs OCR locally via PaddleOCR on
-the paddlepaddle backend, so it works whenever ``vision_model`` is empty.
+depend on a configured ``vision_model``. It runs OCR locally via
+rapidocr-onnxruntime, so it works whenever ``vision_model`` is empty.
 
-Why PaddleOCR (paddlepaddle) and not onnxruntime/torch-backed OCR: on this
-machine an enterprise EDR (UniEDRAgent) blocks the DllMain of native
-extensions like onnxruntime/torch, so rapidocr-onnxruntime / PaddleOCR-with-
-torch / easyocr all fail to load. paddlepaddle's DLLs are NOT blocked.
-PaddleOCR 3.x runs purely on paddlepaddle; its paddlex/modelscope deps only
-touch torch lazily, so in a torch-free venv it imports and infers fine.
-
-Offline models: this machine has no internet to modelscope/aistudio, so the
-PP-OCR models must be obtained elsewhere and placed in
-``~/.paddlex/official_models/`` (copy the whole ``~/.paddlex`` from a
-machine that ran PaddleOCR once online). See project memory.
+Why RapidOCR and not PaddleOCR: the engine ships as onnxruntime with the
+PP-OCR onnx models as package data — tens of MB, offline by construction,
+packaged into the desktop installer as a plain dependency (PaddleOCR needs
+paddlepaddle, a GB-scale install that PyInstaller excludes deliberately).
+Note: this machine's EDR (UniEDRAgent) previously blocked onnxruntime's
+DllMain; verified 2025 that onnxruntime 1.19 imports and infers fine.
 
 Use it for text-heavy images — screenshots, chat logs, documents, tables.
 It **cannot** describe photos or interpret charts; for those, configure a
 ``vision_model`` and use ``vision_analyze``.
 
 Design:
-  - Lazy load: paddleocr is imported + the engine is built on first call and
-    cached as a module-level singleton. ``check_fn`` uses
-    ``importlib.util.find_spec`` so availability is decided *without*
-    triggering the (slower) import — agent startup is unaffected.
-  - Version-compatible: PaddleOCR 2.x (``ocr(cls=True)``) and 3.x
-    (``predict()``) differ in both call API and result shape; we handle both.
+  - Lazy load: rapidocr is imported + the engine is built on first call and
+    cached as a module-level singleton, so agent startup is unaffected.
 """
 
 import atexit
-import importlib.util
-import json
 import logging
 import multiprocessing as mp
-import os
 import tempfile
 import threading
 from pathlib import Path
@@ -48,29 +36,14 @@ from tools import registry, tool_error, tool_result
 logger = logging.getLogger(__name__)
 
 
-def _check_ocr() -> bool:
-    """Return True if paddleocr is importable, without importing it.
-
-    Never consults ``vision_model`` — the tool stays visible exactly when
-    ``vision_analyze`` is hidden. Backend availability is the OCR side's
-    own knowledge.
-    """
-    return importlib.util.find_spec("paddleocr") is not None
-
-
 def _ocr_worker_main(conn) -> None:
     """Resident OCR subprocess: receive image paths, infer, reply.
 
     Must stay module-level (spawn pickles by qualified name). The engine is
     built lazily on the first job and kept alive for the process lifetime —
-    PaddleOCR instances are not thread-safe and are expensive to (re)build.
-    Runs through one Pipe, so requests are naturally serialized.
+    engine construction is expensive. Runs through one Pipe, so requests
+    are naturally serialized.
     """
-    # Offline machine: use local models only, skip the model-hoster
-    # connectivity check that would otherwise try to reach the internet
-    # (modelscope/aistudio/huggingface) and time out on every startup.
-    os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-
     engine = None
     init_error: Optional[str] = None
 
@@ -81,16 +54,10 @@ def _ocr_worker_main(conn) -> None:
         if engine is not None:
             return None
         try:
-            from paddleocr import PaddleOCR
-            try:
-                # mkldnn disabled: paddlepaddle's oneDNN executor hits a PIR
-                # attribute bug (ConvertPirAttribute2RuntimeAttribute not
-                # support ArrayAttribute<DoubleAttribute>) on PP-OCRv5 det.
-                engine = PaddleOCR(lang="ch", enable_mkldnn=False)   # 3.x
-            except TypeError:
-                engine = PaddleOCR(use_angle_cls=True, lang="ch")     # 2.x
+            from rapidocr_onnxruntime import RapidOCR
+            engine = RapidOCR()
         except Exception as e:  # remembered: no retry storm per request
-            init_error = f"PaddleOCR init failed: {type(e).__name__}: {e}"
+            init_error = f"RapidOCR init failed: {type(e).__name__}: {e}"
             return ("init", init_error)
         return None
 
@@ -120,10 +87,10 @@ class _WorkerHandle:
     """Lazily-started, crash-self-healing proxy for the OCR subprocess.
 
     The engine must live outside the serve process: inference is CPU-bound
-    and PaddleOCR's python pipeline holds the GIL long enough to starve the
-    aiohttp event loop (desktop shows "connection lost"), plus ~600 MB of
-    model memory would otherwise stay resident in serve. A resident spawn
-    subprocess fixes both; PaddleOCR issue #17144 blesses exactly this shape.
+    and the python pipeline holds the GIL long enough to starve the
+    aiohttp event loop (desktop shows "connection lost"), plus the model
+    memory would otherwise stay resident in serve. A resident spawn
+    subprocess fixes both.
     """
 
     def __init__(self):
@@ -204,98 +171,31 @@ atexit.register(_worker._cleanup)
 
 
 def _run_ocr(engine, img: str) -> list[tuple[str, float]]:
-    """Run OCR on a local image path; return normalized [(text, confidence)].
-
-    Prefers 3.x ``predict()``, falls back to 2.x ``ocr(cls=True)`` (then
-    ``ocr()`` without ``cls`` for 3.x's back-compat method).
-    """
-    result = None
-    predict = getattr(engine, "predict", None)
-    if callable(predict):
-        try:
-            result = predict(img)
-        except Exception as e:
-            logger.debug("predict() failed (%s); trying ocr()", e)
-            result = None
-
-    if result is None:
-        try:
-            result = engine.ocr(img, cls=True)
-        except TypeError:
-            result = engine.ocr(img)
-
-    return _normalize(result)
-
-
-def _get(obj, key):
-    """Dict-like get that also works on objects exposing attributes."""
-    if hasattr(obj, "get"):
-        try:
-            return obj.get(key)
-        except Exception:
-            pass
-    return getattr(obj, key, None)
+    """Run OCR on a local image path; return normalized [(text, confidence)]."""
+    return _normalize(engine(img))
 
 
 def _normalize(result) -> list[tuple[str, float]]:
-    """Normalize PaddleOCR output (2.x or 3.x) into [(text, confidence)].
+    """Normalize RapidOCR output into [(text, confidence)].
 
-    3.x ``predict``/``ocr`` returns (per image) a dict-like / OCRResult with
-    ``rec_texts`` and ``rec_scores``. 2.x ``ocr`` returns a list of
-    ``[box, (text, conf)]``.
+    ``engine(img)`` returns ``([[box, text, conf], ...], [elapse, ...])`` —
+    or ``(None, None)`` when no text was found.
     """
-    if not result:
+    if not result or not result[0]:
         return []
-
-    first = result[0] if isinstance(result, list) and result else result
-    if first is None:
-        return []
-
-    # 3.x dict / OCRResult shape
-    rec_texts = _get(first, "rec_texts")
-    if rec_texts is None and not hasattr(first, "get") and hasattr(first, "rec_texts"):
-        rec_texts = getattr(first, "rec_texts")
-
-    if rec_texts is None and hasattr(first, "json"):
-        try:
-            j = first.json
-            if isinstance(j, str):
-                j = json.loads(j)
-            if isinstance(j, dict):
-                rec_texts = j.get("rec_texts")
-        except Exception:
-            pass
-
-    if rec_texts is not None:
-        scores = _get(first, "rec_scores") or []
-        if not isinstance(scores, (list, tuple)):
-            scores = []
-        pairs = []
-        for i, text in enumerate(rec_texts):
-            if not text:
-                continue
-            s = scores[i] if i < len(scores) else 0.0
-            try:
-                s = float(s)
-            except (TypeError, ValueError):
-                s = 0.0
-            pairs.append((str(text), s))
-        return pairs
-
-    # 2.x list shape: [[box, (text, conf)], ...]
     pairs = []
-    if isinstance(first, list):
-        for item in first:
-            try:
-                tc = item[1]
-                if isinstance(tc, (list, tuple)) and len(tc) >= 1:
-                    text, conf = tc[0], (tc[1] if len(tc) >= 2 else 0.0)
-                else:
-                    text, conf = str(tc), 0.0
-                if text:
-                    pairs.append((str(text), float(conf)))
-            except Exception:
-                continue
+    for item in result[0]:
+        try:
+            text, conf = item[1], item[2]
+        except (IndexError, TypeError):
+            continue
+        if not text:
+            continue
+        try:
+            conf = float(conf)
+        except (TypeError, ValueError):
+            conf = 0.0
+        pairs.append((str(text), conf))
     return pairs
 
 
@@ -342,12 +242,6 @@ def _ocr(args: dict, **kw) -> str:
     if not image:
         return tool_error("image (path or URL) is required")
 
-    if not _check_ocr():
-        return tool_error(
-            "OCR not available — paddleocr is not installed",
-            hint="pip install paddleocr paddlepaddle",
-        )
-
     tmp_path: Optional[str] = None
     try:
         if image.startswith(("http://", "https://")):
@@ -366,12 +260,7 @@ def _ocr(args: dict, **kw) -> str:
         try:
             pairs = _worker.run(local, timeout=300)
         except RuntimeError as e:
-            msg = str(e)
-            hint = None
-            if "model" in msg.lower() or "hosting" in msg.lower() or "download" in msg.lower():
-                hint = ("Models missing/offline — copy a pre-populated "
-                        "~/.paddlex dir from an online machine")
-            return tool_error(f"OCR engine unavailable: {e}", hint=hint)
+            return tool_error(f"OCR engine unavailable: {e}")
     except ValueError as e:
         return tool_error(str(e))
     except Exception as e:
@@ -389,7 +278,7 @@ def _ocr(args: dict, **kw) -> str:
 
     lines = [{"text": t, "confidence": round(c, 3)} for t, c in pairs]
     full_text = "\n".join(t for t, _ in pairs)
-
+    logger.debug(full_text)
     from core.support.redact import redact_sensitive_text
     full_text = redact_sensitive_text(full_text)
 
@@ -403,7 +292,7 @@ registry.register(
         "function": {
             "name": "image_ocr",
             "description": (
-                "Extract text from an image using OCR (PaddleOCR). Provide an "
+                "Extract text from an image using OCR (RapidOCR). Provide an "
                 "image file path or URL. Best for screenshots, chat logs, "
                 "documents, and tables — images that are mostly text. Supports "
                 "Chinese and English. Cannot describe photo content or "
@@ -421,7 +310,6 @@ registry.register(
     },
     handler=lambda args, **kw: _ocr(args, **kw),
     path_params=("image",),
-    check_fn=_check_ocr,
     toolset="media",
     read_only=True,
 )

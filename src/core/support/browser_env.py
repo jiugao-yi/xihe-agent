@@ -1,16 +1,9 @@
-"""Browser environment probing — Playwright availability and system
-Chrome/Edge discovery, shared by browser_tool and web_record_tool (both must
-launch the same browser family; the probe must never differ between them).
+"""Browser environment — system Chrome/Edge discovery, shared by browser_tool
+and web_record_tool (both must launch the same browser family).
 """
 
 import shutil
 from pathlib import Path
-
-try:
-    from playwright.sync_api import sync_playwright  # noqa: F401
-    PLAYWRIGHT_OK = True
-except ImportError:
-    PLAYWRIGHT_OK = False
 
 # Candidate system Chrome/Edge executables, in preference order.
 _CHROME_CANDIDATES = [

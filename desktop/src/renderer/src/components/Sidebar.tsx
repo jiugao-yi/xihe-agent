@@ -60,8 +60,16 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
   const activeWsObj = activeWorkspaceId
     ? workspaces.find((w) => w.id === activeWorkspaceId)
     : undefined
+  // Same shell-leads ordering as the root conversation list (sidebar): an
+  // unsent 新对话 is the active intent — the store projection's sort sinks
+  // shells (its "most recent" must skip empty shells), so re-sort here.
   const boundConvs = activeWorkspaceId
-    ? conversations.filter((c) => convWorkspace[c.id] === activeWorkspaceId)
+    ? conversations
+        .filter((c) => convWorkspace[c.id] === activeWorkspaceId)
+        .sort((a, b) => {
+          if (a.synced !== b.synced) return a.synced ? 1 : -1
+          return (b.updatedAt ?? '').localeCompare(a.updatedAt ?? '')
+        })
     : []
 
   // Fully-collapsed state — a thin strip visually identical to the file-tree /

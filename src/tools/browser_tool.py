@@ -46,7 +46,6 @@ import time
 import urllib.request
 from pathlib import Path
 from tools import registry, tool_error, tool_result
-from core.support.browser_env import PLAYWRIGHT_OK as _PW_OK
 from core.support.browser_env import find_system_chrome as _find_system_chrome
 from core.support.interrupt import is_interrupted
 
@@ -88,6 +87,13 @@ _page = None               # Page
 _pw = None                 # Playwright instance (singleton)
 _mode = None               # "launch" | "cdp"
 _channel = None            # "chrome" | "msedge" | None (bundled Chromium)
+
+# Every path here ends in this error when no browser binary is reachable
+# (no system Chrome/Edge and no bundled Chromium — the airgapped default).
+_NO_BROWSER_HINT = (
+    "No browser available: 目标机没有系统 Chrome/Edge，bundled Chromium 也不存在。"
+    "修复：安装 Chrome 或 Edge 后重试（浏览器走系统安装，不用 playwright install）。"
+)
 
 
 # Playwright sync API is greenlet-based: _pw/_browser_instance/_context/_page
@@ -233,19 +239,13 @@ def _run_on_browser_thread(fn, *args, timeout=_BROWSER_OP_TIMEOUT, **kwargs):
     return task.result_slot[0]
 
 
-def _check_browser() -> bool:
-    return _PW_OK
-
-
 def _check_browser_vision() -> bool:
-    """browser_vision needs Playwright AND a configured vision auxiliary client.
+    """browser_vision needs a configured vision auxiliary client.
 
     Without this gate, browser_vision appears in the schema whenever browser
     tools are loaded, but fails at runtime if vision_model isn't configured
     (auxiliary client not configured for vision).
     """
-    if not _check_browser():
-        return False
     try:
         from core.agent.vision import check_vision as _check_vision
         return _check_vision()
@@ -403,9 +403,6 @@ def _ensure_browser() -> bool:
         except Exception:
             pass
         _cleanup_browser()
-
-    if not _PW_OK:
-        return False
 
     if _ensure_cdp_browser():
         return True
@@ -764,7 +761,7 @@ def _browser_navigate(args: dict, **kw) -> str:
 
     def _nav():
         if not _ensure_browser():
-            return tool_error("No browser available. Install playwright: pip install playwright && playwright install chromium")
+            return tool_error(_NO_BROWSER_HINT)
         try:
             _page.goto(url, timeout=15000, wait_until="domcontentloaded")
             final_url = _page.url
@@ -1223,7 +1220,7 @@ def _browser_tab_new(args: dict, **kw) -> str:
     def _new_tab():
         global _page
         if not _ensure_browser():
-            return tool_error("No browser available.")
+            return tool_error(_NO_BROWSER_HINT)
         try:
             context = _page.context
             new_page = context.new_page()
@@ -1648,7 +1645,7 @@ def _browser_login(args: dict, **kw) -> str:
 
     def _login():
         if not _ensure_browser():
-            return tool_error("Failed to start browser")
+            return tool_error(_NO_BROWSER_HINT)
 
         page = _require_page()
         if not page:
@@ -1733,7 +1730,7 @@ def _browser_logout(args: dict, **kw) -> str:
 
         # Light: per-domain clear on the running context.
         if not _ensure_browser():
-            return tool_error("No browser available")
+            return tool_error(_NO_BROWSER_HINT)
         page = _require_page()
         if not page:
             return tool_error("No active page")
@@ -1842,7 +1839,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_navigate(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1865,7 +1861,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_snapshot(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1891,7 +1886,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_click(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1919,7 +1913,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_type(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1941,7 +1934,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_scroll(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1960,7 +1952,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_back(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -1985,7 +1976,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_press(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2007,7 +1997,6 @@ registry.register(
     },
     handler=lambda args, **kw: _browser_screenshot(args, **kw),
     path_params=("path",),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2029,7 +2018,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_console(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2073,7 +2061,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_close(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2104,7 +2091,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_wait(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2129,7 +2115,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_hover(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2162,7 +2147,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_select(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2183,7 +2167,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_tab_new(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2202,7 +2185,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_tab_list(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2224,7 +2206,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_tab_switch(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2245,7 +2226,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_tab_close(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2270,7 +2250,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_eval(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2300,7 +2279,6 @@ registry.register(
     },
     handler=lambda args, **kw: _browser_upload(args, **kw),
     path_params=("files",),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2331,7 +2309,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_cookies(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2350,7 +2327,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_forward(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2369,7 +2345,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_reload(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2393,7 +2368,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_drag(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2415,7 +2389,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_check(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2437,7 +2410,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_uncheck(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2463,7 +2435,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_frame(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2491,7 +2462,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_state_save(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2520,7 +2490,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_state_load(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2539,7 +2508,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_state_list(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2562,7 +2530,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_state_delete(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2596,7 +2563,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_connect(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2634,7 +2600,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_login(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2678,7 +2643,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _browser_logout(args, **kw),
-    check_fn=_check_browser,
     read_only=False,
 )
 
@@ -2864,7 +2828,7 @@ def _browser_record(args: dict, *, context=None, parent_agent=None, **kw) -> str
             # _context/_page are module globals set by _ensure_browser(); read
             # them AFTER ensure (bare names resolve at runtime — no snapshot bug).
             if not _ensure_browser():
-                return (False, "CDP Chrome 起不来（确认系统装了 Chrome/Edge）")
+                return (False, _NO_BROWSER_HINT)
             if _page is None:
                 return (False, "没有可用 page（先 browser_navigate 打开一个页面）")
             try:
@@ -2919,7 +2883,6 @@ def _browser_record(args: dict, *, context=None, parent_agent=None, **kw) -> str
 registry.register(
     name="browser_record",
     toolset="web",
-    check_fn=_check_browser,
     read_only=False,
     subagent_blocked=True,
     handler=_browser_record,
@@ -2961,7 +2924,7 @@ def _browser_record_start(args: dict, **kw) -> str:
 
     def setup():
         if not _ensure_browser():
-            return (False, "CDP Chrome 不可用（确认系统装了 Chrome/Edge）")
+            return (False, _NO_BROWSER_HINT)
         if _page is None:
             return (False, "没有可用 page（先 browser_navigate 打开一个页面）")
         try:
@@ -2985,7 +2948,7 @@ def _browser_record_start(args: dict, **kw) -> str:
 def _browser_record_stop(args: dict, **kw) -> str:
     def collect():
         if not _ensure_browser():
-            return (False, "CDP Chrome 不可用", "", [])
+            return (False, _NO_BROWSER_HINT, "", [])
         actions = []
         url = ""
         try:
@@ -3018,7 +2981,6 @@ def _browser_record_stop(args: dict, **kw) -> str:
 registry.register(
     name="browser_record_start",
     toolset="web",
-    check_fn=_check_browser,
     read_only=False,
     subagent_blocked=True,
     handler=_browser_record_start,
@@ -3049,7 +3011,6 @@ registry.register(
 registry.register(
     name="browser_record_stop",
     toolset="web",
-    check_fn=_check_browser,
     read_only=False,
     subagent_blocked=True,
     handler=_browser_record_stop,

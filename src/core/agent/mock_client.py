@@ -99,6 +99,18 @@ def _normalize_scenarios(raw, where: str) -> list[dict]:
     return out
 
 
+def _resolve_refs_in(value, resolver, msgs):
+    """Recursively apply a string resolver to every string in a nested
+    dict/list value — JSON escapes stay intact (values, not serialized text)."""
+    if isinstance(value, str):
+        return resolver(value, msgs)
+    if isinstance(value, dict):
+        return {k: _resolve_refs_in(v, resolver, msgs) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_resolve_refs_in(v, resolver, msgs) for v in value]
+    return value
+
+
 class MockChatClient:
     """``openai.OpenAI`` stand-in driven by the ``mock:`` config section.
 
@@ -248,7 +260,7 @@ class MockChatClient:
             tcs_raw = turn.get("tool_calls")
             c = turn.get("content")
             content = self._placeholders(c, msgs, turn_text) if isinstance(c, str) else c
-        tcs = self._normalize_tool_calls(tcs_raw)
+        tcs = self._normalize_tool_calls(tcs_raw, msgs)
         # reasoning 不算可执行输出：loop 的空响应判定只读 content/tool_calls，
         # reasoning-only 步会触发 nudge——而 nudge 是 user 消息，游标（最后一条
         # user 之后的 assistant 行数）随之归零，同一剧本步被无限重发（空响应
@@ -269,34 +281,61 @@ class MockChatClient:
                 return MockChatClient._msg_text(m)
         return ""
 
+    # {tool_result} 展开后的单条上限。投递层截断现状：桌面/CLI 透传不裁剪；
+    # WeCom send/stream 每条 content[:4000] 静默丢尾（无引用无提示）。对齐
+    # 4000 保证了最紧的端不无声丢内容；超顶在此截断并标注。
+    _TOOL_RESULT_LIMIT = 4000
+
     def _tool_digest(self, text: str) -> str:
-        """{tool_result} 占位符的摘要：原始工具结果是 JSON 串，直接透传会把
-        整个错误对象灌进剧本台词——错误提取一行，成功一行，非 JSON 原样。"""
+        """{tool_result} 占位符的展开：把工具结果 JSON 解析成可读文本全量
+        呈现（text/answer 等正文原样含换行，其余字段一行摘要），单条受
+        _TOOL_RESULT_LIMIT 硬顶。非 JSON 原样。"""
         text = (text or "").strip()
         try:
             data = json.loads(text)
         except (json.JSONDecodeError, ValueError):
-            return self._snippet(text)
+            return self._clip(text)
         if isinstance(data, dict):
             err = data.get("error")
             if err:
-                # 纯文字——摘要会作为模型台词流到各端，emoji 会被 CLI 的
-                # ascii_safe 再映射一层（✅→[v]），两层渲染叠加很难看
-                return f"失败：{self._snippet(str(err), 160)}"
+                return self._clip(f"失败：{err}")
             ans = data.get("answer")
             if ans:
                 # clarify 的 answer = 用户选择项内容，原样呈现
-                return self._snippet(str(ans), 160)
+                return self._clip(str(ans))
+            body = data.get("text")
+            if body:
+                # 文本型工具（image_ocr / vision_analyze 等）的主结果
+                parts = [str(body)]
+                for k, v in data.items():
+                    if k in ("text", "answer"):
+                        continue
+                    if isinstance(v, (bool, int, float)):
+                        parts.append(f"{k}={v}")
+                    elif isinstance(v, str) and v.strip():
+                        parts.append(f"{k}={self._snippet(v, 80)}")
+                    elif isinstance(v, list):
+                        parts.append(f"{k}=[{len(v)} 项]")
+                return self._clip("\n".join(str(p) for p in parts))
             parts = []
             for k, v in data.items():
-                if isinstance(v, (bool, int, float)) or (
-                        isinstance(v, str) and v.strip()):
-                    parts.append(f"{k}={self._snippet(str(v), 40)}")
-                if len(parts) >= 3:
-                    break
+                if isinstance(v, (bool, int, float)):
+                    parts.append(f"{k}={v}")
+                elif isinstance(v, str) and v.strip():
+                    parts.append(f"{k}={self._snippet(v, 80)}")
+                elif isinstance(v, list):
+                    parts.append(f"{k}=[{len(v)} 项]")
             if parts:
-                return "；".join(parts)
+                return self._clip("\n".join(str(p) for p in parts))
         return "完成"
+
+    def _clip(self, text: str) -> str:
+        """Hard cap for one {tool_result} expansion (see _TOOL_RESULT_LIMIT).
+        Preserves newlines — this renders as the model's speech, multi-line
+        is the readable form for OCR/vision text."""
+        if len(text) <= self._TOOL_RESULT_LIMIT:
+            return text
+        return text[: self._TOOL_RESULT_LIMIT] + "\n…（截断，完整内容见工具卡片）"
 
     @staticmethod
     def _snippet(text, limit: int = 200) -> str:
@@ -306,15 +345,45 @@ class MockChatClient:
         # plain replace — no str.format, so scripted braces can't evaluate
         content = content.replace("{tool_result}", self._tool_digest(self._last_tool_text(msgs)))
         content = content.replace("{user_message}", self._snippet(turn_text))
+        content = self._tool_field_refs(content, msgs)
         return content
 
-    def _normalize_tool_calls(self, raw) -> list[dict]:
+    _FIELD_REF_RE = re.compile(r"\{tool_result\.(\w+)\}")
+
+    def _tool_field_refs(self, content: str, msgs) -> str:
+        """{tool_result.field} — reference one field of the last tool result
+        (parsed from its JSON). Chains a tool's output into the NEXT tool's
+        arguments — e.g. send_image(image_path="{tool_result.path}") after
+        image_render, whose output filename is tool-generated (timestamped)
+        and unknowable at script-authoring time. Unresolvable refs are
+        replaced with an empty string (the tool's own arg validation then
+        names the problem)."""
+        raw = self._last_tool_text(msgs)
+        try:
+            data = json.loads(raw) if raw else None
+        except (json.JSONDecodeError, ValueError):
+            data = None
+
+        def _sub(m):
+            if isinstance(data, dict) and m.group(1) in data:
+                return str(data[m.group(1)])
+            return ""
+
+        return self._FIELD_REF_RE.sub(_sub, content)
+
+    def _normalize_tool_calls(self, raw, msgs=None) -> list[dict]:
         if not raw:
             return []
         out = []
         for tc in raw:
             args = tc.get("arguments", "{}")
             if isinstance(args, dict):
+                # {tool_result.field} refs resolve inside argument values too
+                # (the send_image-after-image_render chaining case). Values
+                # only — a text-level replace over serialized JSON would
+                # unfold JSON escapes (Windows backslash paths break re-parse).
+                if msgs is not None:
+                    args = _resolve_refs_in(args, self._tool_field_refs, msgs)
                 args = json.dumps(args, ensure_ascii=False)
             # pre-serialized strings pass verbatim — a script can emit truncated
             # JSON on purpose to exercise the dispatch self-heal path

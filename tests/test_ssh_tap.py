@@ -368,7 +368,7 @@ def test_exec_mode_chunked_drain_and_tap_publish(monkeypatch):
     chan = _FakeExecChannel(
         out_chunks=[b"line1\n", b"line2\n"], err_chunks=[b"warn\n"], exit_code=0)
     monkeypatch.setattr(
-        ssh_tool, "_get_paramiko", lambda: object())   # not used without target_ip
+        ssh_tool, "paramiko", object())                # not used without target_ip
 
     class _Client:
         def exec_command(self, cmd, timeout=None):
@@ -392,7 +392,7 @@ def test_exec_mode_idle_timeout(monkeypatch):
     session.mode = "exec"
 
     chan = _FakeExecChannel(out_chunks=[b"started\n"], never_exit=True)
-    monkeypatch.setattr(ssh_tool, "_get_paramiko", lambda: object())
+    monkeypatch.setattr(ssh_tool, "paramiko", object())
 
     class _Client:
         def exec_command(self, cmd, timeout=None):
@@ -408,7 +408,7 @@ def test_exec_mode_idle_timeout(monkeypatch):
 
 
 def test_ssh_exec_scopes_session_to_conversation(monkeypatch):
-    monkeypatch.setattr(ssh_tool, "_get_paramiko", lambda: object())
+    monkeypatch.setattr(ssh_tool, "paramiko", object())
     chan = _FakeExecChannel(out_chunks=[b"ok\n"], exit_code=0)
 
     class _Client:

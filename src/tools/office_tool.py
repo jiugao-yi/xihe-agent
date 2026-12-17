@@ -3,7 +3,6 @@ deterministic file-deliverable channel: gateway chats deliver with
 send_file, desktop lands them in the workspace (relative paths are
 workspace-resolved like write_file's)."""
 
-import importlib.util
 import logging
 import threading
 import time
@@ -24,13 +23,6 @@ _ACTIONS = ("excel_write", "excel_read", "word_write", "word_read")
 
 # Column auto-width bounds for excel_write.
 _COL_MIN, _COL_MAX = 8, 48
-
-
-def _check() -> bool:
-    return (importlib.util.find_spec("openpyxl") is not None
-            or importlib.util.find_spec("docx") is not None
-            or importlib.util.find_spec("pypdf") is not None
-            or importlib.util.find_spec("fitz") is not None)
 
 
 def _resolve(path: str, kw: dict) -> Path:
@@ -574,7 +566,6 @@ registry.register(
     name="office_read",
     schema=_OFFICE_READ_SCHEMA,
     handler=lambda args, **kw: _office_read(args, **kw),
-    check_fn=_check,
     toolset="base",
     read_only=True,
 )
@@ -609,7 +600,6 @@ registry.register(
     name="pdf_to_images",
     schema=_PDF_IMAGES_SCHEMA,
     handler=lambda args, **kw: _pdf_to_images(args, **kw),
-    check_fn=_check,
     toolset="base",
     read_only=True,
 )
@@ -655,6 +645,5 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _office(args, **kw),
-    check_fn=_check,
     toolset="office",
 )

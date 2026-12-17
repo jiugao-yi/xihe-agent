@@ -4,8 +4,9 @@
 # 用法：在 PowerShell 中  .\scripts\build-cli.ps1
 # 前置：已安装 Python 3.10+（在 PATH 中）；网络可访问 PyPI。
 #
-# 打包边界与 build-cli.sh 一致：排除 paddleocr/paddlepaddle（可选 OCR），
-# playwright 驱动随包，浏览器二进制需 `playwright install chromium` 安装。
+# 打包边界与 build-cli.sh 一致：OCR 走 rapidocr-onnxruntime（模型为包内
+# 资源，随包离线可用），paddle 系不进包；playwright 驱动随包，浏览器
+# 二进制需 `playwright install chromium` 安装。
 param()
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +27,7 @@ $CoreDeps = @(
   "RestrictedPython>=8.0",
   "openpyxl>=3.1",
   "python-docx>=1.1",
+  "rapidocr-onnxruntime>=1.3,<2",
   "textual>=0.8",
   "pyautogui>=0.9.54",
   "psutil>=5.9",
@@ -56,6 +58,7 @@ Remove-Item -Recurse -Force dist\cli, build\pyinstaller, build\xihe.spec -ErrorA
   --hidden-import RestrictedPython `
   --hidden-import olefile `
   --collect-all playwright `
+  --collect-all rapidocr_onnxruntime `
   --collect-submodules tools `
   --add-data "$Root\src\core\kbs_templates;core\kbs_templates" `
   --add-data "$Root\src\agents;agents" `

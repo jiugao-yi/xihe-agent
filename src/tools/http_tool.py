@@ -16,24 +16,16 @@ import json as _json
 import logging
 import time
 
+import httpx
+
 from core.support.url_guard import is_blocked_url as _is_blocked_url
 from tools import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
 
-try:
-    import httpx
-    _HTTPX_OK = True
-except ImportError:
-    _HTTPX_OK = False
-
 _DEFAULT_TIMEOUT = 30.0
 _MAX_BODY = 30000          # chars of body_text returned (head+tail truncation)
 _MAX_HEADERS = 50
-
-
-def _check_http() -> bool:
-    return _HTTPX_OK
 
 
 def _truncate(text: str, limit: int = _MAX_BODY) -> str:
@@ -57,9 +49,6 @@ def _try_json(text: str):
 
 
 def _http(args: dict, **kw) -> str:
-    if not _HTTPX_OK:
-        return tool_error("httpx not installed. pip install httpx to use the http tool.")
-
     method = (args.get("method") or "GET").strip().upper()
     if method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
         return tool_error(f"Unsupported method: {method}")
@@ -209,6 +198,5 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _http(args, **kw),
-    check_fn=_check_http,
     read_only=False,
 )

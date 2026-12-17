@@ -37,7 +37,7 @@ async def broadcast_text(app, session_key: str, text: str) -> None:
     ev = {"type": "cron_result", "session_key": str(session_key),
           "text": text}
     await app._fanout(str(session_key), ev)
-    await _notify_all_apps(app, ev)
+    await _notify_all_apps(app, ev, str(session_key))
 
 
 async def broadcast_attachment(app, session_key: str, kind: str, path: str,
@@ -46,15 +46,19 @@ async def broadcast_attachment(app, session_key: str, kind: str, path: str,
           "kind": kind, "path": str(path),
           "caption": caption or ""}
     await app._fanout(str(session_key), ev)
-    await _notify_all_apps(app, ev)
+    await _notify_all_apps(app, ev, str(session_key))
 
 
-async def _notify_all_apps(app, ev: dict) -> None:
+async def _notify_all_apps(app, ev: dict, session_key: str = "") -> None:
     """App-level delivery for notification-type events: every connected
-    desktop client (they multiplex all conversations on one socket) gets a
-    copy even without a subscription for this key. The desktop's replay
-    guards dedupe the subscriber+app overlap for reconnects."""
+    desktop client gets a copy even without a subscription for this key.
+    Sockets already subscribed to the key get the precise fanout copy —
+    sending them this copy too made the LIVE path deliver twice (replay
+    dedup only covers reconnects), doubling assistant_push attachments."""
+    subs = app._subscribers.get(session_key, set()) if session_key else set()
     for ws in list(getattr(app, "_app_sockets", set())):
+        if ws in subs:
+            continue
         await app._safe_send(ws, dict(ev))
 
 

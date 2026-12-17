@@ -44,7 +44,7 @@ import threading
 import time
 
 from core.config import AGENT_HOME
-from core.support.browser_env import PLAYWRIGHT_OK, find_system_chrome as _find_system_chrome
+from core.support.browser_env import find_system_chrome as _find_system_chrome
 from tools import registry, tool_error, tool_result
 from core.support.interrupt import is_interrupted, register_subprocess, unregister_subprocess
 
@@ -58,26 +58,6 @@ _RECORDINGS_DIR = AGENT_HOME / "browser" / "recordings"
 # site, then later recordings start already logged in. Separate from
 # browser_tool's cdp-profile so the two Chromes don't clash.
 _RECORDING_PROFILE_DIR = AGENT_HOME / "browser" / "recording-profile"
-
-
-# Deliberately the SAME gate as the browser_* tools (browser_tool._PW_OK):
-# available iff Playwright is importable. We do NOT additionally probe
-# `playwright --version` — that extra subprocess check once hid this tool in
-# the gateway even though browser_* worked, so the agent couldn't record and
-# fell back to driving the browser itself with browser_*. Keeping parity means
-# web_record is always visible alongside browser_*. (If codegen itself is
-# broken at runtime, the handler returns a clear error instead.)
-
-
-def _check_web_record() -> bool:
-    # Same gate as the browser_* tools (core.support.browser_env.PLAYWRIGHT_OK):
-    # available iff Playwright is importable. We do NOT additionally probe
-    # `playwright --version` — that extra subprocess check once hid this tool in
-    # the gateway even though browser_* worked, so the agent couldn't record and
-    # fell back to driving the browser itself with browser_*. Keeping parity means
-    # web_record is always visible alongside browser_*. (If codegen itself is
-    # broken at runtime, the handler returns a clear error instead.)
-    return PLAYWRIGHT_OK
 
 
 def _pick_channel() -> str:
@@ -267,7 +247,6 @@ def _web_record_locked(url: str, save_login: bool, timeout: int) -> str:
 registry.register(
     name="web_record",
     toolset="web",
-    check_fn=_check_web_record,
     read_only=False,
     subagent_blocked=True,
     handler=_web_record,

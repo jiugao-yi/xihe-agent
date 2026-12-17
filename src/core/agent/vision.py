@@ -7,7 +7,7 @@ then encoded), with model fallback: vision_model → main model. Inbound
 attachment auto-description goes through auxiliary_client.describe_image —
 same seam, different entry.
 
-OCR complement: image_ocr (ocr_tool) runs locally via PaddleOCR for
+OCR complement: image_ocr (ocr_tool) runs locally via RapidOCR for
 text-heavy images; backend availability probing lives on the OCR side.
 """
 

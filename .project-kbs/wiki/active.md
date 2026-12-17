@@ -3,6 +3,10 @@
 > 当前进行中的需求、变更、待决问题。会话开始时优先查阅。
 
 
+## 已完成：OCR 换 RapidOCR + 依赖门控清除 + 双投回归修复 + mock 增强（2026-12-16，pytest 756）
+
+四件：①**OCR 后端 PaddleOCR→RapidOCR**（`rapidocr-onnxruntime` 进主依赖 + build-cli collect，桌面包开箱即用 OCR；EDR 拦 onnxruntime 的旧结论已实测推翻）；②**pip 依赖 check_fn 门控全清**（httpx/paramiko/RestrictedPython/playwright/rapidocr 等 gate 删除——依赖均在主列表，正常安装不可缺失；配置/平台/外部二进制/通道门保留）；③**双投回归修复**（[[0083]]：5b55682 的 `_notify_all_apps` 未排除订阅者 → live `assistant_push` 双投同图重复，发送侧差集修复）；④**mock 增强**（`_tool_digest` 全量解析 + `{tool_result.field}` 字段引用占位符 + 表格/画图/OCR 三剧本 + mermaid 错误对象字符串化修复）。需重启 serve。
+
 ## 已完成：会话产物目录化 + 投递归口 inbound + 多端投递（2026-12-14 晚，pytest 750）
 
 [[0082_session-artifacts-delivery-inbound-sink]] 承载实现。**四件套**：①`paths.session_artifacts_dir`——产物从全局平铺改会话绑定（`AGENT_HOME/<family>/<conv尾段>/`；cdp-profile 登录态不绑）；②方案 A——DesktopChannel 退化纯路由，persist+broadcast 收 `serve/inbound.py`，新增 `DeliveryChannel` 基类，turn_id 注入下沉 delivery 层；③`deliver_to_conversation` 多端化（全部绑定端点，对齐轮事件 fanout）；④折叠透传 attachments（修复桌面历史不显示图）。配套：`image_render` 删 output 参数（路径工具自有）、send_message_tool→media_send_tool 改名、scratch 教学段注入实际路径、emitter 删换行规范化（逐字透传）、Mermaid hooks 违规修黑屏 + mermaid 混合边语法进 skill 教学段。事故链与修法详见 change 页。需重启 serve。

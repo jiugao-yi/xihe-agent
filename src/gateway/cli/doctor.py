@@ -7,7 +7,7 @@ Exit 0 = no blocking problems; 1 = something in ``missing`` needs a fix.
 import sys
 
 from core.config import load_config, AGENT_HOME, seed_default_config
-from core.services.diagnostics import (readiness_report, probe_optional_deps,
+from core.services.diagnostics import (readiness_report,
                               probe_system_browser, check_connectivity)
 
 
@@ -49,11 +49,6 @@ def run_doctor(args) -> int:
               + ("" if p_ok else f" 缺少: {', '.join(p['missing_fields'])}"))
         if not p_ok:
             problems += 1
-
-    print("\n[依赖]")
-    for dep in probe_optional_deps():
-        print(f"  {_mark(dep['ok'], warn=not dep['ok'])} {dep['module']}"
-              f"{'' if dep['ok'] else ' 未安装'} — {dep['purpose']}")
 
     print("\n[浏览器]")
     browser = probe_system_browser()

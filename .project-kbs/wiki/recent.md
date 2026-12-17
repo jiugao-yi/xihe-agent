@@ -3,6 +3,10 @@
 > 最近新增、更新、修正或已过时的知识。按时间倒序。
 
 
+## 2026-12-16
+
+- **新增 Insight** [[0083_notify-all-apps-overlap-double-delivery]] — 5b55682（0082 review 收尾）恢复 `_notify_all_apps` app 级通知面未排除订阅者 socket：桌面 `/stream` socket 双属 `_app_sockets`+`_subscribers[key]`，live `assistant_push` 双投 → 同一张图挂两次（刷新后读 meta.deliveries fold 恢复正常）。修法=发送侧差集（通知面只覆盖未订阅客户端，fanout 已精确送达订阅者）；教训：注释声明的守卫必须核实覆盖路径（replay 守卫≠live 守卫）、双通道投递先画两集合的交、live/持久双形态不一致是分诊指纹。同日批次：OCR 后端 PaddleOCR→RapidOCR（打包含 OCR、开箱即用）+ 全部 pip 依赖 check_fn 门控清除 + mermaid 错误对象字符串化修复 + mock 剧本表格/画图/OCR 三场景 + mock 字段引用占位符 `{tool_result.field}`。
+
 ## 2026-12-15
 
 - **代码批次**：[[0082_session-artifacts-delivery-inbound-sink]] 全量落地并提交（a22c205，65 文件）——正案二批（投递记录归 meta.deliveries、approval_record 同构管线、投递行退役）+ 企微/飞书 caption 退役 + renderImages 正则猜路径整体删除（双渲染事故，"禁正则做固定业务逻辑"入自动记忆）+ message_meta 化石四族修复（~5500 行）+ L1 形态审计测试常驻 + emitter 逐字透传 + Mermaid hooks/混合边语法修复。pytest 754 / tsc 0 / vitest 19。

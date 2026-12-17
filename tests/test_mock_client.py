@@ -158,8 +158,41 @@ def test_tool_result_placeholder():
                   "turns": [{"tool_calls": [{"name": "write_file",
                                              "arguments": {"path": "a.txt"}}]},
                             {"content": "t={tool_result}"}]}])
+    # 非 JSON 工具结果原样透传（换行保留）
     r = _create(c, _cont("创建文件", [("write_file", "line1\nline2  folded")]))
-    assert "t=line1 line2 folded" in r.choices[0].message.content
+    assert "t=line1\nline2  folded" in r.choices[0].message.content
+
+
+def test_tool_result_placeholder_json_full_text():
+    """JSON 工具结果全量展开：text 正文原样（含换行），其余字段摘要行。"""
+    import json as _json
+    payload = _json.dumps({"text": "一.10. OCR 识别\n第二行文本", "lines": [
+        {"text": "一.10. OCR 识别", "confidence": 0.83}] * 9, "count": 9},
+        ensure_ascii=False)
+    c = _client([{"match": "识别",
+                  "turns": [{"tool_calls": [{"name": "image_ocr"}]},
+                            {"content": "识别完成：\n{tool_result}"}]}])
+    r = _create(c, _cont("识别图片", [("image_ocr", payload)]))
+    body = r.choices[0].message.content
+    assert "一.10. OCR 识别\n第二行文本" in body          # 正文原样
+    assert "count=9" in body                              # 标量字段摘要
+    assert "lines=[9 项]" in body                         # 数组只报项数
+    assert "confidence" not in body                       # 数组内容不展开
+
+
+def test_tool_result_placeholder_clip():
+    """超 _TOOL_RESULT_LIMIT 截断并标注——台词不会把企微 4000 静默丢尾放大成
+    无声丢内容：mock 层先截并给提示。"""
+    import json as _json
+    long_text = "x" * 5000
+    payload = _json.dumps({"text": long_text, "count": 1}, ensure_ascii=False)
+    c = _client([{"match": "读",
+                  "turns": [{"tool_calls": [{"name": "read_file"}]},
+                            {"content": "{tool_result}"}]}])
+    r = _create(c, _cont("读取", [("read_file", payload)]))
+    body = r.choices[0].message.content
+    assert len(body) < 5200
+    assert body.endswith("（截断，完整内容见工具卡片）")
 
 
 # -------------------------------------------------------------------- shapes

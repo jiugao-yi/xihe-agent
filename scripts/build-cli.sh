@@ -7,9 +7,9 @@
 #
 # 打包边界：
 #   * 包含全部核心功能与内置 skills/agents/kbs 模板；
-#   * 排除 paddleocr / paddlepaddle（可选离线 OCR，懒加载 + 模型文件数 GB，
-#     需要时以 pip 单独安装即可，不影响基础包）；playwright 驱动随包打包，
-#     浏览器二进制需在目标机执行 `playwright install chromium` 安装。
+#   * OCR 走 rapidocr-onnxruntime（模型为包内资源，随包离线可用），
+#     paddle 系不进包；playwright 驱动随包打包，浏览器二进制需在
+#     目标机执行 `playwright install chromium` 安装。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,8 +18,7 @@ cd "$ROOT"
 PYTHON="${PYTHON:-python3}"
 VENV="build/cli-venv"
 
-# 运行时核心依赖（与 requirements.txt 对应，去掉可选/测试/平台专属项；
-# paddleocr/paddlepaddle 因体积与懒加载特性不进基础包）
+# 运行时核心依赖（与 requirements.txt 对应，去掉可选/测试/平台专属项）
 CORE_DEPS=(
   "openai>=1.40.0"
   "aiohttp>=3.10.0"
@@ -31,6 +30,7 @@ CORE_DEPS=(
   "olefile>=0.47"
   "prompt_toolkit>=3.0"
   "RestrictedPython>=8.0"
+  "rapidocr-onnxruntime>=1.3,<2"
   "textual>=0.8"
   "pyautogui>=0.9.54"
   "psutil>=5.9"
@@ -60,6 +60,7 @@ rm -rf dist/cli build/pyinstaller build/xihe.spec
   --hidden-import RestrictedPython \
   --hidden-import olefile \
   --collect-all playwright \
+  --collect-all rapidocr_onnxruntime \
   --collect-submodules tools \
   --add-data "$ROOT/src/core/kbs_templates:core/kbs_templates" \
   --add-data "$ROOT/src/agents:agents" \

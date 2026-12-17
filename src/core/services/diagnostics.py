@@ -6,19 +6,9 @@ configured, which optional capabilities actually load, and what should the
 user fix next. Every probe lives here so the answers cannot drift apart.
 """
 
-import importlib.util
 import shutil
 import sys
 from pathlib import Path
-
-# (importable module name, what breaks without it)
-OPTIONAL_DEPS = [
-    ("playwright", "浏览器工具 (browser_*)"),
-    ("paddleocr", "离线 OCR (image_ocr)，另需 paddlepaddle"),
-    ("RestrictedPython", "计算沙箱 (run_sandbox_code)"),
-    ("mcp", "MCP 客户端 (mcp_servers)"),
-    ("paramiko", "SSH 工具 (ssh_*)"),
-]
 
 # Required platform credentials, mirroring each adapter's start() check —
 # the gateway preflight and doctor turn "two log lines + exit 1" into a
@@ -45,19 +35,6 @@ def platform_config_missing_message(platform: str, missing: list[str]) -> str:
         "\n"
         "字段说明见 config.example.yaml。"
     )
-
-
-def _module_available(module: str) -> bool:
-    try:
-        return importlib.util.find_spec(module) is not None
-    except (ImportError, ValueError):
-        return False
-
-
-def probe_optional_deps() -> list[dict]:
-    """Import-probe each optional dependency (cheap, no side effects)."""
-    return [{"module": m, "purpose": p, "ok": _module_available(m)}
-            for m, p in OPTIONAL_DEPS]
 
 
 def probe_system_browser() -> str | None:
@@ -197,8 +174,6 @@ def capability_matrix(config: dict, toolsets: list | None,
     browser_on = any(n.startswith("browser_") for n in names)
     if browser_on:
         browser = cap(True)
-    elif not _module_available("playwright"):
-        browser = cap(False, "未安装 playwright：pip install playwright（浏览器走系统 Chrome/Edge）")
     elif roster_lacks("web"):
         browser = cap(False, "toolsets 未包含 web")
     else:
@@ -215,8 +190,6 @@ def capability_matrix(config: dict, toolsets: list | None,
 
     if "image_ocr" in names:
         ocr = cap(True)
-    elif not _module_available("paddleocr"):
-        ocr = cap(False, "未安装 paddleocr / paddlepaddle（离线 OCR）")
     elif roster_lacks("media"):
         ocr = cap(False, "toolsets 未包含 media")
     else:
@@ -233,8 +206,6 @@ def capability_matrix(config: dict, toolsets: list | None,
 
     if "run_sandbox_code" in names:
         sandbox = cap(True)
-    elif not _module_available("RestrictedPython"):
-        sandbox = cap(False, "未安装 RestrictedPython（计算沙箱）")
     else:
         sandbox = cap(False, "run_sandbox_code 未注册")
 

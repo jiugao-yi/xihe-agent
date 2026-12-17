@@ -5,7 +5,6 @@ headless Playwright browser (system Chrome/Edge channel, same preference as
 browser_tool but a SEPARATE instance — never touches the agent's interactive
 browser)."""
 
-import importlib.util
 import logging
 import threading
 import time
@@ -41,11 +40,6 @@ _PAGE_CSS = """<style>
   blockquote { border-left: 3px solid #c9cdd4; margin: 8px 0; padding: 2px 14px; color: #6B7280; }
   img { max-width: 100%; }
 </style>"""
-
-
-def _check() -> bool:
-    return (importlib.util.find_spec("matplotlib") is not None
-            or importlib.util.find_spec("playwright") is not None)
 
 
 def _output_dir(kw: dict) -> Path:
@@ -224,7 +218,10 @@ def _build_html(kind: str, content: str) -> str:
         "securityLevel:'loose'});"
         "window.__done=false;"
         "mermaid.run({querySelector:'.mermaid'}).then(function(){window.__done=true})"
-        ".catch(function(e){document.body.innerText='MERMAID_ERROR: '+e;"
+        # e is usually a plain object (message/hash/str keys) — string concat
+        # yields "[object Object]", losing the parse error entirely
+        ".catch(function(e){document.body.innerText='MERMAID_ERROR: '"
+        "+(e&&e.message?e.message:JSON.stringify(e));"
         "window.__done=true;});</script></body></html>"
     )
 
@@ -383,6 +380,5 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _image_render(args, **kw),
-    check_fn=_check,
     toolset="media",
 )

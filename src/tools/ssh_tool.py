@@ -22,28 +22,12 @@ from pathlib import Path
 from typing import Optional
 
 from tools import registry, tool_error, tool_result
+import paramiko
+
 from core.services import term_tap as _ssh_tap
 from core.services.term_tap import is_session_alive as _is_alive
 
 logger = logging.getLogger(__name__)
-
-_paramiko = None          # imported on first real use (see _get_paramiko)
-_paramiko_probed = False
-
-
-def _get_paramiko():
-    """Import paramiko on first actual use. The module import costs ~1s of
-    transitive deps (cryptography) that every process start otherwise paid
-    just so check_fn could report availability."""
-    global _paramiko, _paramiko_probed
-    if _paramiko is None and not _paramiko_probed:
-        _paramiko_probed = True
-        try:
-            import paramiko
-            _paramiko = paramiko
-        except ImportError:
-            _paramiko = None
-    return _paramiko
 
 
 from core.config import AGENT_HOME
@@ -62,19 +46,10 @@ SHELL_ROWS = 30
 KEEPALIVE_SEC = 30
 
 
-def _check_ssh() -> bool:
-    """Availability without importing: find_spec locates the module without
-    executing it (paramiko's own import is the expensive part)."""
-    import importlib.util
-    if not _paramiko_probed:
-        return importlib.util.find_spec("paramiko") is not None
-    return _paramiko is not None
-
-
 @dataclass
 class SSHSession:
     name: str
-    client: object  # paramiko.SSHClient (lazy import — see _get_paramiko)
+    client: object  # paramiko.SSHClient
     host: str
     port: int
     user: str
@@ -172,10 +147,6 @@ def _cleanup_dead(key: str):
 
 
 def _ssh_connect(args: dict, **kw) -> str:
-    paramiko = _get_paramiko()
-    if paramiko is None:
-        return tool_error("paramiko not installed. pip install paramiko")
-
     name = args.get("name", "").strip()
     host = args.get("host", "").strip()
     port = int(args.get("port", 22))
@@ -328,10 +299,6 @@ def _ssh_connect(args: dict, **kw) -> str:
 
 
 def _ssh_exec(args: dict, **kw) -> str:
-    paramiko = _get_paramiko()
-    if paramiko is None:
-        return tool_error("paramiko not installed")
-
     session_name = args.get("session", "").strip()
     command = args.get("command", "").strip()
     target_ip = args.get("target_ip", "").strip()
@@ -451,7 +418,6 @@ def _exec_mode(session: SSHSession, command: str, target_ip: str, timeout: int) 
         tap.publish(f"$ {command}\n")
     if target_ip:
         # Jump via direct-tcpip channel
-        paramiko = _get_paramiko()
         transport = session.client.get_transport()
         channel = transport.open_channel("direct-tcpip", (target_ip, 22), ("", 0), timeout=timeout)
         target_client = paramiko.SSHClient()
@@ -640,7 +606,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _ssh_connect(args, **kw),
-    check_fn=_check_ssh,
     read_only=False,
 )
 
@@ -675,7 +640,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _ssh_exec(args, **kw),
-    check_fn=_check_ssh,
     read_only=False,
 )
 
@@ -697,7 +661,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _ssh_disconnect(args, **kw),
-    check_fn=_check_ssh,
     read_only=False,
 )
 
@@ -713,6 +676,5 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _ssh_status(args, **kw),
-    check_fn=_check_ssh,
     read_only=True,
 )

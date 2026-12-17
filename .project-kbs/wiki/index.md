@@ -8,7 +8,7 @@
 
 - 初始化日期: 2026-07-01
 - 健康度: [meta/lint-status.json](../meta/lint-status.json)
-- 页面数: 75 · 原始快照: 10
+- 页面数: 76 · 原始快照: 10
 
 ## Concepts (概念 / 规范)
 
@@ -103,6 +103,7 @@ _暂无_
 
 - [0069 网络抓包能力——设计结论与回退复盘](insights/0069_network-capture-capability-design.md) — **已回退搁置（2026-11-17，需求错位：用户要传输层+全量报文，HTTP 面不覆盖）**，结论保留作重启蓝图：supervisor/worker 子进程模型（修 mitmproxy ctx.master 进程全局单例）、session-dir 文件协议（proxy.json/stats.json/flows.jsonl/stop.flag）、三模式矩阵（proxy/local+WinDivert/reverse；wireguard/tun/transparent defer）、local spec 语法真相（进程匹配：名后缀/pid/正则/!排除，无 host/port 过滤；@后缀=监听地址）、DNS 三层修法（dns_name_servers ctor 期未注册的 KeyError 坑 + addon 自动探测 + Chrome --disable-async-dns）、CA 仅 CurrentUser\Root 即可、全机拦截事故（远程桌面/内网中断）、孤儿防护双保险、传输层 TCP 观测评估结论（payload 需求未定而搁置）。重启路径与验收基线在页内（2026-11-17）
 - [0072 可选 meta 字段的模型遵从](insights/0072_optional-meta-field-emission.md)
+- [0083 通知面与订阅面的重叠双投——注释断言的守卫必须核实其路径](insights/0083_notify-all-apps-overlap-double-delivery.md) — 5b55682 恢复 `_notify_all_apps` 通知面未排除订阅者：桌面 stream socket 双属 `_app_sockets`+`_subscribers[key]` → live `assistant_push` 双投 → 同图挂两次（刷新读 meta.deliveries fold 恢复）；修法=发送侧差集（通知面只覆盖未订阅客户端）；教训：注释声明的守卫要核实覆盖路径（replay 守卫≠live 守卫）、双通道投递问交集、live/持久不一致是分诊指纹（2026-12-16）
 - [0076 派发信任模型定调——威胁模型修正、假设必须核实、跨会话盘点方法](insights/0076_dispatch-trust-model-lessons.md) — **命令内部危险性与并行无关**（串行时代照样执行，归审批门）——并行新增的只有同批兄弟竞态，归模型纪律契约；内容白名单/结构解析防错了轴（枚举防不住 + powershell 习惯使覆盖率趋 0）；**机械约束必须经代码核实**（browser 队列/MidturnHub 共存两个"硬阻塞"假设被读码推翻）；跨会话盘点定式（入口并发模型 + 全局状态三列表 → 真问题收敛为无会话键共享队列与单实例语义资源）；**活动性用在飞标志表达而非时间戳外推**（长操作绕过空闲 TTL）；**分桶键 = 消费方持有的标识**（媒体桶按 chat_id 不按 session_key）（2026-11-25）
 - [0078 审批聚组 + 多端 serve 认领协调 + 单 serve 收敛](changes/0078_approval-grouping-claim-mode-single-serve.md) — 同批同规则并发 ask 聚组卡（组裁决/逐成员覆盖）+ 桌面认领制/boot 单飞 + `xihe cron` 子命令走 admin REST（CrossProcessLock 退役）+ CLI 常驻 pump/主提示符直答/行状态模型 + 协议帧快照契约 + 截断契约（2026-12-04）
 - [0080 可读性重构——回合分相 + turn_engine 收编](changes/0080_readability-refactor-turn-phases-and-turn-engine.md) — agent `_chat_turn` 417 行分相 + TurnState 轮内状态外提（active_turn_state() 句柄，getattr 偷回调归零）+ serve 三 mixin 私有三角环收编 turn_engine.py（conversations 退化历史视图，control 删除，commands 纯函数化注册表）+ ruff 守门 + test_architecture；review 修回两处压缩路径行为回归（2026-12-07）

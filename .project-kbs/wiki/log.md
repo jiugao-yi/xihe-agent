@@ -2,6 +2,10 @@
 
 > 按时间顺序记录的收录、回写、查询、整理操作。
 
+## 2026-12-16
+
+- **新增 Insight + 修复回写**: [[0083_notify-all-apps-overlap-double-delivery]] — 昨日 5b55682 引入的回归（assistant_push/cron_result 双投，同图重复挂载）当天闭环：根因=通知面与订阅面交集未排除；修法=发送侧差集（`_notify_all_apps` 跳过订阅者）。index Insights 登记 + recent/active 同步 + lint-status（total 79→80）。同日代码批次见 commit。
+
 ## 2026-11-19
 
 - **新增 Change + 订正 ×2**: [[0070_plan-mode-contract-redesign]] — plan mode 契约重设计回写（用户明确"wiki更新下"；事故=2026-11-18 plan 轮迭代上限撞批准，cap 兜底文案被 plan_outcome 当计划落盘并自动启动执行轮）。新契约沉淀：方案=轮最终回复直接给用户（不落盘/不自动执行/无 clarify 门）+ 大方案内容密度 + roster 保持 base + 沙箱 roster 绕过洞知情接受（RPC 面=SANDBOX_ALLOWED_TOOLS∩模型传参，approvals auto/allow 规则/审批记忆下受限 roster 可经沙箱写文件，靠审批配置兜底——用户定调，不是遗漏）。订正 concept 0052（plan_outcome 节/执行轮发起表行/决策 3/决策 6/排查指引五处）+ change 0053（页首 ⚠️ 注记 + 已知边界标注 2026-11-18 应验）。同步 index.md（0070 行 + 页面数 68→69）、active.md、recent.md、lint-status.json。同批顺带修复 search_files 单文件目标静默 0 结果（file_tools.py 四模式直搜该文件 + schema/stub 描述 + tests/test_search_files.py 6 项），0070 页"附带确认"节同步为已修。

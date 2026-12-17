@@ -13,14 +13,11 @@ import warnings
 
 from tools import registry, tool_error
 
-try:
-    from RestrictedPython import PrintCollector, compile_restricted, safe_builtins
-    from RestrictedPython.Eval import default_guarded_getitem, default_guarded_getiter
-    from RestrictedPython.Guards import (full_write_guard,
-                                         guarded_iter_unpack_sequence,
-                                         safer_getattr)
-except ImportError:
-    compile_restricted = None
+from RestrictedPython import PrintCollector, compile_restricted, safe_builtins
+from RestrictedPython.Eval import default_guarded_getitem, default_guarded_getiter
+from RestrictedPython.Guards import (full_write_guard,
+                                     guarded_iter_unpack_sequence,
+                                     safer_getattr)
 
 MAX_CODE_CHARS = 4000
 EXEC_TIMEOUT_S = 10.0
@@ -142,8 +139,6 @@ def _json_fallback(o):
 
 
 def _run_sandbox_code(args: dict, **kw) -> str:
-    if compile_restricted is None:
-        return tool_error("RestrictedPython is not installed; sandbox unavailable")
     code = args.get("code")
     if not isinstance(code, str) or not code.strip():
         return tool_error("code is required: a short Python snippet assigning `result`")
@@ -164,10 +159,6 @@ def _run_sandbox_code(args: dict, **kw) -> str:
     if state.get("printed"):
         out["printed"] = state["printed"]
     return json.dumps(out, ensure_ascii=False, default=_json_fallback)
-
-
-def _check_sandbox() -> bool:
-    return compile_restricted is not None
 
 
 registry.register(
@@ -206,7 +197,6 @@ registry.register(
         },
     },
     handler=lambda args, **kw: _run_sandbox_code(args, **kw),
-    check_fn=_check_sandbox,
     toolset="base",
     read_only=True,
 )

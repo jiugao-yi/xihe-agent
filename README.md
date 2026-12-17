@@ -93,7 +93,7 @@ xihe chat -q "summarize ."   # one-shot smoke test, non-interactive
 - Python ≥ 3.10
 - An OpenAI-compatible chat-completions endpoint (model name, `base_url`, `api_key`)
 - Required with the gateway: `lark-oapi` (Feishu adapter; `xihe gateway --platform feishu` hard-fails without it)
-- Optional, per feature: Playwright (browser tools), pyautogui + pywinauto (desktop control, Windows/macOS), PaddleOCR/PaddlePaddle (offline `image_ocr`), search API keys (`web_search`)
+- Optional, per feature: Playwright (browser tools), pyautogui + pywinauto (desktop control, Windows/macOS), RapidOCR (offline `image_ocr`), search API keys (`web_search`)
 
 ## Configuration
 
@@ -333,7 +333,7 @@ Notes:
 
 - The desktop package **embeds** a standalone xihe CLI (`resources/bin/xihe/`); the main process prefers the bundled CLI to launch `serve`, so end users get a working agent out of the box. `XIHE_BIN` still overrides it for dev/advanced use.
 - PyInstaller and the node-pty native module **cannot be cross-compiled** — Windows installers must be built on Windows.
-- The base CLI excludes paddleocr/paddlepaddle (optional lazy-loaded offline OCR with multi-GB models); `pip install paddleocr paddlepaddle` on the target machine when needed. The playwright driver ships in the bundle; browser binaries still require `playwright install chromium`.
+- The base CLI bundles rapidocr-onnxruntime (offline OCR, models ship as package data). The playwright driver ships in the bundle; browser binaries still require `playwright install chromium`.
 - Build output goes to `dist/` and `desktop/release/` (both gitignored).
 
 ## License

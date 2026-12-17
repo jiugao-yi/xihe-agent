@@ -91,7 +91,7 @@ xihe chat -q "总结一下当前目录"   # 一次性冒烟测试,非交互
 
 - Python ≥ 3.10
 - 一个 OpenAI 兼容的 chat-completions 端点(模型名、`base_url`、`api_key`)
-- 按功能可选:Playwright(浏览器工具)、pyautogui + pywinauto(桌面操作,Windows/macOS)、PaddleOCR/PaddlePaddle(离线 `image_ocr`)、搜索 API key(`web_search`)
+- 按功能可选:Playwright(浏览器工具)、pyautogui + pywinauto(桌面操作,Windows/macOS)、RapidOCR(离线 `image_ocr`)、搜索 API key(`web_search`)
 
 ## 配置
 
@@ -326,7 +326,7 @@ pytest
 
 - 桌面安装包**内嵌**独立打包的 xihe CLI（`resources/bin/xihe/`），main 进程优先加载内置 CLI 启动 `serve`，终端用户装完即用；`XIHE_BIN` 环境变量可覆盖指向自定义可执行文件。
 - PyInstaller 与 node-pty 原生模块**均不支持交叉编译**，Windows 安装包必须在 Windows 上构建。
-- 基础 CLI 包**不含** paddleocr/paddlepaddle（可选离线 OCR，懒加载 + 模型文件数 GB）；需要时在目标机 `pip install paddleocr paddlepaddle` 即可，不影响主功能。playwright 驱动随包，浏览器二进制需 `playwright install chromium` 安装。
+- OCR (rapidocr-onnxruntime，模型随包内资源离线可用) 随基础包发布。playwright 驱动随包，浏览器二进制需 `playwright install chromium` 安装。
 - 构建产物输出到 `dist/`、`desktop/release/`，均已加入 `.gitignore`。
 
 ## 许可证
