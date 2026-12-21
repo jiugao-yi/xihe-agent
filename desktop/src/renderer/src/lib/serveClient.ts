@@ -38,7 +38,7 @@ export type ServeEvent =
   | { type: 'approval_resolved'; turn_id: string; session_key: string; id: string; group?: string; approved: boolean; reason: string }
   | { type: 'clarify_request'; turn_id: string; session_key: string; id: string; question: string; options: string[] }
   | { type: 'clarify_resolved'; turn_id: string; session_key: string; id: string; status: string; answer?: string | null }
-  | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage; activity_at?: string }
+  | { type: 'complete'; turn_id: string; session_key: string; text: string; reason?: string; session_id?: string; usage?: TurnUsage; activity_at?: string; user_msg_id?: string }
   | { type: 'error'; turn_id?: string; session_key?: string; message: string; activity_at?: string }
   /** Auto-title landed on the server (aux-LLM background thread, after the
    *  turn's terminal) — live sidebar updates without a /sessions pull.

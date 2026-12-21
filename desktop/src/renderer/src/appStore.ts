@@ -1033,6 +1033,22 @@ export const useStore = create<DesktopState>()((set, get) => {
     } else if (e.type === 'complete') {
       setOwnTurn(conv, false)
       setConvRunning(conv, false)
+      // Back-annotate the turn's optimistic user row with its serve row id
+      // (event carries it post-persist) — the finished turn is immediately
+      // deletable/resendable without waiting for a refetch.
+      if (e.user_msg_id) {
+        mutateMessages(conv, (list) => {
+          for (let i = list.length - 1; i >= 0; i--) {
+            const m = list[i]
+            if (m.role === 'user') {
+              if (m.msgId == null)
+                return list.map((x, j) => (j === i ? { ...x, msgId: e.user_msg_id } : x))
+              break // the turn's own user row, already annotated
+            }
+          }
+          return null
+        })
+      }
       // Turn settled: drop a proc target the turn may still hold (a start
       // whose channel never appeared).
       {

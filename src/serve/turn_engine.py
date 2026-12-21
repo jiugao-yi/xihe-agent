@@ -350,7 +350,7 @@ class TurnEngineMixin:
         The phase-order is this method's body — parse the frame, wait for a
         stream subscriber, fan turn_start, then run the agent turn on a
         worker thread while draining the emitter queue onto the /stream
-        sockets, and close with a terminal frame.
+        sockets, and close with an end event.
         """
         frame = await self._send_parse_frame(ws, cmd)
         if frame is None:
@@ -505,7 +505,7 @@ class TurnEngineMixin:
         emitter._drain = (q, drained, loop)
 
         # title_updated: the auto-title background thread fires AFTER the
-        # turn's terminal (aux LLM takes seconds) — fanout via call_soon_
+        # turn's end event (aux LLM takes seconds) — fanout via call_soon_
         # threadsafe so it lands on the event loop's ring/subscribers, not
         # the (already-drained) turn emitter queue. TWO pushes per first
         # turn: provisional (opening line, ~1s) then refined (LLM result).
@@ -550,17 +550,17 @@ class TurnEngineMixin:
         """Agent construction can raise (e.g. openai>=2 refuses
         OpenAI(api_key="") at __init__) — that must reach the client as an
         error event, not die inside the fire-and-forget turn task and leave
-        the desktop waiting on turn_start forever. The terminal goes through
+        the desktop waiting on turn_start forever. The end event goes through
         the SAME fanout as a normal turn end: turn_start was already fanned
         (subscribe, ring) — direct-sending only the sender would leave every
         OTHER subscriber and the replay ring waiting on a turn that will
-        never produce a terminal."""
+        never produce one."""
         logger.exception("serve: agent creation failed (conv=%s)",
                          frame.conv_id)
         no_key = not self.config.get("api_key")
         msg = ("api_key 未配置：请在桌面「设置」页填写模型连接并保存，然后点击「重启 xihe」"
                if no_key else f"创建 agent 失败：{exc}")
-        terminal = {
+        end_event = {
             "type": "error", "turn_id": frame.turn_id,
             "session_key": frame.session_key, "message": msg,
             "code": "api_key_missing" if no_key else "agent_create_failed"}
@@ -568,14 +568,14 @@ class TurnEngineMixin:
         # subscriber (it never attached a stream link — the no-subscriber
         # warning path), so it also gets the direct frame. Subscribed
         # senders see it twice at the protocol level; the desktop's
-        # error handling is terminal-idempotent (patchPending settles).
-        await self._fanout(frame.session_key, terminal)
-        await self._safe_send(ws, terminal)
+        # error handling is end-idempotent (patchPending settles).
+        await self._fanout(frame.session_key, end_event)
+        await self._safe_send(ws, end_event)
 
     async def _send_run_turn(self, frame: "_SendFrame", runner,
                              emitter: "Emitter"):
         """Run the agent turn on a worker thread while draining the emitter
-        queue onto the /stream sockets; emit the terminal frame.
+        queue onto the /stream sockets; emit the end event.
 
         The target socket is re-resolved per item: `attach` from a
         reconnected client swaps it mid-turn, and a dead socket only
@@ -628,7 +628,7 @@ class TurnEngineMixin:
         final, exit_reason, usage, err = await fut
         activity_at = session_store.now_iso()
         if err:
-            terminal = {"type": "error", "turn_id": frame.turn_id,
+            end_event = {"type": "error", "turn_id": frame.turn_id,
                         "session_key": frame.session_key, "message": err,
                         "code": "turn_failed", "activity_at": activity_at}
         else:
@@ -636,15 +636,27 @@ class TurnEngineMixin:
             # indicator, and api failures (chat() returns "API error: …"
             # instead of raising) so they render as errors, not normal
             # replies.
-            terminal = {"type": "complete", "turn_id": frame.turn_id,
+            end_event = {"type": "complete", "turn_id": frame.turn_id,
                         "session_key": frame.session_key,
                         "text": final or "", "activity_at": activity_at}
             if exit_reason in ("interrupted", "api_error", "api_timeout"):
-                terminal["reason"] = exit_reason
+                end_event["reason"] = exit_reason
             if usage:
-                terminal["usage"] = usage
+                end_event["usage"] = usage
+            # The turn's user-row id — the desktop back-annotates its
+            # optimistic user bubble so the finished turn is immediately
+            # deletable/resendable without a refetch.
+            try:
+                from core.session import message_store as _ms
+                uid = await asyncio.get_running_loop().run_in_executor(
+                    None, _ms.user_row_id_for_turn,
+                    frame.session_key, frame.turn_id)
+                if uid:
+                    end_event["user_msg_id"] = uid
+            except Exception:
+                logger.debug("user_msg_id lookup failed", exc_info=True)
         # The platform user is owed the answer when their BRIDGE is offline
-        # (dropped mid-turn) — park the terminal for its reconnect. Only
+        # (dropped mid-turn) — park the end event for its reconnect. Only
         # conversations BOUND to a platform chat are owed (conv_bindings is
         # platform-side truth; native desktop/CLI convs have no bridge to
         # flush to — parking those would leak content to whatever bridge
@@ -658,9 +670,9 @@ class TurnEngineMixin:
         if binding:
             bridge_ws = self._bridge_links.get(str(binding["platform"]))
             if bridge_ws is None or bridge_ws.closed:
-                self._bridge_backlog_add(frame.session_key, terminal)
-        await self._fanout(frame.session_key, terminal)
-        return terminal
+                self._bridge_backlog_add(frame.session_key, end_event)
+        await self._fanout(frame.session_key, end_event)
+        return end_event
 
     async def _send_cleanup(self, frame: "_SendFrame", agent) -> None:
         """Post-turn teardown: the agent is fresh per turn so steers can't
@@ -890,11 +902,11 @@ class TurnEngineMixin:
         # it, never decides it.
         delivery.register_channel(platform, BridgeChannel(
             self, platform, media=bool(cmd.get("supports_media", True))))
-        # Flush terminals that landed while this bridge's link was down — a
+        # Flush end events that landed while this bridge's link was down — a
         # reconnect must not lose the chat's pending deliverables (the
         # platform user is waiting on an answer that already finished).
         # The bridge's control frame handler only consumes `deliver` frames —
-        # the parked terminal is WRAPPED into one (kind=text, chat resolved
+        # the parked end event is WRAPPED into one (kind=text, chat resolved
         # from the conversation's binding; parked entries are bound
         # conversations by construction, see _send_run_turn). Binding reads
         # go off-loop (async task, executor hop) — a busy DB must not stall
@@ -904,7 +916,7 @@ class TurnEngineMixin:
             asyncio.ensure_future(self._flush_bridge_backlog(ws, platform))
 
     async def _flush_bridge_backlog(self, ws, platform: str) -> None:
-        """Deliver parked terminals to a reconnected bridge (see
+        """Deliver parked end events to a reconnected bridge (see
         _register_bridge — called as a background task so the control-frame
         handler doesn't await DB reads)."""
         from core.session import conv_bindings
@@ -929,16 +941,16 @@ class TurnEngineMixin:
             for ev in events:
                 text = str(ev.get("text") or ev.get("message") or "")
                 if not text:
-                    logger.warning("serve: backlog flush: terminal without "
+                    logger.warning("serve: backlog flush: end event without "
                                    "text for %s — dropped", key)
                     continue
                 await self._safe_send(ws, {"type": "deliver", "chat_id": chat_id,
                                            "kind": "text", "message": text})
 
     def _bridge_backlog_add(self, session_key: str, ev: dict) -> None:
-        """Queue a terminal event for a conversation whose bridge was not
+        """Queue an end event for a conversation whose bridge was not
         subscribed when the turn settled. Bounded: only complete/error
-        (deliverables), and one event per key (a newer terminal supersedes)."""
+        (deliverables), and one event per key (a newer event supersedes)."""
         self._bridge_backlog[session_key] = [ev]
 
     def _bridge_platform_of(self, ws) -> str:

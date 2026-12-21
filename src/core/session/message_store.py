@@ -103,6 +103,19 @@ def truncate_messages_from(session_key: str, session_id: str,
     return cur.rowcount
 
 
+def user_row_id_for_turn(session_key: str, turn_id: str) -> "str | None":
+    """The turn's user-row id (messages.id, uuid) — the first row stamped
+    with this turn_id. Serves the `complete` event's msg_id field so the
+    desktop can back-annotate its optimistic user bubble and the turn is
+    deletable immediately (no refetch needed)."""
+    row = get_db().execute(
+        "SELECT id FROM messages WHERE session_key = ? AND turn_id = ? "
+        "AND role = 'user' AND content NOT LIKE ? ORDER BY ord LIMIT 1",
+        (session_key, turn_id, INTERNAL_USER_PREFIX + "%"),
+    ).fetchone()
+    return row["id"] if row else None
+
+
 def delete_turn_span(session_key: str, user_msg_id: str) -> int:
     """Delete ONE turn: the user row ``user_msg_id``, its assistant/tool rows,
     and everything up to (but NOT including) the NEXT real user row — a
