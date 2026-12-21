@@ -22,6 +22,11 @@ import { ensureCliOnPath } from './path-register'
 // 单实例锁：双击两次（或残留进程 + 新开）会起两个桌面端、两个 serve 抢
 // 127.0.0.1:7788 —— 后到者 bind 失败 (winerror 10048)。拿不到锁的实例直接
 // 退出；second-instance 事件里聚焦已存在的窗口。必须在 whenReady 之前申请。
+// userData 先钉到固定目录再申请锁：dev（默认 userData="Electron"）与打包
+// （userData="xihe-agent"）形态的锁各自独立——两个形态并存时锁形同虚设，
+// 双 Electron main 各 spawn 一个 serve，7788 端口 10048 拉锯（12-17 事故：
+// 状态灯反复翻转 52 个 cycle）。统一 userData 让锁跨形态生效。
+app.setPath('userData', desktopDataDir())
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
 
 // xfile:// serves LOCAL IMAGE FILES to the renderer (rendered charts from

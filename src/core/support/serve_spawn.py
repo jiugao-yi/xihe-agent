@@ -1,11 +1,16 @@
 """Serve process bootstrap for endpoint processes (gateway bridge, CLI).
 
 The hub is spawned by whoever needs it first — detached, so serve outlives
-the endpoint that started it and nobody owns shutting it down.
+the endpoint that started it and nobody owns shutting it down. When several
+endpoints notice the gap at once (a desktop restart killed the serve for a
+couple of seconds), each spawning its own would double-bind the port and
+10048-loop — the yield window below has the first-mover win and the rest
+adopt.
 """
 import asyncio
 import logging
 import os
+import random
 import subprocess
 import sys
 
@@ -13,6 +18,11 @@ logger = logging.getLogger(__name__)
 
 SERVE_READY_TIMEOUT = 30.0
 PROBE_INTERVAL = 0.5
+# Yield window before spawning: a desktop restart's backoff re-spawns within
+# ~2s, so another endpoint that noticed the gap finds the serve back and
+# adopts it instead of racing a second bind (the 2026-12-17 loop: desktop
+# restart + CLI watchdog both spawned, 52 kill cycles on port 7788).
+YIELD_MIN_S, YIELD_MAX_S = 2.0, 5.0
 
 
 def serve_url(config: dict) -> str:
@@ -23,7 +33,8 @@ def serve_url(config: dict) -> str:
 
 
 async def ensure_serve(url: str, config_path: "str | None" = None) -> bool:
-    """Serve reachable? If not, spawn `xihe serve` (detached) and wait for
+    """Serve reachable? If not, yield for a possible concurrent restorer,
+    then spawn `xihe serve` (detached) if still absent and wait for
     readiness. Returns False only on timeout — the caller keeps retrying its
     serve link either way (endpoints survive serve restarts).
 
@@ -33,7 +44,14 @@ async def ensure_serve(url: str, config_path: "str | None" = None) -> bool:
     from core.protocols.serve_client import probe
     if await probe(url):
         return True
-    logger.info("serve not reachable at %s; spawning one", url)
+    yield_s = random.uniform(YIELD_MIN_S, YIELD_MAX_S)
+    logger.info("serve not reachable at %s; yielding %.1fs for a concurrent "
+                "restorer before spawning", url, yield_s)
+    await asyncio.sleep(yield_s)
+    if await probe(url):
+        logger.info("serve restored by another endpoint at %s — adopting", url)
+        return True
+    logger.info("serve still absent at %s; spawning one", url)
     try:
         cmd = [sys.executable, "-m", "app.main", "serve"]
         if config_path:
