@@ -786,7 +786,7 @@ const AssistantRow = memo(function AssistantRow({ m, i, convId, running, pending
             pending={!!m.pending}
             toolsCount={total}
             hasReasoning={m.hasReasoning}
-            anchor={m.traceAnchor}
+            anchor={m.msgId}
             onLoadTrace={cbs.onLoadTrace}
           />
         )}

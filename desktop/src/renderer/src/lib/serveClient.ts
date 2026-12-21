@@ -127,10 +127,10 @@ export function testConnection(overrides?: TestConnectionOverrides): Promise<Tes
 export interface HistoryMessage {
   role: string
   content: string
-  /** Stable serve row id (uuid) on the assistant bubble — the anchor used to
-   *  lazy-fetch that turn's trace (set for every assistant turn, absent for
-   *  user bubbles). */
-  id?: string | null
+  /** serve row id (messages.id, uuid) — one name for one concept across the
+   *  stack (DB id → fold msg_id → API msg_id params → this field). User
+   *  bubbles: delete/resend target; assistant bubbles: trace anchor. */
+  msg_id?: string | null
   /** Assistant bubble: the turn's traceable id (turn_traces lookup key for
    *  the timing card's lazy load). */
   turn_id?: string

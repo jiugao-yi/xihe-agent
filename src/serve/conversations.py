@@ -108,7 +108,7 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
             item = {
                 "role": "assistant",
                 "content": cur["content"],
-                "id": cur["anchor"],
+                "msg_id": cur["anchor"],
                 "tools": cur["tools"],
                 "has_reasoning": cur["has_reasoning"],
             }
@@ -170,7 +170,7 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
             # assistant bubble, then emit the user bubble.
             flush()
             item = {"role": "user", "content": m.get("content") or "",
-                    "id": m.get("id"), "tools": 0,
+                    "msg_id": m.get("id"), "tools": 0,
                     **({"ts": m["created_at"]} if m.get("created_at") else {}),
                     **({"attachments": m["attachments"]} if m.get("attachments") else {})}
             if pending is not None:
@@ -227,7 +227,7 @@ def _reshape_history(rows: list, marks: dict = None) -> list:
         # Unknown role: flush + pass through minimally.
         flush()
         out.append({"role": role, "content": m.get("content") or "",
-                    "id": None, "tools": 0})
+                    "msg_id": None, "tools": 0})
     flush()
     return out
 

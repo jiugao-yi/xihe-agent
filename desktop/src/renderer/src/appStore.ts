@@ -146,7 +146,7 @@ export interface Message {
   ts?: string
   /** serve row uuid of the user row (history-synced messages only) — addresses
    * the message server-side for resend truncation. */
-  serveId?: string
+  msgId?: string
   pending?: boolean
   error?: boolean
   /** live approval cards for this turn — 并发 Wave 可同时挂多张卡（不同
@@ -165,7 +165,7 @@ export interface Message {
   trace?: TraceEvent[]
   /** Historical turns: serve row uuid to lazy-fetch `trace` on expand (absent
    *  on live turns, which accumulate trace from the stream). */
-  traceAnchor?: string
+
   /** Historical turns: tool-call count shown in the trace header before the
    *  trace is lazy-loaded (>0 → render the collapsed header). */
   toolsCount?: number
@@ -1126,7 +1126,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     const tailPending = cur[cur.length - 1]
     const snapLastUser = [...mapped].reverse().find((m) => m.role === 'user')
     const isNewerQueuedTurn =
-      tailUser?.role === 'user' && !tailUser.serveId &&
+      tailUser?.role === 'user' && !tailUser.msgId &&
       tailPending?.role === 'assistant' && tailPending.pending &&
       tailUser.content !== snapLastUser?.content
     if (isNewerQueuedTurn) {
@@ -1415,10 +1415,10 @@ export const useStore = create<DesktopState>()((set, get) => {
         role: m.role as 'user' | 'assistant',
         content: m.content,
         ts: m.ts,
-        serveId: m.role === 'user' && typeof m.id === 'string' ? m.id : undefined,
-        // Assistant turns fold their tool calls into a count + a stable anchor
-        // (serve row uuid); the trace itself is lazy-fetched on expand.
-        traceAnchor: typeof m.id === 'string' ? m.id : undefined,
+        // Fold output carries the serve row id as msg_id — one name for the
+        // same concept everywhere (user rows: delete/resend target; assistant
+        // rows: trace anchor).
+        msgId: typeof m.msg_id === 'string' ? m.msg_id : undefined,
         turnId: m.role === 'assistant' && typeof m.turn_id === 'string' ? m.turn_id : undefined,
         timing: m.role === 'assistant' && m.timing && typeof m.timing.total_ms === 'number'
           ? { turnId: m.turn_id ?? '', totalMs: m.timing.total_ms,
@@ -1517,11 +1517,11 @@ export const useStore = create<DesktopState>()((set, get) => {
     }
     const mapped = await fetchHistory(convId)
     const target = mapped[index]
-    if (!target || target.role !== 'user' || target.serveId == null) {
+    if (!target || target.role !== 'user' || target.msgId == null) {
       console.warn('[rollback] skipped: no user row with a serve id at index', index)
       return
     }
-    const ok = await truncateConversation(convId, target.serveId)
+    const ok = await truncateConversation(convId, target.msgId)
     if (!ok) {
       console.warn('[rollback] truncate refused by serve (turn in progress?)')
       return
@@ -1899,11 +1899,11 @@ export const useStore = create<DesktopState>()((set, get) => {
       let target = index
       while (target >= 0 && msgs[target] && msgs[target].role !== 'user') target -= 1
       const row = target >= 0 ? msgs[target] : undefined
-      if (!row || row.serveId == null) {
+      if (!row || row.msgId == null) {
         console.warn('[deleteTurn] skipped: no user row with a serve id above index', index)
         return
       }
-      const ok = await deleteTurnApi(convId, row.serveId)
+      const ok = await deleteTurnApi(convId, row.msgId)
       if (!ok) {
         console.warn('[deleteTurn] refused by serve (turn in progress or gone)')
         return
@@ -2399,7 +2399,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     loadTrace: async (convId, msgId) => {
       // No-op if the message is gone or already has a trace (re-expand guard).
       const list = get().convs[convId]?.messages ?? []
-      const idx = list.findIndex((m) => m.traceAnchor === msgId)
+      const idx = list.findIndex((m) => m.msgId === msgId)
       if (idx < 0 || list[idx].trace) return
       const msg = list[idx]
       // Trace + timing load together on the same expand — the timing card
@@ -2409,7 +2409,7 @@ export const useStore = create<DesktopState>()((set, get) => {
         msg.turnId && !msg.timing ? getConvTiming(convId, msg.turnId) : Promise.resolve(null),
       ])
       mutateMessages(convId, (cur) => {
-        const i = cur.findIndex((m) => m.traceAnchor === msgId)
+        const i = cur.findIndex((m) => m.msgId === msgId)
         if (i < 0 || cur[i].trace) return null // raced / already loaded
         const next = cur.slice()
         next[i] = { ...next[i], trace: trace as TraceEvent[], timing: timing ?? next[i].timing }
