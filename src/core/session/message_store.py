@@ -103,6 +103,59 @@ def truncate_messages_from(session_key: str, session_id: str,
     return cur.rowcount
 
 
+def delete_turn_span(session_key: str, user_msg_id: str) -> int:
+    """Delete ONE turn: the user row ``user_msg_id``, its assistant/tool rows,
+    and everything up to (but NOT including) the NEXT real user row — a
+    user+agent exchange is the minimal delete unit (history delete UI). Turns
+    with no following user row delete to the end (equivalent to truncating
+    from that row). Internal nudge rows (``[系统提示]``-prefixed user rows)
+    do NOT bound the span — they belong to the turn they ride in. Returns the
+    deleted row count; 0 (warning logged) for unknown ids.
+    """
+    db = get_db()
+    conv_rows = db.execute(
+        "SELECT id, role, content, session_id, turn_id FROM messages "
+        "WHERE session_key = ? OR session_id IN (SELECT session_id FROM sessions "
+        "WHERE session_key = ?) ORDER BY ord",
+        (session_key, session_key),
+    ).fetchall()
+    start = next((idx for idx, r in enumerate(conv_rows)
+                  if r["id"] == user_msg_id), None)
+    if start is None:
+        logger.warning("delete_turn_span: user row %r not found "
+                       "(session_key=%s) — deleted nothing", user_msg_id, session_key)
+        return 0
+    end = len(conv_rows)  # default: to the end
+    for idx in range(start + 1, len(conv_rows)):
+        r = conv_rows[idx]
+        if (r["role"] == "user"
+                and not (r["content"] or "").startswith(INTERNAL_USER_PREFIX)):
+            end = idx
+            break
+    dead = conv_rows[start:end]
+    if not dead:
+        return 0
+    dead_ids = [d["id"] for d in dead]
+    affected_session_ids = {d["session_id"] for d in dead}
+    with db.transaction():
+        ph = ",".join("?" * len(dead_ids))
+        cur = db.execute(f"DELETE FROM messages WHERE id IN ({ph})", dead_ids)
+        delete_meta(dead_ids)
+        dead_set = set(dead_ids)
+        for comp in compactions_for_session_key(session_key):
+            if (comp["session_id"] in affected_session_ids
+                    and (comp["head_end_id"] in dead_set
+                         or comp["tail_start_id"] in dead_set)):
+                delete_compaction(comp["id"])
+        dead_turns = {d["turn_id"] for d in dead if d["turn_id"]}
+        if dead_turns:
+            pht = ",".join("?" * len(dead_turns))
+            db.execute(
+                f"DELETE FROM turn_traces WHERE turn_id IN ({pht})",
+                list(dead_turns))
+    return cur.rowcount
+
+
 def load_messages(session_id: str) -> list[dict]:
     """Load all messages for a session in order.
 

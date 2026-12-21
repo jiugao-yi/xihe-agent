@@ -789,6 +789,36 @@ class ChatMixin:
                                      status=404)
         return web.json_response({"ok": True, "deleted": deleted})
 
+    async def delete_turn(self, request):
+        """POST /convs/{conv}/deleteturn — remove ONE turn (the user row
+        `user_msg_id`, its assistant/tool rows, up to the next real user row):
+        the user+agent exchange is the minimal delete unit. Unlike truncate,
+        later turns survive. Same turn-lock rule as truncate/delete."""
+        conv_id = request.match_info["conv"]
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        user_msg_id = str((body or {}).get("user_msg_id") or "").strip()
+        if not user_msg_id:
+            return web.json_response({"ok": False, "reason": "user_msg_id required"},
+                                      status=400)
+        if self._conv_turn_lock(conv_id).locked():
+            return web.json_response({"ok": False, "reason": "turn in progress"},
+                                     status=409)
+
+        def work():
+            from core.session.message_store import delete_turn_span
+            return delete_turn_span(str(conv_id), user_msg_id)
+
+        loop = asyncio.get_running_loop()
+        async with self._conv_turn_lock(conv_id):
+            deleted = await loop.run_in_executor(None, work)
+        if deleted == 0:
+            return web.json_response({"ok": False, "reason": "message not found"},
+                                     status=404)
+        return web.json_response({"ok": True, "deleted": deleted})
+
     async def regenerate_title(self, request):
         """Regenerate a conversation's title from its first exchange via the
         auxiliary LLM. Unlike auto-title (first turn only), this works on any
@@ -870,6 +900,7 @@ def add_routes(router, app):
     router.add_get("/convs/{conv}/trace/{msg_id}", app.get_trace)
     router.add_post("/convs/{conv}/reset", app.reset_session)
     router.add_post("/convs/{conv}/truncate", app.truncate_conv)
+    router.add_post("/convs/{conv}/deleteturn", app.delete_turn)
     router.add_post("/convs/{conv}/title", app.set_title)
     router.add_post("/convs/{conv}/title/regenerate", app.regenerate_title)
     router.add_post("/convs/{conv}/workspace", app.set_conv_workspace)

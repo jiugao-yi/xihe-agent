@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import {
   connectStream,
   deleteSession,
+  deleteTurn as deleteTurnApi,
   getConvTiming,
   getHealth,
   getHistory,
@@ -387,6 +388,10 @@ export interface DesktopState {
   /** Regenerate an assistant reply: keep the user message before it, truncate
    * from the turn's first row, and re-send that user message. */
   regenerateMessage: (index: number) => Promise<void>
+  /** Delete one turn (its user row + agent reply rows; later turns survive).
+   * Addressed by any message index in the turn — walks up to the owning
+   * user row. No-op while a turn is streaming or serve unreachable. */
+  deleteTurn: (index: number) => Promise<void>
   interrupt: () => void
   steer: (text: string) => void
   /** Answer the active turn's pending approval card (approve/deny buttons).
@@ -1883,6 +1888,29 @@ export const useStore = create<DesktopState>()((set, get) => {
       let target = index - 1
       while (target >= 0 && msgs[target] && msgs[target].role !== 'user') target -= 1
       await rollbackAndSend(target, null, { regenerate: true })
+    },
+
+    deleteTurn: async (index) => {
+      // Walk up from the addressed row to the turn's owning user row (folded
+      // turns = 1-2 assistant rows; index may be on the process row).
+      const convId = get().activeConvId
+      if (!convId || !get().serveConnected) return
+      const msgs = get().convs[convId]?.messages ?? []
+      let target = index
+      while (target >= 0 && msgs[target] && msgs[target].role !== 'user') target -= 1
+      const row = target >= 0 ? msgs[target] : undefined
+      if (!row || row.serveId == null) {
+        console.warn('[deleteTurn] skipped: no user row with a serve id above index', index)
+        return
+      }
+      const ok = await deleteTurnApi(convId, row.serveId)
+      if (!ok) {
+        console.warn('[deleteTurn] refused by serve (turn in progress or gone)')
+        return
+      }
+      // Adopt serve truth (fold history without the deleted turn; later
+      // turns survive — the next user row starts the following turn).
+      await refetchConv(convId, true)
     },
 
     interrupt: () => {

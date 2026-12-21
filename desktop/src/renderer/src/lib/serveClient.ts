@@ -1236,6 +1236,15 @@ export function deleteSession(convId: string): Promise<boolean> {
     .catch(() => false) // serve down / unreachable
 }
 
+/** `POST /convs/{id}/deleteturn` removes ONE turn (user row + its agent
+ * reply rows, up to the next real user row) — later turns survive. */
+export function deleteTurn(convId: string, userMsgId: string): Promise<boolean> {
+  return postJson<{ ok: boolean }>(
+    `/convs/${encodeURIComponent(convId)}/deleteturn`,
+    { user_msg_id: userMsgId }
+  ).then((r) => !!r?.ok)
+}
+
 /** `POST /convs/{id}/title` renames a conversation server-side. */
 export function setConversationTitle(convId: string, title: string): Promise<boolean> {
   return fetch(`${baseUrl}/convs/${encodeURIComponent(convId)}/title`, {

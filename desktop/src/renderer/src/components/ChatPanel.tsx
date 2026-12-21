@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldAlert,
   Square,
+  Trash2,
   X,
 } from 'lucide-react'
 import { useStore, type ApprovalMember, type Message, type PendingApproval, type PendingClarify } from '../appStore'
@@ -584,6 +585,7 @@ interface UserRowCbs {
   onCancelEdit: () => void
   onCopy: (m: Message) => void
   onResend: (index: number) => void
+  onDeleteTurn: (index: number) => void
   onPreviewFile: (path: string) => void
 }
 
@@ -672,6 +674,13 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
             onClick={() => cbs.onResend(i)}
           >
             <RotateCcw className="h-3.5 w-3.5" />
+          </HoverIconBtn>
+          <HoverIconBtn
+            title="删除本轮：移除这条消息及其回复（之后的轮次保留）"
+            disabled={disabled}
+            onClick={() => cbs.onDeleteTurn(i)}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
           </HoverIconBtn>
           <div className="flex max-w-full flex-col items-end gap-1">
             {!!m.attachments?.length && (
@@ -988,6 +997,7 @@ export function ChatPanel() {
   const interrupt = useStore((s) => s.interrupt)
   const steer = useStore((s) => s.steer)
   const resendMessage = useStore((s) => s.resendMessage)
+  const deleteTurn = useStore((s) => s.deleteTurn)
   const regenerateMessage = useStore((s) => s.regenerateMessage)
   const editAndResendMessage = useStore((s) => s.editAndResendMessage)
   const approve = useStore((s) => s.approve)
@@ -1270,8 +1280,9 @@ export function ChatPanel() {
     },
     onCopy: (m) => void copyMessage(m),
     onResend: (index) => void resendMessage(index),
+    onDeleteTurn: (index) => void deleteTurn(index),
     onPreviewFile: setPreviewPath,
-  }), [editAndResendMessage, resendMessage, copyMessage])
+  }), [editAndResendMessage, resendMessage, copyMessage, deleteTurn])
 
   const assistantCbs = useMemo<AssistantRowCbs>(() => ({
     onApprove: (id, approved, always) => approve(id, approved, always),
