@@ -227,9 +227,22 @@ export class ServeSupervisor {
     }
     if (h) {
       this.killExistingServe()
-      await this.waitForPortFree()
+      const freed = await this.waitForPortFree()
       if (superseded()) return
       if (this.stopped) return
+      // Kill didn't take (holder still healthy at the deadline) — spawning
+      // would 10048-loop into the restart backoff. Adopt the survivor and
+      // surface the failure instead.
+      if (!freed) {
+        this.owned = false
+        this.child = null
+        this.emit('running', {
+          version: h.version,
+          message: '重启失败：旧 xihe 进程未能停止（端口仍被占用），已继续使用现有实例',
+        })
+        this.scheduleLiveness()
+        return
+      }
     }
     this.spawnChild()
   }
@@ -241,21 +254,20 @@ export class ServeSupervisor {
     if (pid) killTree(pid)
   }
 
-  /** Poll until the port is truly re-bindable before spawning the fresh child.
-   *  TWO conditions, not one: /health silent (app gone) AND a trial bind
-   *  succeeds (kernel socket released). The health probe alone is not
-   *  enough on Windows — taskkill returns before the kernel releases the
-   *  listening socket, and a child spawned into that window dies with
-   *  10048 (bind race), the 2026-12-21 dev:restart loop. Bounded — a
-   *  stubborn holder falls through to spawnChild's restart backoff. */
-  private async waitForPortFree(): Promise<void> {
+  /** Wait until the killed serve is really gone before spawning the fresh
+   *  child. TWO conditions, not one: /health silent (app gone) AND a trial
+   *  bind succeeds (kernel socket released — Windows lingers the listening
+   *  socket ~500ms after taskkill; a child spawned into that window dies
+   *  10048, the 2026-12-21 dev:restart loop). Returns false when /health
+   *  STILL answers at the deadline — the kill didn't take (taskkill failed
+   *  or findPidOnPort missed), and the caller must not spawn into the
+   *  live serve. */
+  private async waitForPortFree(): Promise<boolean> {
     const deadline = Date.now() + 5_000
-    while (Date.now() < deadline) {
-      // /health silence first (cheap, zero side effects); trial-bind only
-      // then — the bind itself briefly holds the port, so it must be the
-      // last check before the spawn decision.
+    for (;;) {
       const h = await this.probe(READINESS_FETCH_MS)
-      if (!h && (await this.trialBind())) return
+      if (!h && (await this.trialBind())) return true
+      if (Date.now() > deadline) return !h
       await new Promise((r) => setTimeout(r, 200))
     }
   }

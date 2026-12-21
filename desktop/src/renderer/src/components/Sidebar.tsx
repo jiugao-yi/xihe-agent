@@ -319,7 +319,11 @@ export function Sidebar() {  const conversations = useStore((s) => s.conversatio
                 ? 'text-danger/90'
                 : 'text-warning/80'
           )}
-          title={xiheStatus?.state === 'not_found' ? xiheStatus.message : undefined}
+          title={xiheStatus?.state === 'not_found'
+            ? xiheStatus.message
+            : xiheStatus?.state === 'running'
+              ? xiheStatus.message ?? undefined  // adopt-after-failed-restart explains itself here
+              : undefined}
         >
           {serveConnected ? (
             <>
