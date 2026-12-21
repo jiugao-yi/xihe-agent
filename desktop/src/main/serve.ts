@@ -251,9 +251,11 @@ export class ServeSupervisor {
   private async waitForPortFree(): Promise<void> {
     const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
+      // /health silence first (cheap, zero side effects); trial-bind only
+      // then — the bind itself briefly holds the port, so it must be the
+      // last check before the spawn decision.
       const h = await this.probe(READINESS_FETCH_MS)
-      const bindable = await this.trialBind()
-      if (!h && bindable) return
+      if (!h && (await this.trialBind())) return
       await new Promise((r) => setTimeout(r, 200))
     }
   }
