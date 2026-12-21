@@ -20,6 +20,7 @@
 // browser bundle can't import from main).
 
 import { spawn, type ChildProcess } from 'child_process'
+import { createServer } from 'net'
 import { join, isAbsolute } from 'path'
 import {
   createWriteStream, statSync, renameSync, unlinkSync, type WriteStream,
@@ -240,17 +241,35 @@ export class ServeSupervisor {
     if (pid) killTree(pid)
   }
 
-  /** Poll /health until the killed serve stops answering (port released), so the
-   *  fresh child doesn't hit web.run_app on a still-bound port. Bounded — if the
-   *  old process is stubborn we spawn anyway and let spawnChild's restart
-   *  backoff handle a transient bind error. */
+  /** Poll until the port is truly re-bindable before spawning the fresh child.
+   *  TWO conditions, not one: /health silent (app gone) AND a trial bind
+   *  succeeds (kernel socket released). The health probe alone is not
+   *  enough on Windows — taskkill returns before the kernel releases the
+   *  listening socket, and a child spawned into that window dies with
+   *  10048 (bind race), the 2026-12-21 dev:restart loop. Bounded — a
+   *  stubborn holder falls through to spawnChild's restart backoff. */
   private async waitForPortFree(): Promise<void> {
     const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
       const h = await this.probe(READINESS_FETCH_MS)
-      if (!h) return
+      const bindable = await this.trialBind()
+      if (!h && bindable) return
       await new Promise((r) => setTimeout(r, 200))
     }
+  }
+
+  /** Trial-bind the port and release immediately — true iff the kernel will
+   *  let a fresh listener bind it. SO_REUSEADDR semantics differ per OS;
+   *  Node's listen() matches what a real server would face closely enough
+   *  for this gate (Windows blocks a second bind while the dead owner's
+   *  socket lingers, which is exactly the race being detected). */
+  private trialBind(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const srv = createServer()
+      srv.once('error', () => resolve(false))
+      srv.once('listening', () => srv.close(() => resolve(true)))
+      srv.listen(this.port, this.host)
+    })
   }
 
   private spawnChild(): void {
