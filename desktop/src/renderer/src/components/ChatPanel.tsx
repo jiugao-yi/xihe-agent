@@ -600,13 +600,17 @@ interface AssistantRowCbs {
   onContinue: () => void
 }
 
-const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disabled, cbs }: {
+const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disabled, deletable, cbs }: {
   m: Message
   i: number
   editing: boolean
   editText: string
   copied: boolean
   disabled: boolean
+  /** The turn has a serve row id (persisted) — the delete button works only
+   *  against a real DB row; an optimistic bubble or a stale-history row has
+   *  none and stays unclickable instead of failing silently on click. */
+  deletable: boolean
   cbs: UserRowCbs
 }) {
   const editTaRef = useRef<HTMLTextAreaElement>(null)
@@ -676,8 +680,10 @@ const UserRow = memo(function UserRow({ m, i, editing, editText, copied, disable
             <RotateCcw className="h-3.5 w-3.5" />
           </HoverIconBtn>
           <HoverIconBtn
-            title="删除本轮：移除这条消息及其回复（之后的轮次保留）"
-            disabled={disabled}
+            title={deletable
+              ? '删除本轮：移除这条消息及其回复（之后的轮次保留）'
+              : '本轮尚无服务端记录（未完成或历史未同步），暂不能删除'}
+            disabled={!deletable}
             onClick={() => cbs.onDeleteTurn(i)}
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -1572,6 +1578,7 @@ export function ChatPanel() {
                   editText={editText}
                   copied={copiedId === m.id}
                   disabled={pending}
+                  deletable={!pending && m.msgId != null}
                   cbs={userCbs}
                 />
               ) : (

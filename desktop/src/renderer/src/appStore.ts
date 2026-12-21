@@ -1518,7 +1518,7 @@ export const useStore = create<DesktopState>()((set, get) => {
     const mapped = await fetchHistory(convId)
     const target = mapped[index]
     if (!target || target.role !== 'user' || target.msgId == null) {
-      console.warn('[rollback] skipped: no user row with a serve id at index', index)
+      console.warn('[rollback] skipped: no user row with a msg_id at index', index)
       return
     }
     const ok = await truncateConversation(convId, target.msgId)
@@ -1900,7 +1900,7 @@ export const useStore = create<DesktopState>()((set, get) => {
       while (target >= 0 && msgs[target] && msgs[target].role !== 'user') target -= 1
       const row = target >= 0 ? msgs[target] : undefined
       if (!row || row.msgId == null) {
-        console.warn('[deleteTurn] skipped: no user row with a serve id above index', index)
+        console.warn('[deleteTurn] skipped: no user row with a msg_id above index', index)
         return
       }
       const ok = await deleteTurnApi(convId, row.msgId)
