@@ -12,7 +12,7 @@
 
 ## Concepts (概念 / 规范)
 
-- [0084 LLM mock 模式——运行时假模型与剧本契约](concepts/0084_llm-mock-mode-script-contract.md) — mock.enabled 端到端假应答（真工具/真落库/真 WS）；剧本单一来源 script_file（config 内联 scenarios 已删，2026-12-16），参考剧本 src/mock/mock-script.yaml；游标从消息列表推导（并发会话安全）；占位符三件套 {tool_result}(全量+4000硬顶)/{user_message}/{tool_result.field}(值级递归，接龙须成对紧跟)；reasoning-only 步触发 nudge 死循环；gateway 独立端口（2026-12-16）
+- [0084 LLM mock 模式——运行时假模型与剧本契约](concepts/0084_llm-mock-mode-script-contract.md) — mock.enabled 端到端假应答（真工具/真落库/真 WS）；剧本单一来源 script_file（config 内联 scenarios 已删，2026-12-16），参考剧本 mock/mock-script.yaml（仓库根）；游标从消息列表推导（并发会话安全）；占位符三件套 {tool_result}(全量+4000硬顶)/{user_message}/{tool_result.field}(值级递归，接龙须成对紧跟)；reasoning-only 步触发 nudge 死循环；gateway 独立端口（2026-12-16）
 - [0002 工具注册表与调用链](concepts/0002_tool-registry-and-dispatch.md) — ToolRegistry 自注册 + dispatch（审批单门 + 0082 投递记录 _delivery 管线）+ toolset + AuxiliaryClient + 子 agent + 三层上下文防御 + 全并行 Wave（0075）
 - [0003 浏览器工具集](concepts/0003_browser-tools.md) — Playwright、a11y tree + ref ID、**CDP 托管默认** + persistent 兜底、browser_logout
 - [0004 上下文压缩机制](concepts/0004_context-compression.md) — 4 步算法、tail 保护、增量摘要
