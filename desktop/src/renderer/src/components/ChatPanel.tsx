@@ -1328,6 +1328,9 @@ export function ChatPanel() {
       <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
         <BrandMark className="h-14 w-14" />
         <div className="text-sm text-ink-4">还没有对话</div>
+        {!serveConnected && (
+          <div className="text-xs text-warning/70">xihe未连接，等待启动…</div>
+        )}
         <button
           onClick={() => newConversation()}
           className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-sm font-medium text-white hover:opacity-90"

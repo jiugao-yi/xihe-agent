@@ -848,8 +848,9 @@ function createWindow(): void {
     return null
   })
 
-  // NOTE: no ready-to-show → show(). The window stays hidden until serve is
-  // ready (maybeShowMain).
+  // NOTE: no ready-to-show event consumed — reveal is driven by
+  // did-finish-load (createWindow tail) + serve-status terminal states +
+  // the 12s safety timeout, whichever lands first.
   mainWin.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
     return { action: 'deny' }
@@ -857,6 +858,16 @@ function createWindow(): void {
 
   // electron-vite: dev server URL in dev, built file in production.
   const devUrl = process.env['ELECTRON_RENDERER_URL']
+  // Reveal as soon as the renderer has LOADED (not serve-ready): the React
+  // UI renders immediately with its disconnected states ("xihe未连接，等待
+  // 启动…" + empty lists), and serve data streams in when the link comes up.
+  // Waiting for serve kept the window hidden 1-2s+ with nothing to show for
+  // it; the UI is the loading state now.
+  const reveal = () => maybeShowMain()
+  mainWin.webContents.once('did-finish-load', reveal)
+  mainWin.webContents.once('render-process-gone', () => {
+    mainWin?.webContents.off?.('did-finish-load', reveal)
+  })
   if (devUrl) {
     void mainWin.loadURL(devUrl)
   } else {
@@ -883,7 +894,7 @@ app.whenReady().then(async () => {
   })
 
   registerIpc()
-  createWindow() // hidden — revealed by maybeShowMain when serve is ready
+  createWindow() // hidden — revealed on renderer load (UI-first); serve data streams in
 
   // xfile:///<percent-encoded absolute path> → the local file (images + pdf).
   // The renderer encodes the whole path as one segment — a raw drive letter
