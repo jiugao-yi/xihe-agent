@@ -25,7 +25,8 @@ import { desktop, type DirEntry, type FsResult, type GitStatus } from '../lib/de
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
 import { DocxView } from './DocxView'
-import { XlsxView } from './XlsxView'
+const XlsxView = lazy(() => import('./XlsxView')
+  .then((m) => ({ default: m.XlsxView })))
 import { useStore, type Workspace } from '../appStore'
 import { cn } from '../lib/cn'
 import { Resizer, usePanelSize } from './Resizer'
@@ -1370,7 +1371,11 @@ export function FileTreePanel({ workspace, className, onCollapse, onRunFile, onE
               />
             )}
             {content.state === 'docx' && <DocxView path={selectedFile} />}
-            {content.state === 'xlsx' && <XlsxView path={selectedFile} />}
+            {content.state === 'xlsx' && (
+              <Suspense fallback={<div className="h-full px-3 py-2 text-xs text-ink-4">表格视图加载中…</div>}>
+                <XlsxView path={selectedFile} />
+              </Suspense>
+            )}
             {content.state === 'binary' && (
               <div className="px-3 py-2 text-xs text-ink-4">
                 二进制文件

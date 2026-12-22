@@ -4,7 +4,8 @@ import { desktop } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
 import { DocxView } from './DocxView'
-import { XlsxView } from './XlsxView'
+const XlsxView = lazy(() => import('./XlsxView')
+  .then((m) => ({ default: m.XlsxView })))
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
 
@@ -119,7 +120,9 @@ export function FileOverlay({ path, onClose }: { path: string; onClose: () => vo
           )}
           {st.s === 'xlsx' && (
             <div className="h-full">
-              <XlsxView path={path} />
+              <Suspense fallback={<div className="h-full" />}>
+                <XlsxView path={path} />
+              </Suspense>
             </div>
           )}
           {(st.s === 'text' || st.s === 'loading' || st.s === 'img' || st.s === 'binary' || st.s === 'error') && (

@@ -4,7 +4,8 @@ import { desktop, type ReadResult } from '../lib/desktop'
 import { detectLanguage } from '../lib/lang'
 import { localImgUrl } from '../lib/localImage'
 import { DocxView } from './DocxView'
-import { XlsxView } from './XlsxView'
+const XlsxView = lazy(() => import('./XlsxView')
+  .then((m) => ({ default: m.XlsxView })))
 import { useStore } from '../appStore'
 import { cn } from '../lib/cn'
 import { Markdown } from './Markdown'
@@ -406,7 +407,11 @@ function FileBody({
     return <DocxView path={path} />
   }
   if (content.state === 'xlsx') {
-    return <XlsxView path={path} />
+    return (
+      <Suspense fallback={<div className="h-full" />}>
+        <XlsxView path={path} />
+      </Suspense>
+    )
   }
   // PDFs render in Chromium's built-in viewer inside an iframe, fed by the
   // same xfile:// protocol — no text pipeline, no draft/save.
