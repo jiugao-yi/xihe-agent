@@ -43,7 +43,9 @@ export function killTree(pid: number | null | undefined): void {
  *  Synchronous on purpose everywhere, not just before-quit: an async variant
  *  was tried for the boot/restart paths and regressed (the lookup silently
  *  failed → stale serve never killed → every fresh child died on bind 10048).
- *  The ~1s main-process block on 重启xihe is the price of reliability. */
+ *  The ~1s main-process block on 重启xihe is the price of reliability.
+ *  Re-evaluated 2026-12-21: still sync — low-frequency op, and the block is
+ *  followed by a 5s async waitForPortFree anyway. */
 export function findPidOnPort(port: number): number | null {
   try {
     if (process.platform === 'win32') {

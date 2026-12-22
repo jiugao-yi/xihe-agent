@@ -32,6 +32,30 @@ def serve_url(config: dict) -> str:
         serve_cfg.get("url") or "http://127.0.0.1:7788"
 
 
+async def absence_watchdog(serve_url: str, config_path: "str | None",
+                           stop: "asyncio.Event | None" = None,
+                           interval: float = 10.0, threshold: int = 3) -> None:
+    """Endpoint-side serve liveness loop: while the endpoint lives, watch for
+    a serve that has been absent ~interval*threshold and nobody restored —
+    then escalate to ensure_serve (which itself yields for concurrent
+    restorers before spawning). One implementation for CLI and gateway; the
+    copies had drifted in comments/imports and would drift in behavior."""
+    from core.protocols.serve_client import probe
+    misses = 0
+    while stop is None or not stop.is_set():
+        await asyncio.sleep(interval)
+        if await probe(serve_url):
+            misses = 0
+            continue
+        misses += 1
+        if misses >= threshold:
+            logger.warning("serve absent for ~%ds — escalating to "
+                           "ensure_serve (no endpoint spawned one)",
+                           int(interval * threshold))
+            await ensure_serve(serve_url, config_path)
+            misses = 0
+
+
 async def ensure_serve(url: str, config_path: "str | None" = None) -> bool:
     """Serve reachable? If not, yield for a possible concurrent restorer,
     then spawn `xihe serve` (detached) if still absent and wait for
@@ -53,7 +77,15 @@ async def ensure_serve(url: str, config_path: "str | None" = None) -> bool:
         return True
     logger.info("serve still absent at %s; spawning one", url)
     try:
-        cmd = [sys.executable, "-m", "app.main", "serve"]
+        # Bind host/port from the TARGET URL, not config defaults — when the
+        # URL came from XIHE_SERVE_URL / platforms.serve.url (non-7788), a
+        # default-bind child would listen on 7788 while the endpoint probes
+        # the configured port forever.
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        cmd = [sys.executable, "-m", "app.main", "serve",
+               "--host", u.hostname or "127.0.0.1",
+               "--port", str(u.port or 7788)]
         if config_path:
             cmd += ["--config", config_path]
         subprocess.Popen(
