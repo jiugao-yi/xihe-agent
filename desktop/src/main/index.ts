@@ -937,7 +937,17 @@ app.whenReady().then(async () => {
       lastServeState = s.state
     },
   })
-  supervisor.start()
+  // Spawn serve AFTER the renderer has loaded: the python child's cold
+  // start (dependency imports are CPU-heavy) competes with the renderer's
+  // module fetch+parse for the same cores — launching both at once starved
+  // the renderer 1-2s (measured: UI instant with the spawn suppressed,
+  // slow with it enabled). The renderer's disconnected states cover the gap.
+  const bootServe = () => { supervisor?.start() }
+  if (mainWin?.webContents) {
+    mainWin.webContents.once('did-finish-load', bootServe)
+  } else {
+    bootServe()
+  }
 
   // Safety net: if serve hasn't reached 'running' by now (slow boot, or
   // crash-loop flapping), show the window anyway so the status is visible.
