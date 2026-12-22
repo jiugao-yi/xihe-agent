@@ -4,9 +4,74 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>xihe</title>
+    <style>
+      /* Boot skeleton + backdrop — inline in the HTML so it paints before any
+         vite module loads (dev has no built stylesheet; a bare body would
+         flash white / show an empty frame for the 1-2s of module-graph
+         fetch + React mount). Values mirror index.css tokens: the dark
+         backdrop matches --c-app, the skeleton fades out on mount. */
+      html { color-scheme: dark; background: #0a0a0a }
+      @media (prefers-color-scheme: light) {
+        html { color-scheme: light; background: #f5f6f8 }
+      }
+      #boot-skeleton { position: fixed; inset: 0; display: flex; z-index: 9999;
+        background: #0a0a0a; transition: opacity .25s ease; }
+      @media (prefers-color-scheme: light) { #boot-skeleton { background: #f5f6f8 } }
+      .sk-rail { width: 44px; border-right: 1px solid rgba(128,128,128,.15); }
+      .sk-side { width: 260px; border-right: 1px solid rgba(128,128,128,.15);
+        padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+      .sk-main { flex: 1; display: flex; flex-direction: column; }
+      .sk-pill { height: 12px; border-radius: 6px;
+        background: rgba(128,128,128,.18); }
+      .sk-pill.w70 { width: 70%; } .sk-pill.w45 { width: 45%; }
+      .sk-bubble { height: 56px; border-radius: 10px;
+        background: rgba(128,128,128,.10); }
+      @media (prefers-color-scheme: light) {
+        .sk-pill { background: rgba(100,100,100,.16) }
+        .sk-bubble { background: rgba(100,100,100,.10) }
+      }
+      .sk-anim { animation: skpulse 1.6s ease-in-out infinite }
+      @keyframes skpulse { 0%,100% { opacity: .55 } 50% { opacity: 1 } }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <!-- Static UI silhouette (left rail / sidebar / chat pane) — replaced by
+         the real React tree on mount: main.tsx removes it after first paint. -->
+    <div id="boot-skeleton" aria-hidden="true">
+      <div class="sk-rail"></div>
+      <div class="sk-side">
+        <div class="sk-pill w70 sk-anim"></div>
+        <div class="sk-pill w45"></div>
+        <div class="sk-pill w70"></div>
+        <div class="sk-pill w45 sk-anim"></div>
+      </div>
+      <div class="sk-main">
+        <div style="padding: 14px 18px; display: flex; flex-direction: column;
+          gap: 12px; max-width: 520px; width: 60%; margin: 0 auto; padding-top: 48px;">
+          <div class="sk-pill w45 sk-anim"></div>
+          <div class="sk-bubble"></div>
+          <div class="sk-pill w70"></div>
+          <div class="sk-bubble sk-anim" style="align-self: flex-end; width: 75%"></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      // Fade the skeleton the moment React has painted the real tree:
+      // requestAnimationFrame after mount (called from main.tsx) flips
+      // opacity, then removal follows the transition end.
+      window.__dismissBootSkeleton = function () {
+        const sk = document.getElementById('boot-skeleton')
+        if (!sk) return
+        requestAnimationFrame(() => {
+          sk.style.opacity = '0'
+          sk.addEventListener('transitionend', () => sk.remove(),
+            { once: true })
+          // Belt and braces: force-remove even if transitionend never fires
+          setTimeout(() => sk.remove(), 400)
+        })
+      }
+    </script>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>
