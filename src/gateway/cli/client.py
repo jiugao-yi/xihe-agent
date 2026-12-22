@@ -270,15 +270,30 @@ class ReplClient:
 
         # 缺位升级：serve 死透且无人拉起（连续 ~30s 探活失败）→ 升级为
         # owner 走 ensure_serve（探活优先，只在真缺位时 spawn）——单 CLI
-        # 场景的自愈兜底，与 gateway 的 watchdog 同语义（同一实现）。
-        from core.support.serve_spawn import absence_watchdog
+        # 场景的自愈兜底，与 gateway 的 watchdog 同语义。
+        async def _absence_watchdog():
+            misses = 0
+            while True:
+                await asyncio.sleep(10)
+                from core.protocols.serve_client import probe
+                if await probe(self.serve_url):
+                    misses = 0
+                    continue
+                misses += 1
+                if misses >= 3:
+                    from core.support.serve_spawn import ensure_serve
+                    logger.warning("serve absent for ~30s — escalating to "
+                                   "ensure_serve (no endpoint spawned one)")
+                    await ensure_serve(self.serve_url, self._config_path)
+                    misses = 0
+
         await asyncio.gather(
             reconnect_loop(self.serve_url, None, _on_stream_events,
                            identity_frame=self._attach_frame,
                            channel="stream", on_connected=_on_stream),
             reconnect_loop(self.serve_url, None, _no_control_events,
                            channel="control", on_connected=_on_control),
-            absence_watchdog(self.serve_url, self._config_path),
+            _absence_watchdog(),
         )
 
     def _dispatch(self, ev: dict) -> None:

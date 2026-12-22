@@ -20,11 +20,7 @@ from core.config import load_config, seed_default_config, AGENT_HOME, \
     api_key_missing_message
 from core.services.diagnostics import (platform_missing_fields,
                                         platform_config_missing_message)
-from core.support.serve_spawn import (
-    serve_url as _serve_url,
-    ensure_serve as _ensure_serve,
-    absence_watchdog,
-)
+from core.support.serve_spawn import serve_url as _serve_url, ensure_serve as _ensure_serve
 
 logger = logging.getLogger("gateway.bridge")
 
@@ -100,9 +96,23 @@ def run_gateway(args):
         # 缺位升级：serve 重启（其他端显式重启/崩溃）期间只重连不拉起；
         # 但若 serve 长时间缺位（连续探活失败 ≈30s）说明没人会拉了——
         # 升级为 owner 走 ensure_serve（探活优先，只在真缺位时 spawn）。
-        watchdog = asyncio.create_task(
-            absence_watchdog(_serve_url(config), getattr(args, "config", None),
-                             stop=stop))
+        async def _absence_watchdog():
+            misses = 0
+            while not stop.is_set():
+                await asyncio.sleep(10)
+                from core.protocols.serve_client import probe
+                if await probe(_serve_url(config)):
+                    misses = 0
+                    continue
+                misses += 1
+                if misses >= 3:
+                    logger.warning("serve absent for ~30s — escalating to "
+                                   "ensure_serve (no endpoint spawned one)")
+                    await _ensure_serve(_serve_url(config),
+                                        getattr(args, "config", None))
+                    misses = 0
+
+        watchdog = asyncio.create_task(_absence_watchdog())
 
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:

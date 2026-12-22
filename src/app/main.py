@@ -34,14 +34,14 @@ from core.version import VERSION
 
 def cmd_chat(args):
     if getattr(args, "restart_serve", False):
-        _restart_serve_if_running(getattr(args, "config", None))
+        _restart_serve_if_running()
     from gateway.cli.cli import run_chat
     return run_chat(args)
 
 
 def cmd_gateway(args):
     if getattr(args, "restart_serve", False):
-        _restart_serve_if_running(getattr(args, "config", None))
+        _restart_serve_if_running()
     from gateway.run import run_gateway
     return run_gateway(args)
 
@@ -278,13 +278,10 @@ def _kill_serve_on_port(url: str) -> bool:
     return killed
 
 
-def _restart_serve_if_running(config_path=None):
+def _restart_serve_if_running():
     """Kill a reachable xihe serve so this process re-spawns it with fresh
-    code. Target = the instance's own serve URL (config/env override can
-    move the port — a hardcoded 7788 misses multi-instance setups)."""
-    from core.support.serve_spawn import serve_url
-    url = serve_url(load_config(config_path))
-    _kill_serve_on_port(url)
+    code."""
+    _kill_serve_on_port("http://127.0.0.1:7788")
 
 
 def main():
