@@ -870,16 +870,25 @@ function createWindow(): void {
     } catch { /* best-effort */ }
   }
   mainWin.webContents.once('dom-ready', () => logBoot('renderer dom-ready'))
-  mainWin.webContents.once('did-finish-load', () => {
-    logBoot('renderer did-finish-load (reveal + deferred serve spawn fire here)')
-  })
+  // Reveal on ready-to-show (Chromium's FIRST COMPOSITED FRAME, not just
+  // DOM-loaded): showing at did-finish-load flashes the system-white window
+  // for the ~100-300ms before the compositor commits the dark content.
+  // did-finish-load stays as the deferred-serve-spawn trigger only.
   const reveal = () => {
-    logBoot('maybeShowMain — window SHOWN')
+    logBoot('renderer ready-to-show — window SHOWN (first frame composited)')
     maybeShowMain()
   }
-  mainWin.webContents.once('did-finish-load', reveal)
-  mainWin.webContents.once('render-process-gone', () => {
-    mainWin?.webContents.off?.('did-finish-load', reveal)
+  mainWin.once('ready-to-show', reveal)
+  mainWin.webContents.once('did-finish-load', () => {
+    logBoot('renderer did-finish-load (deferred serve spawn fires here)')
+  })
+  // Fallbacks when ready-to-show never fires (hung compositor): the load
+  // promise + terminal serve states + 12s timer still reveal.
+  mainWin.webContents.once('did-finish-load', () => {
+    setTimeout(() => { if (!mainShown) reveal() }, 1_000)
+  })
+  mainWin.once('closed', () => {
+    mainWin?.off?.('ready-to-show', reveal)
   })
   if (devUrl) {
     void mainWin.loadURL(devUrl)
