@@ -2373,7 +2373,29 @@ export const useStore = create<DesktopState>()((set, get) => {
       // a chain-parameter `prefer` would be lost; the store field survives
       // any trigger (consumed once by pickActive).
       if (restored) set({ restorePref: restored })
-      await get().connectServe(restored)
+      // Gate on main's serve state: connecting while main is force-replacing
+      // the serve (dev:restart / settings restart) would land on the OLD
+      // process — its data renders, then the kill tears the connection down.
+      // Only gate when main has SPOKEN (a non-starting status was pushed or
+      // pulled): no status at all (tests, or a main older than this protocol)
+      // means nobody is replacing anything — connect immediately.
+      const st0 = get().xiheStatus?.state
+      if (st0 && st0 !== 'running' && st0 !== 'not_found' && st0 !== 'errored') {
+        await new Promise<void>((resolve) => {
+          let settled = false
+          const done = () => { if (!settled) { settled = true; off(); resolve() } }
+          const off = useStore.subscribe((s) => {
+            const st = s.xiheStatus?.state
+            if (st === 'running' || st === 'not_found' || st === 'errored') done()
+          })
+          // Bounded: main's 12s forced-show/liveness guarantees a terminal
+          // state; resolve regardless so hydrate-only boot still completes.
+          setTimeout(done, 15_000)
+        })
+      }
+      if (get().xiheStatus?.state !== 'not_found' && get().xiheStatus?.state !== 'errored') {
+        await get().connectServe(restored)
+      }
       const active = get().activeConvId
       if (active) await activateConversation(active)
     },
