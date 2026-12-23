@@ -20,7 +20,6 @@
 // browser bundle can't import from main).
 
 import { spawn, type ChildProcess } from 'child_process'
-import { createServer } from 'net'
 import { join, isAbsolute } from 'path'
 import {
   createWriteStream, statSync, renameSync, unlinkSync, type WriteStream,
@@ -228,85 +227,38 @@ export class ServeSupervisor {
       return
     }
     if (h) {
-      this.writeLine('[boot-probe] forceOwn: killing existing serve...')
       await this.killExistingServe()
-      this.writeLine('[boot-probe] forceOwn: entering waitForPortFree')
-      const freed = await this.waitForPortFree()
-      this.writeLine(`[boot-probe] forceOwn: waitForPortFree -> ${freed}`)
-      if (superseded()) return
-      if (this.stopped) return
-      // Kill didn't take (holder still healthy at the deadline) — spawning
-      // would 10048-loop into the restart backoff. Adopt the survivor and
-      // surface the failure instead.
-      if (!freed) {
-        this.owned = false
-        this.child = null
-        this.emit('running', {
-          version: h.version,
-          message: '重启失败：旧 xihe 进程未能停止（端口仍被占用），已继续使用现有实例',
-        })
-        this.scheduleLiveness()
-        return
-      }
     }
+    await this.waitForPortFree()
+    if (superseded()) return
+    if (this.stopped) return
     this.spawnChild()
   }
 
-  /** Kill whatever xihe serve(s) hold our port (best-effort). Only called
-   *  after /health confirmed a xihe is there, so we never kill an unrelated
-   *  app. ALL holders die: a restart-race can leave more than one (external
-   *  spawner + desktop child interleave) — killing only the first leaves the
-   *  survivor to 10048-loop every fresh child (2026-12-23 settings-restart
-   *  storm: two listeners, one killed, new child bounced 16 cycles).
-   *  Async: the netstat lookup measured 2.5s on a busy machine — execSync
-   *  froze the main process that long; the async form only awaits inside
-   *  boot()'s superseded guard. */
+  /** Kill everything listening on our port. Port is the ONLY source of
+   *  truth: no /health identity check, no owned/adopted distinction — any
+   *  holder (ours, external, a race leftover) blocks the fresh child's bind,
+   *  so all of them die. Retries once if a kill didn't take. */
   private async killExistingServe(): Promise<void> {
-    this.writeLine('[boot-probe] killExistingServe: locating pid...')
-    const pids = await findPidsOnPortAsync(this.port)
-    if (pids.length) {
-      this.writeLine(`[boot-probe] killExistingServe: taskkill tree pids=${pids.join(',')}`)
+    for (let round = 0; round < 2; round++) {
+      const pids = await findPidsOnPortAsync(this.port)
+      if (!pids.length) return
+      this.writeLine(`[boot-probe] killExistingServe: taskkill pids=${pids.join(',')}`)
       for (const pid of pids) killTree(pid)
-      this.writeLine('[boot-probe] killExistingServe: taskkill returned')
-    } else {
-      this.writeLine('[boot-probe] killExistingServe: NO PID found on port!')
     }
   }
 
-  /** Wait until the killed serve is really gone before spawning the fresh
-   *  child. TWO conditions, not one: /health silent (app gone) AND a trial
-   *  bind succeeds (kernel socket released — Windows lingers the listening
-   *  socket ~500ms after taskkill; a child spawned into that window dies
-   *  10048, the 2026-12-21 dev:restart loop). Returns false when /health
-   *  STILL answers at the deadline — the kill didn't take (taskkill failed
-   *  or findPidOnPort missed), and the caller must not spawn into the
-   *  live serve. */
-  private async waitForPortFree(): Promise<boolean> {
+  /** Wait until NOTHING listens on the port (the fresh child will bind it).
+   *  Port-only check — the authoritative bind-level state, simpler and
+   *  stricter than any health-probe combination. Bounded; a stubborn holder
+   *  falls through to spawnChild's restart backoff. */
+  private async waitForPortFree(): Promise<void> {
     const deadline = Date.now() + 5_000
-    let iter = 0
-    for (;;) {
-      const h = await this.probe(READINESS_FETCH_MS)
-      if (!h && (await this.trialBind())) return true
-      iter += 1
-      if (iter <= 3 || iter % 10 === 0)
-        this.writeLine(`[boot-probe] waitForPortFree iter=${iter}: health=${!!h} waiting...`)
-      if (Date.now() > deadline) return !h
+    while (Date.now() < deadline) {
+      const pids = await findPidsOnPortAsync(this.port)
+      if (!pids.length) return
       await new Promise((r) => setTimeout(r, 200))
     }
-  }
-
-  /** Trial-bind the port and release immediately — true iff the kernel will
-   *  let a fresh listener bind it. SO_REUSEADDR semantics differ per OS;
-   *  Node's listen() matches what a real server would face closely enough
-   *  for this gate (Windows blocks a second bind while the dead owner's
-   *  socket lingers, which is exactly the race being detected). */
-  private trialBind(): Promise<boolean> {
-    return new Promise((resolve) => {
-      const srv = createServer()
-      srv.once('error', () => resolve(false))
-      srv.once('listening', () => srv.close(() => resolve(true)))
-      srv.listen(this.port, this.host)
-    })
   }
 
   private spawnChild(): void {
