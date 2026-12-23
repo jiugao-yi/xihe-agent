@@ -61,30 +61,42 @@ export function findPidOnPort(port: number): number | null {
 }
 
 /** Async twin of findPidOnPort — never blocks the main process. Use in boot/
- *  restart paths (callers are async and superseded-guarded). */
-export function findPidOnPortAsync(port: number): Promise<number | null> {
+ *  restart paths (callers are async and superseded-guarded). Returns ALL
+ *  holders (a race can leave more than one; the sync single form is for
+ *  display purposes only). */
+export function findPidsOnPortAsync(port: number): Promise<number[]> {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
       execFile('netstat', ['-ano'], { windowsHide: true }, (err, stdout) => {
-        if (err) return resolve(null)
-        resolve(parseNetstat(String(stdout), port))
+        if (err) return resolve([])
+        resolve(parseNetstatPids(String(stdout), port))
       })
       return
     }
     execFile('lsof', ['-ti', `tcp:${port}`], {}, (err, stdout) => {
-      if (err) return resolve(null)
-      const first = Number(String(stdout).trim().split('\n')[0])
-      resolve(Number.isFinite(first) && first > 0 ? first : null)
+      if (err) return resolve([])
+      resolve(String(stdout).trim().split('\n')
+        .map((l) => Number(l))
+        .filter((n) => Number.isFinite(n) && n > 0))
     })
   })
 }
 
-function parseNetstat(out: string, port: number): number | null {
+function parseNetstatPids(out: string, port: number): number[] {
+  // ALL listening PIDs on the port — a restart-race can leave more than one
+  // holder (external spawner + desktop child interleave). Killing only the
+  // first leaves the survivor to 10048-loop the fresh child.
   const portRe = new RegExp(`:${port}\\b`)
+  const pids = new Set<number>()
   for (const line of out.split(/\r?\n/)) {
     if (!line.includes('LISTENING') || !portRe.test(line)) continue
     const m = line.match(/(\d+)\s*$/)
-    if (m) return Number(m[1])
+    if (m) pids.add(Number(m[1]))
   }
-  return null
+  return [...pids]
+}
+
+function parseNetstat(out: string, port: number): number | null {
+  const pids = parseNetstatPids(out, port)
+  return pids[0] ?? null
 }

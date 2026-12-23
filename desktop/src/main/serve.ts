@@ -25,7 +25,7 @@ import { join, isAbsolute } from 'path'
 import {
   createWriteStream, statSync, renameSync, unlinkSync, type WriteStream,
 } from 'fs'
-import { killTree, findPidOnPort, findPidOnPortAsync } from './proc'
+import { killTree, findPidOnPort, findPidsOnPortAsync } from './proc'
 import { desktopDataDir } from './dataDir'
 
 export type XiheStatusState = 'starting' | 'running' | 'stopped' | 'errored' | 'not_found'
@@ -252,17 +252,21 @@ export class ServeSupervisor {
     this.spawnChild()
   }
 
-  /** Kill whatever xihe serve holds our port (best-effort). Only called after
-   *  /health confirmed a xihe is there, so we never kill an unrelated app.
+  /** Kill whatever xihe serve(s) hold our port (best-effort). Only called
+   *  after /health confirmed a xihe is there, so we never kill an unrelated
+   *  app. ALL holders die: a restart-race can leave more than one (external
+   *  spawner + desktop child interleave) — killing only the first leaves the
+   *  survivor to 10048-loop every fresh child (2026-12-23 settings-restart
+   *  storm: two listeners, one killed, new child bounced 16 cycles).
    *  Async: the netstat lookup measured 2.5s on a busy machine — execSync
    *  froze the main process that long; the async form only awaits inside
    *  boot()'s superseded guard. */
   private async killExistingServe(): Promise<void> {
     this.writeLine('[boot-probe] killExistingServe: locating pid...')
-    const pid = await findPidOnPortAsync(this.port)
-    if (pid) {
-      this.writeLine(`[boot-probe] killExistingServe: taskkill tree pid=${pid}`)
-      killTree(pid)
+    const pids = await findPidsOnPortAsync(this.port)
+    if (pids.length) {
+      this.writeLine(`[boot-probe] killExistingServe: taskkill tree pids=${pids.join(',')}`)
+      for (const pid of pids) killTree(pid)
       this.writeLine('[boot-probe] killExistingServe: taskkill returned')
     } else {
       this.writeLine('[boot-probe] killExistingServe: NO PID found on port!')
