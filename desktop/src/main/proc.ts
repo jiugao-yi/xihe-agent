@@ -5,7 +5,7 @@
 // PID. xihe's console_script trampoline spawns python as a child (would be
 // orphaned), so a process-tree kill is required to actually clean up.
 
-import { spawnSync, execSync } from 'child_process'
+import { spawnSync, execSync, execFile } from 'child_process'
 
 /** Best-effort kill of an entire process tree rooted at `pid`. Never throws.
  *  - Windows: `taskkill /PID <pid> /T /F` walks the tree.
@@ -40,12 +40,12 @@ export function killTree(pid: number | null | undefined): void {
  *    is matched with a word boundary so port 778 isn't confused with 7788.
  *  - POSIX:   `lsof -ti tcp:<port>` prints the PID directly.
  *
- *  Synchronous on purpose everywhere, not just before-quit: an async variant
- *  was tried for the boot/restart paths and regressed (the lookup silently
- *  failed → stale serve never killed → every fresh child died on bind 10048).
- *  The ~1s main-process block on 重启xihe is the price of reliability.
- *  Re-evaluated 2026-12-21: still sync — low-frequency op, and the block is
- *  followed by a 5s async waitForPortFree anyway. */
+ *  The SYNC form is for the exit path (before-quit / circuit-breaker message)
+ *  only. The boot/restart path must use the async form: on a busy machine the
+ *  netstat execSync measured 2.5s of main-process freeze (2026-12-23 boot
+ *  probes). The historical "async regressed" note was about lookup failures
+ *  racing an unguarded boot — boot() now has the superseded() single-flight
+ *  token, and the async variant awaits INSIDE that guard. */
 export function findPidOnPort(port: number): number | null {
   try {
     if (process.platform === 'win32') {
@@ -58,6 +58,25 @@ export function findPidOnPort(port: number): number | null {
   } catch {
     return null
   }
+}
+
+/** Async twin of findPidOnPort — never blocks the main process. Use in boot/
+ *  restart paths (callers are async and superseded-guarded). */
+export function findPidOnPortAsync(port: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    if (process.platform === 'win32') {
+      execFile('netstat', ['-ano'], { windowsHide: true }, (err, stdout) => {
+        if (err) return resolve(null)
+        resolve(parseNetstat(String(stdout), port))
+      })
+      return
+    }
+    execFile('lsof', ['-ti', `tcp:${port}`], {}, (err, stdout) => {
+      if (err) return resolve(null)
+      const first = Number(String(stdout).trim().split('\n')[0])
+      resolve(Number.isFinite(first) && first > 0 ? first : null)
+    })
+  })
 }
 
 function parseNetstat(out: string, port: number): number | null {

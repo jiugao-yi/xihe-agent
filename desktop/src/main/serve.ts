@@ -25,7 +25,7 @@ import { join, isAbsolute } from 'path'
 import {
   createWriteStream, statSync, renameSync, unlinkSync, type WriteStream,
 } from 'fs'
-import { killTree, findPidOnPort } from './proc'
+import { killTree, findPidOnPort, findPidOnPortAsync } from './proc'
 import { desktopDataDir } from './dataDir'
 
 export type XiheStatusState = 'starting' | 'running' | 'stopped' | 'errored' | 'not_found'
@@ -188,6 +188,7 @@ export class ServeSupervisor {
   /** Entry point. Fire-and-forget from `app.whenReady` (never awaited there) —
    *  the initial probe + spawn run asynchronously. */
   start(): void {
+    this.writeLine('[boot-probe] supervisor.start() — begin boot')
     void this.boot()
   }
 
@@ -217,6 +218,7 @@ export class ServeSupervisor {
     const superseded = () => this.stopped || seq !== this.bootSeq
     if (this.forceSpawn) forceOwn = true
     const h = await this.probe(READINESS_FETCH_MS)
+    this.writeLine(`[boot-probe] probe -> ${h ? `healthy(v${h.version})` : 'absent'}${forceOwn ? ' forceOwn' : ''}`)
     if (superseded()) return
     if (h && !forceOwn) {
       this.owned = false
@@ -226,8 +228,11 @@ export class ServeSupervisor {
       return
     }
     if (h) {
-      this.killExistingServe()
+      this.writeLine('[boot-probe] forceOwn: killing existing serve...')
+      await this.killExistingServe()
+      this.writeLine('[boot-probe] forceOwn: entering waitForPortFree')
       const freed = await this.waitForPortFree()
+      this.writeLine(`[boot-probe] forceOwn: waitForPortFree -> ${freed}`)
       if (superseded()) return
       if (this.stopped) return
       // Kill didn't take (holder still healthy at the deadline) — spawning
@@ -248,10 +253,20 @@ export class ServeSupervisor {
   }
 
   /** Kill whatever xihe serve holds our port (best-effort). Only called after
-   *  /health confirmed a xihe is there, so we never kill an unrelated app. */
-  private killExistingServe(): void {
-    const pid = findPidOnPort(this.port)
-    if (pid) killTree(pid)
+   *  /health confirmed a xihe is there, so we never kill an unrelated app.
+   *  Async: the netstat lookup measured 2.5s on a busy machine — execSync
+   *  froze the main process that long; the async form only awaits inside
+   *  boot()'s superseded guard. */
+  private async killExistingServe(): Promise<void> {
+    this.writeLine('[boot-probe] killExistingServe: locating pid...')
+    const pid = await findPidOnPortAsync(this.port)
+    if (pid) {
+      this.writeLine(`[boot-probe] killExistingServe: taskkill tree pid=${pid}`)
+      killTree(pid)
+      this.writeLine('[boot-probe] killExistingServe: taskkill returned')
+    } else {
+      this.writeLine('[boot-probe] killExistingServe: NO PID found on port!')
+    }
   }
 
   /** Wait until the killed serve is really gone before spawning the fresh
@@ -264,9 +279,13 @@ export class ServeSupervisor {
    *  live serve. */
   private async waitForPortFree(): Promise<boolean> {
     const deadline = Date.now() + 5_000
+    let iter = 0
     for (;;) {
       const h = await this.probe(READINESS_FETCH_MS)
       if (!h && (await this.trialBind())) return true
+      iter += 1
+      if (iter <= 3 || iter % 10 === 0)
+        this.writeLine(`[boot-probe] waitForPortFree iter=${iter}: health=${!!h} waiting...`)
       if (Date.now() > deadline) return !h
       await new Promise((r) => setTimeout(r, 200))
     }
@@ -288,6 +307,7 @@ export class ServeSupervisor {
 
   private spawnChild(): void {
     if (this.stopped) return
+    this.writeLine('[boot-probe] spawnChild — spawning xihe serve')
     this.owned = true
     this.livenessFailures = 0
     this.emit('starting', { message: '正在启动xihe…', version: null })

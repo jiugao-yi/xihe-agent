@@ -1,7 +1,7 @@
 import { app, shell, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, Notification, net, protocol } from 'electron'
 import { join, isAbsolute, dirname, basename, relative } from 'path'
 import { pathToFileURL, fileURLToPath } from 'url'
-import { existsSync, promises as fs } from 'fs'
+import { appendFileSync, existsSync, promises as fs } from 'fs'
 import { ServeSupervisor, serveLogPath, type XiheStatus, type XiheStatusState } from './serve'
 import { BrowserPanelController } from './browserPanel'
 import { readXiheConfig, writeXiheConfig, type XiheConfigPatch } from './xiheConfig'
@@ -863,7 +863,20 @@ function createWindow(): void {
   // 启动…" + empty lists), and serve data streams in when the link comes up.
   // Waiting for serve kept the window hidden 1-2s+ with nothing to show for
   // it; the UI is the loading state now.
-  const reveal = () => maybeShowMain()
+  const t0 = Date.now()
+  const logBoot = (m: string) => {
+    try {
+      appendFileSync(serveLogPath(), `[boot-probe] +${Date.now() - t0}ms ${m}\n`)
+    } catch { /* best-effort */ }
+  }
+  mainWin.webContents.once('dom-ready', () => logBoot('renderer dom-ready'))
+  mainWin.webContents.once('did-finish-load', () => {
+    logBoot('renderer did-finish-load (reveal + deferred serve spawn fire here)')
+  })
+  const reveal = () => {
+    logBoot('maybeShowMain — window SHOWN')
+    maybeShowMain()
+  }
   mainWin.webContents.once('did-finish-load', reveal)
   mainWin.webContents.once('render-process-gone', () => {
     mainWin?.webContents.off?.('did-finish-load', reveal)
@@ -894,6 +907,9 @@ app.whenReady().then(async () => {
   })
 
   registerIpc()
+  try {
+    appendFileSync(serveLogPath(), '[boot-probe] app-ready: creating window\n')
+  } catch { /* best-effort */ }
   createWindow() // hidden — revealed on renderer load (UI-first); serve data streams in
 
   // xfile:///<percent-encoded absolute path> → the local file (images + pdf).
