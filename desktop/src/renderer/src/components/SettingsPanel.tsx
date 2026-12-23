@@ -125,6 +125,7 @@ export function SettingsPanel({ onBack }: { onBack: () => void }) {
     const st = xiheStatus?.state
     if (st === 'errored' || st === 'not_found') {
       restartWatch.current = 'off'
+      setRestarting(false)
       setStatus({ kind: 'err', msg: `重启失败：${xiheStatus?.message ?? st}` })
       return
     }
@@ -132,6 +133,7 @@ export function SettingsPanel({ onBack }: { onBack: () => void }) {
       restartWatch.current = 'awaiting-running'
     } else if (w === 'awaiting-running' && st === 'running') {
       restartWatch.current = 'off'
+      setRestarting(false)
       setStatus({ kind: 'ok', msg: 'xihe已重启，配置已生效' })
     }
   }, [xiheStatus])
@@ -265,12 +267,14 @@ export function SettingsPanel({ onBack }: { onBack: () => void }) {
     restartWatch.current = 'left-running'
     const seq = ++restartSeq.current
     await desktop.serveRestart()
-    setTimeout(() => setRestarting(false), 1500)
+    // restarting is cleared by the xihe:status useEffect when the restart
+    // watch resolves (running after starting) or fails (errored/not_found).
     // Safety net: if no status push ever lands (wedged restart), unstick the
     // status line instead of leaving "正在重启…" forever.
     setTimeout(() => {
       if (restartSeq.current === seq && restartWatch.current !== 'off') {
         restartWatch.current = 'off'
+        setRestarting(false)
         setStatus({ kind: 'err', msg: '重启超时 — 请看左下角连接状态，或再点一次「重启xihe」' })
       }
     }, 45_000)
@@ -278,10 +282,19 @@ export function SettingsPanel({ onBack }: { onBack: () => void }) {
 
   const restart = async () => {
     setRestarting(true)
-    setStatus(null)
+    setStatus({ kind: 'ok', msg: '正在重启…' })
+    restartWatch.current = 'left-running'
+    const seq = ++restartSeq.current
     await desktop.serveRestart()
-    // xihe:status push drives starting→running; clear the spinner shortly.
-    setTimeout(() => setRestarting(false), 1500)
+    // restarting is cleared by the xihe:status useEffect on success/failure.
+    // Safety net: same 45s fallback as save().
+    setTimeout(() => {
+      if (restartSeq.current === seq && restartWatch.current !== 'off') {
+        restartWatch.current = 'off'
+        setRestarting(false)
+        setStatus({ kind: 'err', msg: '重启超时 — 请看左下角连接状态，或再点一次「重启xihe」' })
+      }
+    }, 45_000)
   }
 
   const activeSection = useScrollSpy(SECTION_IDS)
@@ -501,7 +514,7 @@ export function SettingsPanel({ onBack }: { onBack: () => void }) {
           </button>
           <button
             onClick={() => void restart()}
-            disabled={restarting}
+            disabled={restarting || xiheStatus?.state === 'starting'}
             className="flex items-center gap-1 rounded-lg border border-line-strong px-3 py-1.5 text-xs text-ink-2 transition hover:bg-elevated disabled:opacity-40"
           >
             <RefreshCw className={cn('h-3 w-3', restarting && 'animate-spin')} />
