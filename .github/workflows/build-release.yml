@@ -1,5 +1,9 @@
-# 自动打包发布：打 tag（v*）触发三平台构建 CLI + 桌面安装包，发布到 GitHub Release。
-# 手动触发：Actions → build-release → Run workflow（可选输入 CLI_ONLY）。
+# 自动打包发布：打 tag（v*）触发三平台构建桌面安装包，发布到 GitHub Release。
+# 手动触发：Actions → build-release → Run workflow。
+#
+# 不再发布独立 CLI 产物：桌面端内嵌的 dist/cli/xihe 就是同一份运行时
+# （build-desktop.sh 第①步构建后拷进 resources/bin），再单独挂三个 zip
+# 只会让用户纠结该下哪个。headless / 服务器场景请从源码构建（见 README）。
 #
 # 安全：内网敏感文件（src/skills/ssh-access/assets/*.json、xihe-store 等）
 # 已在 .gitignore 排除，CI 检出不会包含它们。
@@ -10,11 +14,6 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
-    inputs:
-      cli_only:
-        description: "只打 CLI，不打包桌面客户端"
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -43,35 +42,17 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Build CLI + desktop (Linux/macOS)
+      - name: Build desktop (Linux/macOS)
         if: runner.os != 'Windows'
-        run: |
-          if [ "${{ github.event.inputs.cli_only }}" = "true" ]; then
-            bash scripts/build-cli.sh
-          else
-            bash scripts/build-desktop.sh
-          fi
+        run: bash scripts/build-desktop.sh
 
-      - name: Build CLI + desktop (Windows)
+      - name: Build desktop (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          if ($env:CLI_ONLY -eq "true") { .\scripts\build-cli.ps1 }
-          else { .\scripts\build-desktop.ps1 }
-        env:
-          CLI_ONLY: ${{ github.event.inputs.cli_only }}
+        run: .\scripts\build-desktop.ps1
 
       # --- 收集产物 ---
-      - name: Upload CLI artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: xihe-cli-${{ matrix.os }}
-          path: |
-            dist/cli/xihe/**
-          if-no-files-found: error
-
       - name: Upload desktop artifacts
-        if: github.event.inputs.cli_only != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: xihe-desktop-${{ matrix.os }}
@@ -81,7 +62,7 @@ jobs:
             desktop/release/*.dmg
             desktop/release/*.exe
             desktop/release/*.zip
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   release:
     name: "Publish GitHub Release"
